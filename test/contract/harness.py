@@ -71,13 +71,13 @@ class Result:
     def document(self, *, success: bool = True) -> dict:
         value = self._json(success=success)
         if not isinstance(value, dict):
-            raise AssertionError("expected a JSON object")
+            raise AssertionError("expected a JSON object")  # noqa: TRY004 - contract assertion failure
         return value
 
     def array(self) -> list:
         value = self._json()
         if not isinstance(value, list):
-            raise AssertionError("expected a JSON array")
+            raise AssertionError("expected a JSON array")  # noqa: TRY004 - contract assertion failure
         return value
 
     def write(self, *, effect: str = "applied", success: bool = True) -> dict:

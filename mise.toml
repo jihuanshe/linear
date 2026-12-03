@@ -27,12 +27,27 @@ run = "python test/contract/build.py"
 description = "Run language-independent executable acceptance (pass --binary and --report)"
 run = "python test/contract/run.py"
 
+[tasks."test:contract:ruff-check"]
+hide = true
+description = "Lint the standalone acceptance runner"
+run = "uv run --no-project --with ruff==0.17.6 ruff check test/contract"
+
+[tasks."test:contract:ruff-format"]
+hide = true
+description = "Check formatting of the standalone acceptance runner"
+run = "uv run --no-project --with ruff==0.17.6 ruff format --check test/contract"
+
+[tasks."test:contract:ty"]
+hide = true
+description = "Type-check the standalone acceptance runner"
+run = "uv run --no-project --with ty==1.0.0 ty check --project test/contract"
+
 [tasks."test:contract:check"]
 description = "Check the standalone acceptance runner"
-run = [
-  "uv run --no-project --with ruff==0.16.10 ruff check test/contract",
-  "uv run --no-project --with ruff==0.16.10 ruff format --check test/contract",
-  "uv run --no-project --with ty==0.0.85 ty check test/contract",
+depends = [
+  "test:contract:ruff-check",
+  "test:contract:ruff-format",
+  "test:contract:ty",
 ]
 
 [tasks."test:contract:canaries"]

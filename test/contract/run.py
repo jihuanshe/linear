@@ -15,11 +15,12 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from harness import (  # noqa: E402 - disable import caches before local imports
+# Disable import caches before local imports.
+from harness import (
     Case,
     Scenario,
 )
-from offline import cases  # noqa: E402
+from offline import cases
 
 
 def execute(binary: Path, case: Case) -> dict:
@@ -28,7 +29,7 @@ def execute(binary: Path, case: Case) -> dict:
     error = None
     try:
         case.check(scenario)
-    except Exception as exception:
+    except Exception as exception:  # noqa: BLE001 - case runner records any failure
         error = f"{type(exception).__name__}: {exception}"
     finally:
         record = {

@@ -24,44 +24,40 @@ from offline import MUTATION, QUERY
 def gateway_permissions(binary: Path) -> None:
     scenario = Scenario(binary)
     try:
-        with ProtocolServer(
-            [Reply(), Reply({"data": {"issueDelete": {"success": True}}})]
-        ) as upstream:
-            with LinearGateway(upstream=upstream.endpoint) as gateway:
-                with gateway.command(may_write=True) as endpoint:
-                    refused = scenario.run(
-                        "api", MUTATION, "--unprotected", endpoint=endpoint
-                    )
-                    require(
-                        refused.code != 0, "unverified gateway forwarded a mutation"
-                    )
-                upstream.count(0)
-                gateway.enable_mutations()
-                with (
-                    gateway.command(may_write=False) as endpoint,
-                    gateway.command(may_write=True) as writable,
-                ):
-                    refused = scenario.run(
-                        "api", MUTATION, "--unprotected", endpoint=endpoint
-                    )
-                    require(refused.code != 0, "read-only command forwarded a mutation")
-                    scenario.run("api", QUERY, endpoint=endpoint).document()
-                    upstream.count(1)
-                    scenario.run(
-                        "api", MUTATION, "--unprotected", endpoint=writable
-                    ).document()
-                upstream.count(2)
-                require(
-                    all(not entry["forwarded"] for entry in gateway.requests[:2]),
-                    "refused writes reached upstream",
+        with (
+            ProtocolServer(
+                [Reply(), Reply({"data": {"issueDelete": {"success": True}}})]
+            ) as upstream,
+            LinearGateway(upstream=upstream.endpoint) as gateway,
+        ):
+            with gateway.command(may_write=True) as endpoint:
+                refused = scenario.run(
+                    "api", MUTATION, "--unprotected", endpoint=endpoint
                 )
-                expired = scenario.run(
+                require(refused.code != 0, "unverified gateway forwarded a mutation")
+            upstream.count(0)
+            gateway.enable_mutations()
+            with (
+                gateway.command(may_write=False) as endpoint,
+                gateway.command(may_write=True) as writable,
+            ):
+                refused = scenario.run(
+                    "api", MUTATION, "--unprotected", endpoint=endpoint
+                )
+                require(refused.code != 0, "read-only command forwarded a mutation")
+                scenario.run("api", QUERY, endpoint=endpoint).document()
+                upstream.count(1)
+                scenario.run(
                     "api", MUTATION, "--unprotected", endpoint=writable
-                )
-                require(
-                    expired.code != 0, "expired command permission remained writable"
-                )
-                upstream.count(2)
+                ).document()
+            upstream.count(2)
+            require(
+                all(not entry["forwarded"] for entry in gateway.requests[:2]),
+                "refused writes reached upstream",
+            )
+            expired = scenario.run("api", MUTATION, "--unprotected", endpoint=writable)
+            require(expired.code != 0, "expired command permission remained writable")
+            upstream.count(2)
     finally:
         scenario.close()
 
@@ -426,6 +422,7 @@ def resume_missing_tools(_binary: Path) -> None:
                 capture_output=True,
                 text=True,
                 timeout=5,
+                check=False,
             )
             require(result.returncode != 0, f"resume accepted missing {missing}")
             require(
@@ -453,7 +450,7 @@ def main() -> int:
         error = None
         try:
             check(binary)
-        except Exception as exception:
+        except Exception as exception:  # noqa: BLE001 - safety runner records any failure
             error = f"{type(exception).__name__}: {exception}"
         results.append(
             {"name": check.__name__, "passed": error is None, "error": error}

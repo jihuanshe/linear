@@ -289,11 +289,7 @@ class LiveRun:
             intent.update({"id": entity["id"], "outcome": "identity-received"})
             self.save_progress()
         result.write()
-        require(
-            isinstance(entity, dict) and entity.get("id"),
-            "created resource has no usable identity",
-        )
-        if not isinstance(entity, dict):
+        if not isinstance(entity, dict) or not entity.get("id"):
             raise AssertionError("created resource has no usable identity")
         return entity
 
@@ -355,7 +351,7 @@ class LiveRun:
                 require(
                     entry["passed"], f"resource remains after cleanup: {resource!r}"
                 )
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - cleanup must continue across resources
                 entry["error"] = f"{type(error).__name__}: {error}"
             self.save_progress()
             print(
@@ -1468,7 +1464,7 @@ def run_live(binary: Path, *, progress: Path | None = None) -> dict:
         run.scenario.live_scope = lambda may_write: gateway.command(may_write=may_write)
         try:
             run.workflow(gateway)
-        except Exception as exception:
+        except Exception as exception:  # noqa: BLE001 - live harness records any failure before cleanup
             error = f"{type(exception).__name__}: {exception}"
         finally:
             if run.resources:
