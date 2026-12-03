@@ -8,7 +8,13 @@ import {
 import { getCredentialApiKey, getWorkspaces } from "../credentials.ts"
 import denoConfig from "../../deno.json" with { type: "json" }
 import { AuthError, ValidationError, WriteError } from "./errors.ts"
-import { graphqlFetch, graphQLOperation } from "./graphql-transport.ts"
+import {
+  abortable,
+  deadline,
+  graphqlFetch,
+  graphQLOperation,
+  requestTimeoutMs,
+} from "./graphql-transport.ts"
 import { LINEAR_API_ENDPOINT } from "../const.ts"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { ClientCredentialsSession } from "./oauth.ts"
@@ -165,17 +171,21 @@ async function rejectsToken(
   response: Response,
   query: boolean,
 ): Promise<boolean> {
-  if (response.status === 401) return true
-  if (!query || response.status !== 400) return false
+  if (response.status !== 401 && (!query || response.status !== 400)) {
+    return false
+  }
   try {
-    const { errors } = await response.clone().json()
+    const { data, errors } = await response.clone().json()
+    // Never discard partial data by replaying the request.
+    if (data != null) return false
+    if (response.status === 401) return true
     return Array.isArray(errors) && errors.length > 0 &&
       errors.every((error) =>
         error?.extensions?.code === "INPUT_ERROR" &&
         error.message === "Entity not found: User"
       )
   } catch {
-    return false
+    return response.status === 401
   }
 }
 
@@ -191,24 +201,38 @@ export async function fetchGraphQL(
 ): Promise<Response> {
   const signal = getGraphQLCancellationSignal()
   const invocation = invocationClient.getStore()
+  if (invocation?.oauth == null || !invocation.active) {
+    return graphqlFetch(input, init, signal)
+  }
+  // Renewals, waits and resends share the logical request's deadline.
+  using overall = deadline(init.signal, requestTimeoutMs)
   const query = graphQLOperation(init.body) === "query"
   const headers = new Headers(init.headers)
-  let response = await graphqlFetch(input, init, signal)
+  let response = await graphqlFetch(
+    input,
+    { ...init, signal: overall.signal },
+    signal,
+  )
   for (let renewal = 0; renewal < 3; renewal++) {
     const rejected = headers.get("Authorization")
+    // After cancellation no new token is issued: cleanup has already chosen
+    // which token to revoke.
     if (
-      invocation?.oauth == null || !invocation.active || rejected == null ||
+      rejected == null || signal?.aborted ||
       !await rejectsToken(response, query)
     ) return response
     if (renewal > 0) {
-      signal?.throwIfAborted()
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, renewal * 1_000)
-        signal?.addEventListener("abort", () => {
-          clearTimeout(timer)
-          reject(signal.reason)
-        }, { once: true })
-      })
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await abortable(
+          new Promise<void>((resolve) =>
+            timer = setTimeout(resolve, renewal * 1_000)
+          ),
+          AbortSignal.any([overall.signal, ...(signal ? [signal] : [])]),
+        )
+      } finally {
+        clearTimeout(timer)
+      }
     }
     const renewed = invocation.apiKey = invocation.oauth.renew(rejected)
     if (!query) {
@@ -216,8 +240,12 @@ export async function fetchGraphQL(
       renewed.catch(() => {})
       return response
     }
-    headers.set("Authorization", await renewed)
-    response = await graphqlFetch(input, { ...init, headers }, signal)
+    headers.set("Authorization", await abortable(renewed, overall.signal))
+    response = await graphqlFetch(
+      input,
+      { ...init, headers, signal: overall.signal },
+      signal,
+    )
   }
   return response
 }

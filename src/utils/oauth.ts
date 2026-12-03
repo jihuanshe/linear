@@ -112,7 +112,10 @@ export class ClientCredentialsSession {
    * still revoked on close in case it was valid after all.
    */
   renew(rejected: string): Promise<string> {
-    if (this.token == null || `Bearer ${this.token}` !== rejected) {
+    if (
+      this.closing != null || this.cancellation.signal.aborted ||
+      this.token == null || `Bearer ${this.token}` !== rejected
+    ) {
       return this.pending!
     }
     this.retired.push(this.token)

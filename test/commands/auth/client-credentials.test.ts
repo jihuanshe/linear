@@ -29,7 +29,7 @@ async function fixture(
     mutationFailure?: "errors" | "payload" | "body"
     credentials?: string
     rejectedTokens?: number
-    rejection?: "unauthenticated" | "missing-app-user"
+    rejection?: "unauthenticated" | "missing-app-user" | "partial-data"
   },
   action: (f: {
     run: (args: string[], env?: Record<string, string>) => Deno.ChildProcess
@@ -103,6 +103,15 @@ async function fixture(
       if (
         request.headers.get("authorization") === "Bearer rejected-access-token"
       ) {
+        if (options.rejection === "partial-data") {
+          return Response.json({
+            data: { viewer: { id: "partial" } },
+            errors: [{
+              message: "Authentication required, not authenticated",
+              extensions: { code: "AUTHENTICATION_ERROR" },
+            }],
+          }, { status: 401 })
+        }
         return options.rejection === "missing-app-user"
           ? Response.json({
             errors: [{
@@ -825,6 +834,25 @@ Deno.test("client credentials replace consecutive rejected tokens before giving 
       )
     })
   }
+})
+
+Deno.test("client credentials keep a rejected response with partial data", async () => {
+  await fixture(
+    { rejectedTokens: 1, rejection: "partial-data" },
+    async ({ run, requests }) => {
+      const result = await run(["api", "query { viewer { id } }"]).output()
+      noSecrets(result)
+      assertEquals(result.code, 1)
+      assertEquals(
+        JSON.parse(decoder.decode(result.stdout)).data.viewer.id,
+        "partial",
+      )
+      assertEquals(
+        requests.filter((r) => r.path === "/oauth/token").length,
+        1,
+      )
+    },
+  )
 })
 
 Deno.test("client credentials fail closed and never expose OAuth response bodies or auth key", async () => {
