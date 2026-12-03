@@ -2,7 +2,7 @@ import { Kind, type OperationTypeNode, parse } from "graphql"
 
 // Internal, reversible defaults, not a CLI configuration surface. Each logical
 // request (one pagination page) includes headers, body consumption and waits.
-const requestTimeoutMs = 60_000
+export const requestTimeoutMs = 60_000
 const maxAttempts = 3
 const retryStatuses = new Set([429, 502, 503, 504])
 
@@ -78,7 +78,7 @@ function timeout(message: string): DOMException {
   return new DOMException(message, "TimeoutError")
 }
 
-function deadline(parent: AbortSignal | null | undefined, ms: number) {
+export function deadline(parent: AbortSignal | null | undefined, ms: number) {
   const controller = new AbortController()
   const abort = () => controller.abort(parent?.reason)
   if (parent?.aborted) abort()
@@ -96,7 +96,7 @@ function deadline(parent: AbortSignal | null | undefined, ms: number) {
   }
 }
 
-async function abortable<T>(
+export async function abortable<T>(
   promise: Promise<T>,
   signal: AbortSignal,
 ): Promise<T> {

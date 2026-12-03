@@ -285,6 +285,42 @@ Deno.test("update - rejects a mise update held back by a pinned version", async 
   }
 })
 
+Deno.test("update - names an attestation trust root failure in mise", async () => {
+  if (Deno.build.os === "windows") return
+  const root = await Deno.makeTempDir()
+  try {
+    for (
+      const [line, message] of [
+        [
+          "mise ✗ github:jihuanshe/linear@0.0.2  failed: GitHub artifact attestations verification error for github:jihuanshe/linear@0.0.2: Verification failed: Trust root error: TUF error: TUF repository load failed: transport error",
+          "failed to load the Sigstore trust root",
+        ],
+        [
+          "mise ERROR GitHub artifact attestations verification error: no attestation found",
+          "mise exited with status 1",
+        ],
+      ]
+    ) {
+      const mise = join(root, "mise")
+      await writeExecutable(mise, `#!/bin/sh\necho '${line}' >&2\nexit 1\n`)
+      const error = await assertRejects(
+        () => updateWithMise(mise),
+        CliError,
+        message,
+      )
+      if (message.startsWith("failed")) {
+        assertStringIncludes(
+          error.suggestion ?? "",
+          "tuf-repo-cdn.sigstore.dev",
+        )
+        assertStringIncludes(error.suggestion ?? "", "version is unchanged")
+      }
+    }
+  } finally {
+    await Deno.remove(root, { recursive: true })
+  }
+})
+
 Deno.test("update - an explicit bump skips the pinned version check", async () => {
   if (Deno.build.os === "windows") return
   const root = await Deno.makeTempDir()

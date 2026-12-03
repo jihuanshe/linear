@@ -225,7 +225,7 @@ export async function updateWithMise(
       env: { MISE_FETCH_REMOTE_VERSIONS_CACHE: "0s" },
       stdin: "inherit",
       stdout: "inherit",
-      stderr: "inherit",
+      stderr: "piped",
     }).spawn()
   } catch (error) {
     throw new CliError("Could not start mise", {
@@ -236,7 +236,34 @@ export async function updateWithMise(
     })
   }
 
+  // Show mise's diagnostics as they arrive; keep the tail to name known causes.
+  let diagnostics = ""
+  const decoder = new TextDecoder()
+  for await (const chunk of process.stderr) {
+    for (let written = 0; written < chunk.length;) {
+      written += await Deno.stderr.write(chunk.subarray(written))
+    }
+    diagnostics = (diagnostics + decoder.decode(chunk, { stream: true }))
+      .slice(-16_384)
+  }
+
   const status = await process.status
+  if (
+    !status.success && /attestation/i.test(diagnostics) &&
+    /trust root|TUF/i.test(diagnostics)
+  ) {
+    throw new CliError(
+      "mise could not verify the release: it failed to load the Sigstore trust root for GitHub artifact attestations",
+      {
+        suggestion:
+          "The release downloaded, but mise refuses to install it unverified, so the installed version is unchanged. " +
+          "mise's own HTTP client could not fetch https://tuf-repo-cdn.sigstore.dev; " +
+          "a VPN, TUN-mode proxy or TLS-inspecting network can cause this even when curl reaches the same URL. " +
+          "Run `linear update` again on another network or with that VPN or proxy off. " +
+          `\`MISE_VERBOSE=1 mise up ${MISE_TOOL}\` shows the failing request.`,
+      },
+    )
+  }
   if (!status.success) {
     throw new CliError(`mise exited with status ${status.code}`, {
       suggestion: `Run \`mise up ${

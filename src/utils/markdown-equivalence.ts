@@ -196,6 +196,9 @@ function comparableMarkdown(markdown: string): MdNode {
     ) {
       node.url = encodeNonAscii(node.url)
     }
+    // Linear stores no column alignment: every delimiter cell reads back as
+    // `--`. The column count still compares through the array length.
+    if (node.type === "table") node.align = node.align?.map(() => null)
     // Linear rewrites blank separators between single-paragraph list items.
     if (
       node.type === "list" &&
@@ -216,8 +219,9 @@ function comparableMarkdown(markdown: string): MdNode {
  * How Markdown read back after a write matches what was sent: `exact` bytes,
  * `normalized` when it differs only by the rewrites Linear applies on save
  * (bullet markers, `(<url>)` link destinations, percent-encoded URLs, blank
- * lines between list items, trailing whitespace, auto-linked bare domains
- * and bold text split around inline code), or `different`. Original-value guards stay exact.
+ * lines between list items, trailing whitespace, auto-linked bare domains,
+ * bold text split around inline code and dropped table column alignment), or
+ * `different`. Original-value guards stay exact.
  */
 export function compareMarkdown(
   expected: string,

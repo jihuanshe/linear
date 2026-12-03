@@ -1053,6 +1053,16 @@ Deno.test("classified read failures expose stable codes and next steps", async (
     { queryName: "GetIssueHistory", response: notFound("Issue") },
     { queryName: "GetWorkflowStates", response: notFound("Team") },
     {
+      queryName: "GetInitiatives",
+      response: {
+        errors: [{
+          message:
+            "Invalid scope: `initiative:read` or `initiative:write` required for app user to read initiative data",
+          extensions: { type: "forbidden", code: "FORBIDDEN" },
+        }],
+      },
+    },
+    {
       queryName: "AuthStatus",
       status: 401,
       response: {
@@ -1083,6 +1093,7 @@ Deno.test("classified read failures expose stable codes and next steps", async (
         ],
         [["team", "states", "NOPE"], "NotFoundError", /selected workspace/],
         [["auth", "whoami"], "AuthError", /LINEAR_API_KEY/],
+        [["initiative", "list"], "AuthError", /LINEAR_CLIENT_SCOPE/],
         // Parser failures name the command whose help lists valid input.
         [
           ["issue", "query", "--team", "ENG", "--state-type", "nope"],

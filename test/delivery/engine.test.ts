@@ -1420,6 +1420,31 @@ for (
       matches: false,
     },
     {
+      name: "dropped table column alignment",
+      desired:
+        "| 项目 | 数量 | 说明 |\n| :--- | ---: | :---: |\n| 示例 | 1 | a |\n",
+      actual: "| 项目 | 数量 | 说明 |\n| -- | -- | -- |\n| 示例 | 1 | a |",
+      matches: true,
+    },
+    {
+      name: "a changed table cell",
+      desired: "| 项目 | 数量 |\n| --- | ---: |\n| 示例 | 1 |",
+      actual: "| 项目 | 数量 |\n| -- | -- |\n| 示例 | 2 |",
+      matches: false,
+    },
+    {
+      name: "a dropped table column",
+      desired: "| 项目 | 数量 |\n| --- | ---: |\n| 示例 | 1 |",
+      actual: "| 项目 |\n| -- |\n| 示例 |",
+      matches: false,
+    },
+    {
+      name: "a dropped table row",
+      desired: "| 项目 | 数量 |\n| --- | ---: |\n| 示例 | 1 |\n| 其他 | 2 |",
+      actual: "| 项目 | 数量 |\n| -- | -- |\n| 示例 | 1 |",
+      matches: false,
+    },
+    {
       name: "a changed bare domain",
       desired: "见 notes.jihuanshe.com",
       actual: "见 docs.jihuanshe.com",
