@@ -28,6 +28,8 @@ async function fixture(
     graphqlEndpoint?: string
     mutationFailure?: "errors" | "payload" | "body"
     credentials?: string
+    rejectedTokens?: number
+    rejection?: "unauthenticated" | "missing-app-user"
   },
   action: (f: {
     run: (args: string[], env?: Record<string, string>) => Deno.ChildProcess
@@ -51,6 +53,7 @@ async function fixture(
   }[] = []
   const reached = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
+  let rejectedTokens = options.rejectedTokens ?? 0
   const server = Deno.serve(
     { hostname: "127.0.0.1", port: 0, onListen() {} },
     async (request) => {
@@ -73,7 +76,9 @@ async function fixture(
       if (path === "/oauth/token") {
         return Response.json(
           options.tokenStatus ? { error: "client-secret access-token" } : {
-            access_token: options.accessToken ?? "access-token",
+            access_token: rejectedTokens-- > 0
+              ? "rejected-access-token"
+              : options.accessToken ?? "access-token",
             token_type: options.tokenType ?? "Bearer",
             scope: new URLSearchParams(body).get("scope") ?? "read",
             expires_in: 2591999,
@@ -94,6 +99,23 @@ async function fixture(
             status: options.revokeStatus ?? 200,
           },
         )
+      }
+      if (
+        request.headers.get("authorization") === "Bearer rejected-access-token"
+      ) {
+        return options.rejection === "missing-app-user"
+          ? Response.json({
+            errors: [{
+              message: "Entity not found: User",
+              extensions: { code: "INPUT_ERROR" },
+            }],
+          }, { status: 400 })
+          : Response.json({
+            errors: [{
+              message: "Authentication required, not authenticated",
+              extensions: { code: "AUTHENTICATION_ERROR" },
+            }],
+          }, { status: 401 })
       }
       if (
         options.mutationFailure &&
@@ -715,6 +737,93 @@ Deno.test("client credentials authenticate typed and raw commands and revoke on 
         assertEquals(requests[2]!.authorization, null)
       })
     }
+  }
+})
+
+Deno.test("client credentials replace a token Linear rejects and resend only queries", async () => {
+  for (
+    const [rejection, args] of [
+      ["unauthenticated", ["auth", "whoami", "--json"]],
+      ["unauthenticated", ["api", "query { viewer { id } }"]],
+      ["missing-app-user", ["auth", "whoami", "--json"]],
+      ["missing-app-user", ["api", "query { viewer { id } }"]],
+      [
+        "unauthenticated",
+        ["api", "mutation M { issueUpdate { success } }", "--unprotected"],
+      ],
+      [
+        "missing-app-user",
+        ["api", "mutation M { issueUpdate { success } }", "--unprotected"],
+      ],
+    ] as const
+  ) {
+    await fixture(
+      { rejectedTokens: 1, rejection },
+      async ({ run, requests }) => {
+        const mutation = args[1].startsWith("mutation")
+        const result = await run([...args], {
+          LINEAR_CLIENT_SCOPE: "read,write",
+        }).output()
+        noSecrets(result)
+        assertEquals(
+          result.code,
+          mutation ? 1 : 0,
+          decoder.decode(result.stdout) + decoder.decode(result.stderr),
+        )
+        const revoked = (token: string) => [
+          "/oauth/revoke",
+          new URLSearchParams({ token, token_type_hint: "access_token" })
+            .toString(),
+        ]
+        assertEquals(
+          requests.map((r) => [
+            r.path,
+            r.path === "/oauth/revoke" ? r.body : r.authorization,
+          ]),
+          mutation && rejection === "missing-app-user"
+            // Only an unauthenticated response proves a mutation's token bad.
+            ? [
+              ["/oauth/token", null],
+              ["/graphql", "Bearer rejected-access-token"],
+              revoked("rejected-access-token"),
+            ]
+            : mutation
+            ? [
+              ["/oauth/token", null],
+              ["/graphql", "Bearer rejected-access-token"],
+              ["/oauth/token", null],
+              revoked("rejected-access-token"),
+              revoked("access-token"),
+            ]
+            : [
+              ["/oauth/token", null],
+              ["/graphql", "Bearer rejected-access-token"],
+              ["/oauth/token", null],
+              ["/graphql", "Bearer access-token"],
+              revoked("rejected-access-token"),
+              revoked("access-token"),
+            ],
+        )
+      },
+    )
+  }
+})
+
+Deno.test("client credentials replace consecutive rejected tokens before giving up", async () => {
+  for (const rejectedTokens of [3, 4]) {
+    await fixture({ rejectedTokens }, async ({ run, requests }) => {
+      const result = await run(["auth", "whoami", "--json"]).output()
+      noSecrets(result)
+      assertEquals(result.code, rejectedTokens === 3 ? 0 : 1)
+      assertEquals(
+        requests.filter((r) => r.path === "/oauth/token").length,
+        4,
+      )
+      assertEquals(
+        requests.filter((r) => r.path === "/oauth/revoke").length,
+        4,
+      )
+    })
   }
 })
 

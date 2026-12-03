@@ -9,12 +9,11 @@ import {
   type SelectionSetNode,
 } from "graphql"
 import {
-  getGraphQLCancellationSignal,
+  fetchGraphQL,
   getGraphQLEndpoint,
   getResolvedApiKey,
   reportClientCredentialsWriteFailure,
 } from "../utils/graphql.ts"
-import { graphqlFetch } from "../utils/graphql-transport.ts"
 import { completeConnection, type Connection } from "../utils/pagination.ts"
 import { setMachineOutput } from "../utils/write-result.ts"
 import { CommandExit, exit } from "../utils/process-exit.ts"
@@ -265,11 +264,12 @@ async function requestPage(
     body.variables = variables
   }
 
-  const response = await graphqlFetch(getGraphQLEndpoint(), {
+  // A later page uses the key that replaced a rejected app token.
+  const response = await fetchGraphQL(getGraphQLEndpoint(), {
     method: "POST",
-    headers,
+    headers: { ...headers, Authorization: (await getResolvedApiKey())! },
     body: JSON.stringify(body),
-  }, getGraphQLCancellationSignal())
+  })
 
   const text = await response.text()
 

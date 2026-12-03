@@ -156,6 +156,72 @@ export function getGraphQLCancellationSignal(): AbortSignal | undefined {
   return invocationClient.getStore()?.oauth?.signal
 }
 
+/**
+ * Linear can issue a client-credentials token that never authenticates. It
+ * answers with HTTP 401 or, on some queries, with an `Entity not found: User`
+ * input error for the token's own app user.
+ */
+async function rejectsToken(
+  response: Response,
+  query: boolean,
+): Promise<boolean> {
+  if (response.status === 401) return true
+  if (!query || response.status !== 400) return false
+  try {
+    const { errors } = await response.clone().json()
+    return Array.isArray(errors) && errors.length > 0 &&
+      errors.every((error) =>
+        error?.extensions?.code === "INPUT_ERROR" &&
+        error.message === "Entity not found: User"
+      )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Shared GraphQL dispatch for typed and raw requests. When Linear rejects a
+ * client-credentials token, the invocation switches to a new token and a
+ * query is sent again; a mutation is never resent. A token issued right after
+ * the rejected one can be rejected too, so later replacements wait first.
+ */
+export async function fetchGraphQL(
+  input: RequestInfo | URL,
+  init: RequestInit,
+): Promise<Response> {
+  const signal = getGraphQLCancellationSignal()
+  const invocation = invocationClient.getStore()
+  const query = graphQLOperation(init.body) === "query"
+  const headers = new Headers(init.headers)
+  let response = await graphqlFetch(input, init, signal)
+  for (let renewal = 0; renewal < 3; renewal++) {
+    const rejected = headers.get("Authorization")
+    if (
+      invocation?.oauth == null || !invocation.active || rejected == null ||
+      !await rejectsToken(response, query)
+    ) return response
+    if (renewal > 0) {
+      signal?.throwIfAborted()
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, renewal * 1_000)
+        signal?.addEventListener("abort", () => {
+          clearTimeout(timer)
+          reject(signal.reason)
+        }, { once: true })
+      })
+    }
+    const renewed = invocation.apiKey = invocation.oauth.renew(rejected)
+    if (!query) {
+      // Keep the mutation's receipt; a failed exchange fails the next request.
+      renewed.catch(() => {})
+      return response
+    }
+    headers.set("Authorization", await renewed)
+    response = await graphqlFetch(input, { ...init, headers }, signal)
+  }
+  return response
+}
+
 /** Keep identity diagnostics off stdout, including for raw GraphQL results. */
 export function reportClientCredentialsWriteFailure(): void {
   invocationClient.getStore()?.oauth?.reportWriteFailure()
@@ -191,11 +257,7 @@ function createClient(
       const operation = graphQLOperation(init?.body)
       const mutation = operation === "mutation" || operation == null
       try {
-        const response = await graphqlFetch(
-          input,
-          init,
-          getGraphQLCancellationSignal(),
-        )
+        const response = await fetchGraphQL(input, init ?? {})
         if (!mutation) return response
         // Transport has already bounded and buffered the receipt. Invalid JSON
         // or a missing receipt after headers is still an unknown mutation.
@@ -267,18 +329,17 @@ export function createPublicGraphQLClient(): GraphQLClient {
 export function getGraphQLClient(): GraphQLClient {
   const invocation = invocationClient.getStore()
   if (invocation?.active && invocation.client != null) return invocation.client
-  let resolved: Promise<string> | undefined
-  const client = createClient(() =>
-    resolved ??= (async () => {
-      const apiKey = await getResolvedApiKey()
-      if (!apiKey) {
-        throw new AuthError("No API key configured", {
-          suggestion: "Set LINEAR_API_KEY or run `linear auth login`.",
-        })
-      }
-      return apiKey
-    })()
-  )
+  // Read the invocation's key for every request: it changes when Linear
+  // rejects a client-credentials token.
+  const client = createClient(async () => {
+    const apiKey = await getResolvedApiKey()
+    if (!apiKey) {
+      throw new AuthError("No API key configured", {
+        suggestion: "Set LINEAR_API_KEY or run `linear auth login`.",
+      })
+    }
+    return apiKey
+  })
   if (invocation?.active) invocation.client = client
   return client
 }

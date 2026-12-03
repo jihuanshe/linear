@@ -48,6 +48,8 @@ export class ClientCredentialsSession {
   private closing?: Promise<void>
   private signalCode?: number
   private readOnly = false
+  private exchange?: () => Promise<string>
+  private retired: string[] = []
   private readonly cancellation = new AbortController()
   private listeners: [Deno.Signal, () => void][] = []
 
@@ -73,7 +75,7 @@ export class ClientCredentialsSession {
       Deno.addSignalListener(signal, listener)
       this.listeners.push([signal, listener])
     }
-    this.pending = (async () => {
+    this.exchange = async () => {
       const data = await oauthRequest(
         "token",
         new URLSearchParams({
@@ -99,15 +101,30 @@ export class ClientCredentialsSession {
       this.readOnly = (typeof data.scope === "string" ? data.scope : scope)
         .trim() === "read"
       return `Bearer ${this.token}`
-    })()
-    return this.pending
+    }
+    return this.pending = this.exchange()
+  }
+
+  /**
+   * Linear can issue a token that is already invalid when another token of
+   * the app was revoked moments before. Replace the token Linear rejected;
+   * requests holding the same token share one exchange. The replaced token is
+   * still revoked on close in case it was valid after all.
+   */
+  renew(rejected: string): Promise<string> {
+    if (this.token == null || `Bearer ${this.token}` !== rejected) {
+      return this.pending!
+    }
+    this.retired.push(this.token)
+    this.token = undefined
+    return this.pending = this.exchange!()
   }
 
   reportWriteFailure(): void {
     console.error(
       `Current identity: ${
         this.readOnly ? "read-only app" : "app"
-      } from LINEAR_CLIENT_ID. To write, set LINEAR_API_KEY or run \`linear auth login\`.`,
+      } from LINEAR_CLIENT_ID. To write as this app, add the scope Linear names (such as \`write\`) to LINEAR_CLIENT_SCOPE; to write as a person, set LINEAR_API_KEY or run \`linear auth login\`.`,
     )
   }
 
@@ -116,6 +133,14 @@ export class ClientCredentialsSession {
       try {
         // A signal may arrive while the server is still issuing the token.
         await this.pending?.catch(() => {})
+        // Linear usually refuses to revoke a token it already rejected; that
+        // must not fail the command.
+        for (const token of this.retired) {
+          await oauthRequest(
+            "revoke",
+            new URLSearchParams({ token, token_type_hint: "access_token" }),
+          ).catch(() => {})
+        }
         if (this.token) {
           const data = await oauthRequest(
             "revoke",
@@ -135,6 +160,7 @@ export class ClientCredentialsSession {
         if (Deno.exitCode === 0) Deno.exitCode = 1
       } finally {
         this.token = undefined
+        this.retired = []
         this.pending = undefined
         for (const [signal, listener] of this.listeners) {
           Deno.removeSignalListener(signal, listener)
