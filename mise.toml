@@ -30,17 +30,17 @@ run = "python test/contract/run.py"
 [tasks."test:contract:ruff-check"]
 hide = true
 description = "Lint the standalone acceptance runner"
-run = "uv run --no-project --with ruff==0.17.6 ruff check test/contract"
+run = "python test/contract/check.py ruff-check --with ruff==0.17.6"
 
 [tasks."test:contract:ruff-format"]
 hide = true
 description = "Check formatting of the standalone acceptance runner"
-run = "uv run --no-project --with ruff==0.17.6 ruff format --check test/contract"
+run = "python test/contract/check.py ruff-format --with ruff==0.17.6"
 
 [tasks."test:contract:ty"]
 hide = true
 description = "Type-check the standalone acceptance runner"
-run = "uv run --no-project --with ty==1.0.0 ty check --project test/contract"
+run = "python test/contract/check.py ty --with ty==1.0.0"
 
 [tasks."test:contract:check"]
 description = "Check the standalone acceptance runner"
