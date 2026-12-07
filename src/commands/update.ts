@@ -1,6 +1,7 @@
 import { Command } from "@cliffy/command"
 import { withUsageMetadata } from "./usage.ts"
 import { encodeHex } from "@std/encoding/hex"
+import { stripAnsiCode } from "@std/fmt/colors"
 import { isAbsolute, join, relative, resolve } from "@std/path"
 import denoConfig from "../../deno.json" with { type: "json" }
 import { CliError, handleError } from "../utils/errors.ts"
@@ -210,6 +211,55 @@ async function rejectPinnedMiseVersion(miseExecutable: string): Promise<void> {
   )
 }
 
+/**
+ * Match only mise's final failure record so earlier DEBUG fallback attempts
+ * (e.g., an attestation source failing before another succeeded) do not mask
+ * an unrelated install error such as running out of disk space.
+ */
+function isMiseAttestationTrustRootFailure(diagnostics: string): boolean {
+  const lines = stripAnsiCode(diagnostics)
+    .split(/[\r\n]+/)
+    .map((line) => line.trimEnd())
+  let finalFailure = ""
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (/^Error:\s*/.test(line)) {
+      const block = [line]
+      while (
+        i + 1 < lines.length &&
+        lines[i + 1]!.trim() !== "" &&
+        !/^(?:Location|Version|Suggestion|Note):/.test(lines[i + 1]!) &&
+        !/^(?:Backtrace|Run with|DEBUG|INFO|WARN|ERROR|mise\s)/.test(
+          lines[i + 1]!,
+        )
+      ) {
+        block.push(lines[++i]!)
+      }
+      finalFailure = block.join("\n")
+    } else if (
+      /^(?:mise\s+)?ERROR\s+/.test(line) &&
+      !/^(?:mise\s+)?ERROR\s+(?:Version:|Run with\b)/.test(line)
+    ) {
+      const block = [line]
+      while (
+        i + 1 < lines.length &&
+        ((/^(?:mise\s+)?ERROR\s{2,}\S/.test(lines[i + 1]!) &&
+          !/^(?:mise\s+)?ERROR\s+(?:Version:|Run with\b)/.test(
+            lines[i + 1]!,
+          )) ||
+          /^\s+\S/.test(lines[i + 1]!))
+      ) {
+        block.push(lines[++i]!)
+      }
+      finalFailure = block.join("\n")
+    } else if (/^mise\s+✗\s+.*\bfailed:\s*/.test(line)) {
+      finalFailure = line
+    }
+  }
+  return /attestation/i.test(finalFailure) &&
+    /trust root|TUF/i.test(finalFailure)
+}
+
 export async function updateWithMise(
   miseExecutable = "mise",
   bump = false,
@@ -217,6 +267,8 @@ export async function updateWithMise(
   const args = ["up"]
   if (bump) args.push("--bump")
   args.push(MISE_TOOL)
+  const miseCommand = `mise ${args.join(" ")}`
+  const updateCommand = bump ? "linear update --bump" : "linear update"
 
   let process: Deno.ChildProcess
   try {
@@ -229,9 +281,7 @@ export async function updateWithMise(
     }).spawn()
   } catch (error) {
     throw new CliError("Could not start mise", {
-      suggestion: `Run \`mise up ${
-        bump ? "--bump " : ""
-      }${MISE_TOOL}\` directly.`,
+      suggestion: `Run \`${miseCommand}\` directly.`,
       cause: error,
     })
   }
@@ -246,12 +296,10 @@ export async function updateWithMise(
     diagnostics = (diagnostics + decoder.decode(chunk, { stream: true }))
       .slice(-16_384)
   }
+  diagnostics = (diagnostics + decoder.decode()).slice(-16_384)
 
   const status = await process.status
-  if (
-    !status.success && /attestation/i.test(diagnostics) &&
-    /trust root|TUF/i.test(diagnostics)
-  ) {
+  if (!status.success && isMiseAttestationTrustRootFailure(diagnostics)) {
     throw new CliError(
       "mise could not verify the release: it failed to load the Sigstore trust root for GitHub artifact attestations",
       {
@@ -259,16 +307,14 @@ export async function updateWithMise(
           "The release downloaded, but mise refuses to install it unverified, so the installed version is unchanged. " +
           "mise's own HTTP client could not fetch https://tuf-repo-cdn.sigstore.dev; " +
           "a VPN, TUN-mode proxy or TLS-inspecting network can cause this even when curl reaches the same URL. " +
-          "Run `linear update` again on another network or with that VPN or proxy off. " +
-          `\`MISE_VERBOSE=1 mise up ${MISE_TOOL}\` shows the failing request.`,
+          `Run \`${updateCommand}\` again on another network or with that VPN or proxy off. ` +
+          `\`MISE_VERBOSE=1 ${miseCommand}\` shows the failing request.`,
       },
     )
   }
   if (!status.success) {
     throw new CliError(`mise exited with status ${status.code}`, {
-      suggestion: `Run \`mise up ${
-        bump ? "--bump " : ""
-      }${MISE_TOOL}\` directly for more details.`,
+      suggestion: `Run \`${miseCommand}\` directly for more details.`,
     })
   }
 
