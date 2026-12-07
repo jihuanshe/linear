@@ -111,12 +111,15 @@ export class ClientCredentialsSession {
    * requests holding the same token share one exchange. The replaced token is
    * still revoked on close in case it was valid after all.
    */
-  renew(rejected: string): Promise<string> {
+  renew(rejected: string): Promise<string> | undefined {
     if (
       this.closing != null || this.cancellation.signal.aborted ||
-      this.token == null || `Bearer ${this.token}` !== rejected
+      this.pending == null
     ) {
-      return this.pending!
+      return undefined
+    }
+    if (this.token == null || `Bearer ${this.token}` !== rejected) {
+      return this.pending
     }
     this.retired.push(this.token)
     this.token = undefined

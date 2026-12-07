@@ -137,9 +137,11 @@ linear api 'query { rateLimitStatus { kind limits { type remainingAmount reset }
 jq '.data.rateLimitStatus.limits[] | {type, remainingAmount, reset}' rate-limit.json
 ```
 
-专用命令与 `linear api` 共用 GraphQL 请求规则：每个逻辑请求最多 60 秒，包含响应正文读取和重试等待，query 最多尝试 3 次。分页的每一页分别计时，不是整个命令或整批 `apply` 的总时限；写后核验等调用方更短的取消期限仍然有效。此规则不涵盖文件 PUT、下载或其他非 GraphQL 网络操作：上传文件的 PUT 最多 120 秒，另按每 256 KiB 加 1 秒；超时后上传结果为 `unknown` 并保留上传回执。下载每次请求最多 120 秒。
+专用命令与 `linear api` 共用 GraphQL 请求规则：每个逻辑请求最多 60 秒，包含响应正文读取、等待、应用令牌核验与换票以及所有重发。分页的每一页分别计时，不是整个命令或整批 `apply` 的总时限；写后核验等调用方更短的取消期限仍然有效。此规则不涵盖文件 PUT、下载或其他非 GraphQL 网络操作：上传文件的 PUT 最多 120 秒，另按每 256 KiB 加 1 秒；超时后上传结果为 `unknown` 并保留上传回执。下载每次请求最多 120 秒。
 
-只有明确选中的 query 会对 HTTP 429／502／503／504，以及 HTTP 200／400 中单纯的 `RATELIMITED` 错误重试；已有部分数据、认证、权限和校验错误不重试。等待使用有界退避并遵守 `Retry-After`；剩余时间不足时返回原始失败。
+传输层只对明确选中的 query 的 HTTP 429／502／503／504，以及 HTTP 200／400 中单纯的 `RATELIMITED` 错误重试，每次发送最多尝试 3 次；已有部分数据、权限和校验错误不重试，API key 与已保存凭据的认证错误也不重试。等待使用有界退避并遵守 `Retry-After`；按整个逻辑请求的同一截止时刻计算，剩余时间不足时直接返回原始失败。
+
+使用 `LINEAR_CLIENT_ID`／`LINEAR_CLIENT_SECRET` 临时应用令牌时有一项例外：若响应不含非空 `data` 且令牌被拒（HTTP 401，或 query 收到 HTTP 400 且全部错误为 `INPUT_ERROR` 的 `Entity not found: User`，并用同一令牌单次 `query { viewer { id } }` 确认令牌同样被拒；不重试该核验查询），CLI 最多换票 3 次（第二次起先等待 1 秒、2 秒），并对明确选中的 query 重发（首次加最多 3 次换票重发，每次重发各自最多 3 次传输层尝试），全部计入同一个 60 秒期限。mutation 从不重发，仅让后续请求改用新令牌。
 
 专用命令被限流时，JSON 错误会给出 `RateLimited`、额度；当所有耗尽额度都有可用的未来重置时间时才提供 `retryAfter`。该字段缺失时，按返回的建议或新的 `rateLimitStatus` 查询安排重试。query 的 `effect` 为 `none`，可以在 `retryAfter` 后重试；mutation 仍为 `unknown`。原生 `linear api` 保留原始 GraphQL 响应。
 

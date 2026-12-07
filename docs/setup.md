@@ -102,7 +102,7 @@ App 身份的 mutation 失败时，stderr 会说明身份来自 `LINEAR_CLIENT_I
 
 CLI 在首次认证请求时向 `https://api.linear.app/oauth/token` 换取一个令牌，同一命令的请求共用它；结束时向 `https://api.linear.app/oauth/revoke` 吊销。成功、失败、SIGINT 和 Unix 上的 SIGTERM 都会等待吊销；Windows 强制终止进程和 SIGKILL 无法执行清理。换取与吊销请求各有 10 秒期限，不自动重试。吊销失败时保留命令结果，向 stderr 报告并以非零状态退出；令牌可能仍有效，需要在 Linear 应用页面轮换 Client secret 才能作废该应用的全部 client credentials 令牌。网络中断导致无法取得已签发令牌时也需这样处理。
 
-该应用的另一个令牌刚被吊销时，Linear 可能签发一个从一开始就无法认证的令牌：请求返回 HTTP 401，部分查询返回 `Entity not found: User`。CLI 遇到这类拒绝时换取新令牌，查询用新令牌重发；新令牌仍被拒时等待后再换，最多换 3 次。被拒的 mutation 不重发，之后的请求使用新令牌。被替换的令牌在命令结束时一并尝试吊销，这一步失败不影响退出状态。
+该应用的另一个令牌刚被吊销时，Linear 可能签发一个从一开始就无法认证的令牌：请求返回 HTTP 401，部分查询返回 HTTP 400 的 `Entity not found: User`。CLI 遇到不含非空 `data` 的 HTTP 401，或在 query 遇到仅含 `INPUT_ERROR` 的 `Entity not found: User` 且用同一令牌单次查询 `viewer` 确认令牌被拒时，换取新令牌并重发 query；新令牌仍被拒时等待后再换，最多换 3 次，核验、等待、换票与重发共用该逻辑请求的 60 秒期限。被拒的 mutation 不重发，之后的请求使用新令牌。被替换的令牌在命令结束时一并尝试吊销，这一步失败不影响退出状态。
 
 收到 SIGINT 或 SIGTERM 后立即停止派发新请求，包括分页、查询重试和后续写入；已发出的请求在进程退出前仍可接收回执。`issue apply` 的恢复边界见[执行账本与恢复](guides/issue-delivery.md#执行账本与恢复)。
 
