@@ -2,7 +2,7 @@ import { Kind, type OperationTypeNode, parse } from "graphql"
 
 // Internal, reversible defaults, not a CLI configuration surface. Each logical
 // request (one pagination page) includes headers, body consumption and waits.
-const requestTimeoutMs = 60_000
+export const requestTimeoutMs = 60_000
 const maxAttempts = 3
 const retryStatuses = new Set([429, 502, 503, 504])
 
@@ -78,7 +78,16 @@ function timeout(message: string): DOMException {
   return new DOMException(message, "TimeoutError")
 }
 
-function deadline(parent: AbortSignal | null | undefined, ms: number) {
+export interface RequestDeadline extends Disposable {
+  readonly signal: AbortSignal
+  readonly end: number
+}
+
+export function deadline(
+  parent: AbortSignal | null | undefined,
+  ms: number,
+): RequestDeadline {
+  const end = performance.now() + ms
   const controller = new AbortController()
   const abort = () => controller.abort(parent?.reason)
   if (parent?.aborted) abort()
@@ -89,6 +98,7 @@ function deadline(parent: AbortSignal | null | undefined, ms: number) {
   )
   return {
     signal: controller.signal,
+    end,
     [Symbol.dispose]() {
       clearTimeout(timer)
       parent?.removeEventListener("abort", abort)
@@ -96,7 +106,7 @@ function deadline(parent: AbortSignal | null | undefined, ms: number) {
   }
 }
 
-async function abortable<T>(
+export async function abortable<T>(
   promise: Promise<T>,
   signal: AbortSignal,
 ): Promise<T> {
@@ -136,22 +146,34 @@ async function readBody(
   }
 }
 
+export interface GraphQLFetchOptions {
+  /** Shared deadline that already wraps any caller AbortSignal. */
+  deadline?: RequestDeadline
+  maxAttempts?: number
+}
+
 /** Fetch-compatible transport; returns a fully buffered, unchanged envelope. */
 export async function graphqlFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
   dispatchSignal?: AbortSignal,
+  options?: GraphQLFetchOptions,
 ): Promise<Response> {
   // Request objects and non-string bodies cannot be replayed safely here.
   const query = !(input instanceof Request) &&
     graphQLOperation(init?.body) === "query"
   const parent = init?.signal ??
     (input instanceof Request ? input.signal : null)
-  using overall = deadline(parent, requestTimeoutMs)
-  const end = performance.now() + requestTimeoutMs
+  using owned = options?.deadline
+    ? undefined
+    : deadline(parent, requestTimeoutMs)
+  const budget = options?.deadline ?? owned!
+  const attempts = options?.maxAttempts ?? maxAttempts
   const checkDeadline = () => {
-    overall.signal.throwIfAborted()
-    if (performance.now() >= end) throw timeout("GraphQL request timed out")
+    budget.signal.throwIfAborted()
+    if (performance.now() >= budget.end) {
+      throw timeout("GraphQL request timed out")
+    }
   }
 
   for (let attempt = 1;; attempt++) {
@@ -159,26 +181,26 @@ export async function graphqlFetch(
     // Do not abort an already dispatched mutation or lose its receipt. This
     // signal gates every new request, including retries of a selected query.
     dispatchSignal?.throwIfAborted()
-    const pending = fetch(input, { ...init, signal: overall.signal })
+    const pending = fetch(input, { ...init, signal: budget.signal })
     // Even a fetch implementation that resolves after cancellation must not
     // leave an unread response body behind.
     void pending.then((response) => {
-      if (overall.signal.aborted) {
+      if (budget.signal.aborted) {
         void response.body?.cancel().catch(() => {})
       }
     }, () => {})
-    const response = await abortable(pending, overall.signal)
-    const text = await readBody(response, overall.signal)
-    overall.signal.throwIfAborted()
+    const response = await abortable(pending, budget.signal)
+    const text = await readBody(response, budget.signal)
+    budget.signal.throwIfAborted()
     // Once the body is complete, preserve it even if synchronous cleanup
     // crossed the deadline. An exhausted budget still prevents another retry.
-    const retry = query && attempt < maxAttempts &&
+    const retry = query && attempt < attempts &&
       retryableResponse(response, text)
     const backoff = Math.ceil(
       Math.min(5_000, 500 * 2 ** (attempt - 1)) * (0.5 + Math.random() * 0.5),
     )
     const wait = Math.max(backoff, retryAfter(response) ?? 0)
-    if (!retry || wait >= end - performance.now()) {
+    if (!retry || wait >= budget.end - performance.now()) {
       return new Response(response.body == null ? null : text, {
         status: response.status,
         statusText: response.statusText,
@@ -191,7 +213,7 @@ export async function graphqlFetch(
     try {
       await abortable(
         new Promise<void>((resolve) => timer = setTimeout(resolve, wait)),
-        overall.signal,
+        budget.signal,
       )
     } finally {
       clearTimeout(timer)

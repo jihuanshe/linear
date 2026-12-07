@@ -298,6 +298,18 @@ function classifiedFailure(
   if (
     errors.every((entry) =>
       typeof entry.message === "string" &&
+      entry.message.startsWith("Invalid scope:")
+    )
+  ) {
+    return {
+      code: "AuthError",
+      suggestion:
+        "The credential lacks the scope Linear names. For an app from LINEAR_CLIENT_ID, add it to LINEAR_CLIENT_SCOPE (comma-separated, default `read`) and use the same scope set in every process of that app; otherwise use an API key with that permission or `linear auth login`.",
+    }
+  }
+  if (
+    errors.every((entry) =>
+      typeof entry.message === "string" &&
       entry.message.startsWith("Entity not found")
     )
   ) {

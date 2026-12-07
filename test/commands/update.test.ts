@@ -1,6 +1,7 @@
 import {
   assertEquals,
   assertMatch,
+  assertNotMatch,
   assertRejects,
   assertStringIncludes,
   assertThrows,
@@ -281,6 +282,123 @@ Deno.test("update - rejects a mise update held back by a pinned version", async 
     assertEquals(output, [])
   } finally {
     console.log = originalLog
+    await Deno.remove(root, { recursive: true })
+  }
+})
+
+Deno.test("update - names an attestation trust root failure only from mise's final error", async () => {
+  if (Deno.build.os === "windows") return
+  const root = await Deno.makeTempDir()
+  try {
+    const debugTufLine =
+      "DEBUG GitHub attestation verification method failed; continuing with other attestations: could not load the TUF trust root needed to verify the signature"
+    const trustRootLine =
+      "GitHub artifact attestations verification error for github:jihuanshe/linear@0.0.2: Verification failed: Trust root error: TUF error: TUF repository load failed: transport error"
+    for (
+      const [stderr, message] of [
+        [
+          `mise ✗ github:jihuanshe/linear@0.0.2  failed: ${trustRootLine}`,
+          "failed to load the Sigstore trust root",
+        ],
+        [
+          [
+            debugTufLine,
+            `mise ✗ github:jihuanshe/linear@0.0.2  7.6s · failed: ${trustRootLine}`,
+            `mise ERROR Failed to install github:jihuanshe/linear@latest: ${trustRootLine}`,
+            "mise ERROR Version: 2026.12.3 macos-arm64 (2026-12-04)",
+            "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information",
+            "installation failed; previous lockfiles were preserved",
+          ].join("\n"),
+          "failed to load the Sigstore trust root",
+        ],
+        [
+          [
+            debugTufLine,
+            "Error:",
+            "   0: Failed to install github:jihuanshe/linear@latest: GitHub artifact attestations verification error",
+            "   1: Trust root error: TUF error: TUF repository load failed",
+            "",
+            "Location:",
+            "   src/toolset/toolset_install.rs:682",
+            "DEBUG exiting with code: 1",
+          ].join("\n"),
+          "failed to load the Sigstore trust root",
+        ],
+        [
+          `mise \x1b[31mERROR\x1b[0m Failed to install github:jihuanshe/linear@latest: ${trustRootLine}`,
+          "failed to load the Sigstore trust root",
+        ],
+        [
+          "mise ERROR GitHub artifact attestations verification error: no attestation found",
+          "mise exited with status 1",
+        ],
+        [
+          [
+            "INFO  github:jihuanshe/linear@0.0.2 [2/3] verify GitHub artifact attestations",
+            debugTufLine,
+            "INFO  github:jihuanshe/linear@0.0.2 verified GitHub artifact attestations",
+            "mise ✗ github:jihuanshe/linear@0.0.2  failed: No space left on device",
+            "mise ERROR Failed to install github:jihuanshe/linear@latest: No space left on device",
+          ].join("\n"),
+          "mise exited with status 1",
+        ],
+        [
+          [
+            debugTufLine,
+            "Error:",
+            "   0: Failed to install github:jihuanshe/linear@latest: No space left on device",
+            "DEBUG exiting with code: 1",
+          ].join("\n"),
+          "mise exited with status 1",
+        ],
+        [
+          [
+            "mise ERROR GitHub artifact attestations verification error: no attestation found",
+            "mise ERROR TUF cache directory is not writable",
+          ].join("\n"),
+          "mise exited with status 1",
+        ],
+      ]
+    ) {
+      const mise = join(root, "mise")
+      const stderrFile = join(root, "stderr.txt")
+      await Deno.writeTextFile(stderrFile, `${stderr}\n`)
+      await writeExecutable(
+        mise,
+        `#!/bin/sh\ncat '${stderrFile}' >&2\nexit 1\n`,
+      )
+      for (const bump of [false, true]) {
+        const error = await assertRejects(
+          () => updateWithMise(mise, bump),
+          CliError,
+          message,
+        )
+        const suggestion = error.suggestion ?? ""
+        if (message.startsWith("failed")) {
+          assertStringIncludes(suggestion, "tuf-repo-cdn.sigstore.dev")
+          assertStringIncludes(suggestion, "version is unchanged")
+          assertStringIncludes(
+            suggestion,
+            bump ? "`linear update --bump`" : "`linear update`",
+          )
+          assertStringIncludes(
+            suggestion,
+            bump
+              ? "`MISE_VERBOSE=1 mise up --bump github:jihuanshe/linear`"
+              : "`MISE_VERBOSE=1 mise up github:jihuanshe/linear`",
+          )
+          if (!bump) assertNotMatch(suggestion, /--bump/)
+        } else {
+          assertStringIncludes(
+            suggestion,
+            bump
+              ? "`mise up --bump github:jihuanshe/linear`"
+              : "`mise up github:jihuanshe/linear`",
+          )
+        }
+      }
+    }
+  } finally {
     await Deno.remove(root, { recursive: true })
   }
 })
