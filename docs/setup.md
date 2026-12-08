@@ -65,7 +65,7 @@ fi
 
 安装器匿名解析当刻 Latest 的确切 tag，并下载同 tag 的平台归档和 `.sha256`；校验和、文件名、二进制版本及最低版本全部通过后，原子替换 `~/.local/bin/linear`。它在 Bash 实际使用的首个 login 文件（`.bash_profile`、`.bash_login`、`.profile`，均不存在时创建 `.bash_profile`）末尾维护一条 local bin 优先的 PATH，每次执行都会将该行移到最后，并验收当前目录和 HOME 中的新 login shell。
 
-默认下限为 `0.0.1794558300-g5800a29`。`LINEAR_MIN_VERSION=<tag>` 或 `bash install.sh --min-version <tag>` 可以提高下限。成功时向 stderr 输出一行版本、实际重试次数和耗时；失败时输出一行 `WARN`，包含 `phase`（`resolve-version`、`download`、`checksum`、`unpack`、`install`）、具体 `stage`、最近一次 `curl_exit`（未调用时为 `none`）、累计 `retries` 和 `elapsed` 秒数，保留旧入口并返回 0。`--strict` 使失败返回 1。
+默认下限为 `0.0.1794558300-g5800a29`。`LINEAR_VERSION=<tag>` 或 `bash install.sh --version <tag>` 跳过 `latest` 解析并直接安装指定 tag（支持预发布版与不低于下限的回滚版本）；`LINEAR_MIN_VERSION=<tag>` 或 `bash install.sh --min-version <tag>` 可以提高下限。成功时向 stderr 输出一行版本、实际重试次数和耗时；失败时输出一行 `WARN`，包含 `phase`（`resolve-version`、`download`、`checksum`、`unpack`、`install`）、具体 `stage`、最近一次 `curl_exit`（未调用时为 `none`）、累计 `retries` 和 `elapsed` 秒数，保留旧入口并返回 0。`--strict` 使失败返回 1。
 
 wrapper 在安装器的单行结果后附加 `bootstrap_retries` 和覆盖下载脚本到安装结束的 `total_elapsed`；下载脚本失败时直接报告 `bootstrap-download`。每次下载对超时、HTTP 408／429／500／502／503／504 最多重试 2 次，间隔 1 秒，单次最长 120 秒，每次下载总预算 180 秒。原始工具输出、URL、响应正文、路径和环境变量不进入诊断。修复失败阶段后重新运行 wrapper 即可。
 
