@@ -815,16 +815,17 @@ func performFileUpload(
 	resp, err := hc.Do(req)
 	if err != nil {
 		rt.recordEffect(clierr.EffectUnknown)
+		details := map[string]any{"assetUrl": uf.AssetURL}
 		if ctx.Err() != nil {
-			return nil, clierr.New(clierr.TimeoutError, "File upload timed out.", "Verify whether the asset completed before retrying.").WithEffect(clierr.EffectUnknown)
+			return nil, clierr.New(clierr.TimeoutError, "File upload timed out.", "Verify whether the asset completed before retrying.").WithEffect(clierr.EffectUnknown).WithDetails(details)
 		}
-		return nil, clierr.Wrap(clierr.NetworkError, fmt.Sprintf("File upload PUT failed: %v", err), "", err).WithEffect(clierr.EffectUnknown)
+		return nil, clierr.Wrap(clierr.NetworkError, fmt.Sprintf("File upload PUT failed: %v", err), "", err).WithEffect(clierr.EffectUnknown).WithDetails(details)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		rt.recordEffect(clierr.EffectUnknown)
-		return nil, clierr.New(clierr.NetworkError, fmt.Sprintf("File upload refused HTTP %d redirect.", resp.StatusCode), "").WithEffect(clierr.EffectUnknown)
+		return nil, clierr.New(clierr.NetworkError, fmt.Sprintf("File upload refused HTTP %d redirect.", resp.StatusCode), "").WithEffect(clierr.EffectUnknown).WithDetails(map[string]any{"assetUrl": uf.AssetURL})
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		rt.recordEffect(clierr.EffectUnknown)

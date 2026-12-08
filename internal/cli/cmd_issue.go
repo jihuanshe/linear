@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jihuanshe/linear/internal/basis"
 	"github.com/jihuanshe/linear/internal/clierr"
@@ -504,8 +505,37 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		parent = rec.Parent.Identifier
 	}
 	var labelNames []string
-	for _, l := range rec.Labels.Nodes {
-		labelNames = append(labelNames, l.Name)
+	if lm, ok := dataObj["labels"].(map[string]any); ok {
+		if nodes, ok := lm["nodes"].([]any); ok {
+			for _, rawN := range nodes {
+				if nm, ok := rawN.(map[string]any); ok {
+					if name := strField(nm, "name"); name != "" {
+						labelNames = append(labelNames, name)
+					}
+				}
+			}
+		}
+	}
+	if len(labelNames) == 0 {
+		for _, l := range rec.Labels.Nodes {
+			labelNames = append(labelNames, l.Name)
+		}
+	}
+	milestone := nestedStr(dataObj, "projectMilestone", "name")
+	cycle := nestedStr(dataObj, "cycle", "name")
+	if cycle == "" {
+		if cm, ok := dataObj["cycle"].(map[string]any); ok {
+			if num, ok := cm["number"].(float64); ok && num > 0 {
+				cycle = fmt.Sprintf("#%d", int(num))
+			}
+		}
+	}
+	var lifecycleFlags []string
+	if rec.Trashed != nil && *rec.Trashed {
+		lifecycleFlags = append(lifecycleFlags, "trashed")
+	}
+	if rec.ArchivedAt != nil && *rec.ArchivedAt != "" {
+		lifecycleFlags = append(lifecycleFlags, "archived")
 	}
 	due := ""
 	if rec.DueDate != nil {
@@ -517,15 +547,53 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	}
 	fields := [][2]string{
 		{"State", stateBadge},
+		{"Lifecycle", strings.Join(lifecycleFlags, ", ")},
 		{"Priority", strField(dataObj, "priorityLabel")},
 		{"Assignee", assignee},
 		{"Project", project},
+		{"Milestone", milestone},
+		{"Cycle", cycle},
 		{"Parent", parent},
 		{"Labels", strings.Join(labelNames, ", ")},
 		{"Due", due},
 		{"URL", rec.URL},
 	}
 	st.RenderCard(rt.Stdout, fmt.Sprintf("%s  %s", rec.Identifier, rec.Title), rec.URL, fields, body)
+	renderInc := make(map[string]bool, len(inc)+1)
+	for k, v := range inc {
+		renderInc[k] = v
+	}
+	if inc["context"] {
+		renderInc["relations"] = true
+		renderInc["children"] = true
+	}
+	renderIncludedSections(st, rt.Stdout, dataObj, renderInc, []includedSection{
+		{key: "comments", connField: "comments", title: "Comments", headers: []string{"ID", "AUTHOR", "CREATED", "BODY"}, maxWidths: []int{36, 20, 20, 60}, row: func(_ ui.Style, n map[string]any) []string {
+			author := nestedStr(n, "user", "name")
+			if author == "" {
+				author = nestedStr(n, "botActor", "name")
+			}
+			return []string{strField(n, "id"), author, strField(n, "createdAt"), strings.SplitN(strField(n, "body"), "\n", 2)[0]}
+		}},
+		{key: "relations", connField: "relations", title: "Relations", headers: []string{"TYPE", "TARGET", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(_ ui.Style, n map[string]any) []string {
+			return []string{strField(n, "type"), nestedStr(n, "relatedIssue", "identifier"), nestedStr(n, "relatedIssue", "title")}
+		}},
+		{key: "relations", connField: "inverseRelations", title: "Inverse Relations", headers: []string{"TYPE", "SOURCE", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(_ ui.Style, n map[string]any) []string {
+			return []string{strField(n, "type"), nestedStr(n, "issue", "identifier"), nestedStr(n, "issue", "title")}
+		}},
+		{key: "children", connField: "children", title: "Sub-issues", headers: []string{"ID", "STATE", "TITLE"}, maxWidths: []int{14, 16, 60}, row: func(_ ui.Style, n map[string]any) []string {
+			return []string{strField(n, "identifier"), nestedStr(n, "state", "name"), strField(n, "title")}
+		}},
+		{key: "attachments", connField: "attachments", title: "Attachments", headers: []string{"TITLE", "URL"}, maxWidths: []int{36, 60}, row: func(_ ui.Style, n map[string]any) []string {
+			return []string{strField(n, "title"), strField(n, "url")}
+		}},
+		{key: "documents", connField: "documents", title: "Documents", headers: []string{"SLUG", "TITLE", "URL"}, maxWidths: []int{16, 36, 50}, row: func(_ ui.Style, n map[string]any) []string {
+			return []string{strField(n, "slugId"), strField(n, "title"), strField(n, "url")}
+		}},
+		{key: "history", connField: "history", title: "History", headers: []string{"CREATED", "ACTOR", "FROM STATE", "TO STATE"}, maxWidths: []int{20, 20, 18, 18}, row: func(_ ui.Style, n map[string]any) []string {
+			return []string{strField(n, "createdAt"), nestedStr(n, "actor", "name"), nestedStr(n, "fromState", "name"), nestedStr(n, "toState", "name")}
+		}},
+	})
 	return nil
 }
 
@@ -810,6 +878,27 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasProject && c.ClearProject {
 		return clierr.Validation("Cannot combine `--project` and `--clear-project`.", "")
 	}
+	if hasMilestone && c.ClearProject {
+		return clierr.Validation("Cannot combine `--milestone` and `--clear-project`.", "Clear the project without setting a milestone, or pass `--project`.")
+	}
+	for _, pair := range []struct {
+		set  bool
+		flag string
+		val  string
+	}{
+		{hasTitle, "--title", c.Title},
+		{hasTeam, "--team", c.Team},
+		{hasState, "--state", c.State},
+		{hasAssignee, "--assignee", c.Assignee},
+		{hasProject, "--project", c.Project},
+		{hasParent, "--parent", c.Parent},
+		{hasMilestone, "--milestone", c.Milestone},
+		{hasCycle, "--cycle", c.Cycle},
+	} {
+		if pair.set && strings.TrimSpace(pair.val) == "" {
+			return clierr.Validation(fmt.Sprintf("`%s` cannot be empty.", pair.flag), "Provide a non-empty value or use the corresponding `--clear-*` / `--unassign` flag.")
+		}
+	}
 	if hasParent && c.ClearParent {
 		return clierr.Validation("Cannot combine `--parent` and `--clear-parent`.", "")
 	}
@@ -938,6 +1027,9 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		if err != nil {
 			return clierr.Validation(fmt.Sprintf("Failed to read `--body-file` %q: %v", c.BodyFile, err), "")
 		}
+		if !utf8.Valid(rawBody) {
+			return clierr.Validation(fmt.Sprintf("Invalid UTF-8 bytes in `--body-file` %q.", c.BodyFile), "Encode text files as valid UTF-8.")
+		}
 		desiredBody = string(rawBody)
 	}
 
@@ -1009,7 +1101,15 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		if err != nil {
 			return err
 		}
+		if err := verifyProjectTeamMembership(rt.InflightCtx, client, id, targetTeamID); err != nil {
+			return err
+		}
 		resolvedProjectID = id
+		didLookup = true
+	} else if hasTeam && !c.ClearProject && snap.Record.Project != nil {
+		if err := verifyProjectTeamMembership(rt.InflightCtx, client, snap.Record.Project.ID, targetTeamID); err != nil {
+			return err
+		}
 		didLookup = true
 	}
 	if hasParent {
@@ -1068,6 +1168,17 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 		resolvedRemoveLabels = ids
 		didLookup = true
+	}
+	if len(resolvedAddLabels) > 0 && len(resolvedRemoveLabels) > 0 {
+		rmSet := make(map[string]struct{}, len(resolvedRemoveLabels))
+		for _, id := range resolvedRemoveLabels {
+			rmSet[strings.ToLower(id)] = struct{}{}
+		}
+		for _, id := range resolvedAddLabels {
+			if _, overlap := rmSet[strings.ToLower(id)]; overlap {
+				return clierr.Validation(fmt.Sprintf("Label %q cannot be both added and removed in the same update.", id), "Remove the overlapping label from `--add-label` or `--remove-label`.")
+			}
+		}
 	}
 
 	// Defense #4: Final narrow read whenever any intermediate lookup occurred.
@@ -1134,6 +1245,9 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 		if hasLabel {
 			checkFields = append(checkFields, "labels")
+		}
+		if hasMilestone && !hasProject {
+			checkFields = append(checkFields, "project")
 		}
 		checkFields = append(checkFields, c.ExpectField...)
 		if err := verifyBaseFields(snap, baseDoc, checkFields); err != nil {
@@ -1309,6 +1423,11 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			input.ProjectID = types.NullOf[string]()
 			expectedScalars["projectId"] = nil
 		}
+		if snap.Record.ProjectMilestone != nil && !c.ClearMilestone {
+			recordChange("milestone", true, nil)
+			input.ProjectMilestoneID = types.NullOf[string]()
+			expectedScalars["projectMilestoneId"] = nil
+		}
 	}
 	if hasParent {
 		cur := ""
@@ -1464,8 +1583,8 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	// Mutation is confirmed on Linear from this point on.
 	rt.recordEffect(clierr.EffectApplied)
 
-	if mData.IssueUpdate.Issue == nil || mData.IssueUpdate.Issue.ID == "" || len(raw.Errors) > 0 {
-		msg := "Issue update succeeded, but the receipt payload was incomplete."
+	if mData.IssueUpdate.Issue == nil || mData.IssueUpdate.Issue.ID == "" || !strings.EqualFold(mData.IssueUpdate.Issue.ID, snap.Record.ID) || len(raw.Errors) > 0 {
+		msg := "Issue update succeeded, but the receipt payload was incomplete or mismatched."
 		if len(raw.Errors) > 0 {
 			msg = raw.Errors[0].Message
 		}
@@ -1473,16 +1592,22 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	}
 
 	// 7. Read-back verification with directional Markdown comparator for `description`.
-	verStatus, normFields, diffFields, verifySnap := verifyIssueWrite(rt.InflightCtx, client, snap.Record.ID, expectedScalars, hasExpectedDesc, expectedDescription)
+	verStatus, normFields, diffFields, verifySnap, verErr := verifyIssueWrite(rt.InflightCtx, client, snap.Record.ID, expectedScalars, hasExpectedDesc, expectedDescription)
 	if verStatus != "verified" {
-		return clierr.New(
-			clierr.VerificationError,
-			fmt.Sprintf("Issue update applied, but read-back verification returned %q.", verStatus),
-			"Re-read the issue to inspect the stored fields before retrying.",
-		).WithEffect(clierr.EffectApplied).WithDetails(map[string]any{
+		msg := fmt.Sprintf("Issue update applied, but read-back verification returned %q.", verStatus)
+		details := map[string]any{
 			"status":          verStatus,
 			"differentFields": diffFields,
-		})
+		}
+		if verErr != nil {
+			msg = fmt.Sprintf("Issue update applied, but read-back verification returned %q: %v", verStatus, verErr)
+			details["cause"] = verErr.Error()
+		}
+		return clierr.New(
+			clierr.VerificationError,
+			msg,
+			"Re-read the issue to inspect the stored fields before retrying.",
+		).WithEffect(clierr.EffectApplied).WithDetails(details)
 	}
 
 	summary := map[string]any{
@@ -1549,14 +1674,14 @@ func verifyIssueWrite(
 	expectedScalars map[string]any,
 	hasExpectedDesc bool,
 	expectedDesc *string,
-) (status string, normalized []string, different []string, lastSnap *issueSnapshot) {
+) (status string, normalized []string, different []string, lastSnap *issueSnapshot, lastErr error) {
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	defer cancel()
 
-	checkOnce := func() (string, []string, []string, *issueSnapshot) {
+	checkOnce := func() (string, []string, []string, *issueSnapshot, error) {
 		s, err := fetchIssueSnapshot(ctx, client, issueID)
 		if err != nil {
-			return "unavailable", nil, nil, nil
+			return "unavailable", nil, nil, nil, err
 		}
 		var norm, diff []string
 		if hasExpectedDesc && expectedDesc != nil {
@@ -1578,12 +1703,12 @@ func verifyIssueWrite(
 			}
 		}
 		if len(diff) > 0 {
-			return "different", norm, diff, s
+			return "different", norm, diff, s, nil
 		}
-		return "verified", norm, nil, s
+		return "verified", norm, nil, s, nil
 	}
 
-	status, normalized, different, lastSnap = checkOnce()
+	status, normalized, different, lastSnap, lastErr = checkOnce()
 	for _, wait := range readBackWaits {
 		if status != "different" || ctx.Err() != nil {
 			break
@@ -1593,11 +1718,11 @@ func verifyIssueWrite(
 		case <-t.C:
 		case <-ctx.Done():
 			t.Stop()
-			return status, normalized, different, lastSnap
+			return status, normalized, different, lastSnap, ctx.Err()
 		}
-		status, normalized, different, lastSnap = checkOnce()
+		status, normalized, different, lastSnap, lastErr = checkOnce()
 	}
-	return status, normalized, different, lastSnap
+	return status, normalized, different, lastSnap, lastErr
 }
 
 func matchesExpectedIssueField(r *issueRecord, key string, want any) bool {
@@ -1862,6 +1987,7 @@ func resolveTeamID(ctx context.Context, client *graphql.Client, ref string) (str
 
 func resolveStateID(ctx context.Context, client *graphql.Client, teamID, ref string) (string, error) {
 	var cursor *string
+	seenStateCursors := map[string]struct{}{}
 	for {
 		raw, err := client.Do(ctx, graphql.Request{
 			Query: `query TeamStates($id: String!, $after: String) {
@@ -1898,14 +2024,18 @@ func resolveStateID(ctx context.Context, client *graphql.Client, teamID, ref str
 			return "", clierr.NotFound(fmt.Sprintf("Workflow state %q not found.", ref), "")
 		}
 		for _, s := range data.Team.States.Nodes {
-			if s.ID == ref || strings.EqualFold(s.Name, ref) {
+			if strings.EqualFold(s.ID, ref) || strings.EqualFold(s.Name, ref) {
 				return s.ID, nil
 			}
 		}
-		if !data.Team.States.PageInfo.HasNextPage || data.Team.States.PageInfo.EndCursor == nil {
+		next, more, cErr := nextCursorStrict(data.Team.States.PageInfo.HasNextPage, data.Team.States.PageInfo.EndCursor, seenStateCursors, "team.states")
+		if cErr != nil {
+			return "", cErr
+		}
+		if !more {
 			break
 		}
-		cursor = data.Team.States.PageInfo.EndCursor
+		cursor = next
 	}
 	return "", clierr.NotFound(fmt.Sprintf("Workflow state %q not found in target team.", ref), "")
 }
@@ -1951,7 +2081,8 @@ func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (str
 		return data.User.ID, nil
 	}
 	var cursor *string
-	var matches []string
+	seenCursors := map[string]struct{}{}
+	var emailMatches, displayMatches, nameMatches []string
 	for {
 		raw, err := client.Do(ctx, graphql.Request{
 			Query: `query UsersPage($after: String) {
@@ -1986,14 +2117,29 @@ func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (str
 			return "", clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
 		}
 		for _, u := range data.Users.Nodes {
-			if strings.EqualFold(u.Email, ref) || strings.EqualFold(u.DisplayName, ref) || strings.EqualFold(u.Name, ref) {
-				matches = append(matches, u.ID)
+			if strings.EqualFold(u.Email, ref) {
+				emailMatches = append(emailMatches, u.ID)
+			} else if strings.EqualFold(u.DisplayName, ref) {
+				displayMatches = append(displayMatches, u.ID)
+			} else if strings.EqualFold(u.Name, ref) {
+				nameMatches = append(nameMatches, u.ID)
 			}
 		}
-		if !data.Users.PageInfo.HasNextPage || data.Users.PageInfo.EndCursor == nil {
+		next, more, cErr := nextCursorStrict(data.Users.PageInfo.HasNextPage, data.Users.PageInfo.EndCursor, seenCursors, "users")
+		if cErr != nil {
+			return "", cErr
+		}
+		if !more {
 			break
 		}
-		cursor = data.Users.PageInfo.EndCursor
+		cursor = next
+	}
+	matches := emailMatches
+	if len(matches) == 0 {
+		matches = displayMatches
+	}
+	if len(matches) == 0 {
+		matches = nameMatches
 	}
 	if len(matches) == 0 {
 		return "", clierr.NotFound(fmt.Sprintf("User %q not found.", ref), "")
@@ -2038,6 +2184,7 @@ func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (
 		return data.Project.ID, nil
 	}
 	var cursor *string
+	seenCursors := map[string]struct{}{}
 	var matches []string
 	for {
 		raw, err := client.Do(ctx, graphql.Request{
@@ -2076,10 +2223,14 @@ func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (
 				matches = append(matches, p.ID)
 			}
 		}
-		if !data.Projects.PageInfo.HasNextPage || data.Projects.PageInfo.EndCursor == nil {
+		next, more, cErr := nextCursorStrict(data.Projects.PageInfo.HasNextPage, data.Projects.PageInfo.EndCursor, seenCursors, "projects")
+		if cErr != nil {
+			return "", cErr
+		}
+		if !more {
 			break
 		}
-		cursor = data.Projects.PageInfo.EndCursor
+		cursor = next
 	}
 	if len(matches) == 0 {
 		return "", clierr.NotFound(fmt.Sprintf("Project %q not found.", ref), "")
@@ -2090,8 +2241,74 @@ func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (
 	return matches[0], nil
 }
 
+func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, projectID, teamID string) error {
+	if projectID == "" || teamID == "" {
+		return nil
+	}
+	var cursor *string
+	seenCursors := map[string]struct{}{}
+	for {
+		raw, err := client.Do(ctx, graphql.Request{
+			Query: `query ProjectTeamsCheck($id: String!, $after: String) {
+  project(id: $id) {
+    id
+    teams(first: 100, after: $after) {
+      nodes { id }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`,
+			Variables: map[string]any{"id": projectID, "after": cursor},
+		})
+		if err != nil {
+			return err
+		}
+		if len(raw.Errors) > 0 {
+			return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		}
+		var data struct {
+			Project *struct {
+				ID    string `json:"id"`
+				Teams struct {
+					Nodes []struct {
+						ID string `json:"id"`
+					} `json:"nodes"`
+					PageInfo struct {
+						HasNextPage bool    `json:"hasNextPage"`
+						EndCursor   *string `json:"endCursor"`
+					} `json:"pageInfo"`
+				} `json:"teams"`
+			} `json:"project"`
+		}
+		if err := raw.DecodeData(&data); err != nil {
+			return clierr.Wrap(clierr.GraphQLError, "Invalid project teams response.", "", err)
+		}
+		if data.Project == nil {
+			return clierr.NotFound(fmt.Sprintf("Project %q not found.", projectID), "")
+		}
+		for _, t := range data.Project.Teams.Nodes {
+			if strings.EqualFold(t.ID, teamID) {
+				return nil
+			}
+		}
+		next, more, cErr := nextCursorStrict(data.Project.Teams.PageInfo.HasNextPage, data.Project.Teams.PageInfo.EndCursor, seenCursors, "project.teams")
+		if cErr != nil {
+			return cErr
+		}
+		if !more {
+			break
+		}
+		cursor = next
+	}
+	return clierr.Validation(
+		fmt.Sprintf("Project %q does not belong to target team %q.", projectID, teamID),
+		"Choose a project associated with the issue's team, or pass `--clear-project` when moving teams.",
+	)
+}
+
 func resolveMilestoneID(ctx context.Context, client *graphql.Client, projectID, ref string) (string, error) {
 	var cursor *string
+	seenCursors := map[string]struct{}{}
 	for {
 		raw, err := client.Do(ctx, graphql.Request{
 			Query: `query ProjectMilestones($id: String!, $after: String) {
@@ -2128,20 +2345,25 @@ func resolveMilestoneID(ctx context.Context, client *graphql.Client, projectID, 
 			return "", clierr.NotFound(fmt.Sprintf("Milestone %q not found.", ref), "")
 		}
 		for _, m := range data.Project.ProjectMilestones.Nodes {
-			if m.ID == ref || strings.EqualFold(m.Name, ref) {
+			if strings.EqualFold(m.ID, ref) || strings.EqualFold(m.Name, ref) {
 				return m.ID, nil
 			}
 		}
-		if !data.Project.ProjectMilestones.PageInfo.HasNextPage || data.Project.ProjectMilestones.PageInfo.EndCursor == nil {
+		next, more, cErr := nextCursorStrict(data.Project.ProjectMilestones.PageInfo.HasNextPage, data.Project.ProjectMilestones.PageInfo.EndCursor, seenCursors, "project.projectMilestones")
+		if cErr != nil {
+			return "", cErr
+		}
+		if !more {
 			break
 		}
-		cursor = data.Project.ProjectMilestones.PageInfo.EndCursor
+		cursor = next
 	}
 	return "", clierr.NotFound(fmt.Sprintf("Milestone %q not found in project.", ref), "")
 }
 
 func resolveCycleID(ctx context.Context, client *graphql.Client, teamID, ref string) (string, error) {
 	var cursor *string
+	seenCursors := map[string]struct{}{}
 	for {
 		raw, err := client.Do(ctx, graphql.Request{
 			Query: `query TeamCycles($id: String!, $after: String) {
@@ -2183,51 +2405,60 @@ func resolveCycleID(ctx context.Context, client *graphql.Client, teamID, ref str
 			if strings.EqualFold(ref, "active") && cy.IsActive {
 				return cy.ID, nil
 			}
-			if cy.ID == ref || strconv.Itoa(cy.Number) == ref || (cy.Name != nil && strings.EqualFold(*cy.Name, ref)) {
+			if strings.EqualFold(cy.ID, ref) || strconv.Itoa(cy.Number) == ref || (cy.Name != nil && strings.EqualFold(*cy.Name, ref)) {
 				return cy.ID, nil
 			}
 		}
-		if !data.Team.Cycles.PageInfo.HasNextPage || data.Team.Cycles.PageInfo.EndCursor == nil {
+		next, more, cErr := nextCursorStrict(data.Team.Cycles.PageInfo.HasNextPage, data.Team.Cycles.PageInfo.EndCursor, seenCursors, "team.cycles")
+		if cErr != nil {
+			return "", cErr
+		}
+		if !more {
 			break
 		}
-		cursor = data.Team.Cycles.PageInfo.EndCursor
+		cursor = next
 	}
 	return "", clierr.NotFound(fmt.Sprintf("Cycle %q not found in target team.", ref), "")
 }
 
 func resolveLabelIDs(ctx context.Context, client *graphql.Client, teamID string, refs []string) ([]string, error) {
 	type labelNode struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		Team *struct {
+		ID         string  `json:"id"`
+		Name       string  `json:"name"`
+		IsGroup    bool    `json:"isGroup"`
+		ArchivedAt *string `json:"archivedAt"`
+		Team       *struct {
 			ID string `json:"id"`
 		} `json:"team"`
 	}
 	out := make([]string, 0, len(refs))
 	var names []string
 	for _, ref := range types.UniqueSorted(refs) {
+		if strings.TrimSpace(ref) == "" {
+			return nil, clierr.Validation("Label reference cannot be empty.", "")
+		}
 		if !uuidRe.MatchString(ref) {
 			names = append(names, ref)
 			continue
 		}
 		raw, err := queryExec(ctx, client, `query LabelByID($id: String!) {
-  issueLabel(id: $id) { id archivedAt team { id } }
+  issueLabel(id: $id) { id isGroup archivedAt team { id } }
 }`, map[string]any{"id": ref})
 		if err != nil {
 			return nil, err
 		}
 		var data struct {
-			IssueLabel *struct {
-				labelNode
-				ArchivedAt *string `json:"archivedAt"`
-			} `json:"issueLabel"`
+			IssueLabel *labelNode `json:"issueLabel"`
 		}
 		if err := raw.DecodeData(&data); err != nil {
 			return nil, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabel response.", "", err)
 		}
 		label := data.IssueLabel
-		if label == nil || label.ID == "" || label.ArchivedAt != nil || (label.Team != nil && label.Team.ID != teamID) {
+		if label == nil || label.ID == "" || label.ArchivedAt != nil || (label.Team != nil && !strings.EqualFold(label.Team.ID, teamID)) {
 			return nil, clierr.NotFound(fmt.Sprintf("Label %q not found for target team.", ref), "")
+		}
+		if label.IsGroup {
+			return nil, clierr.Validation(fmt.Sprintf("Label %q is a label group and cannot be assigned to an issue.", ref), "Select a child label instead.")
 		}
 		out = append(out, label.ID)
 	}
@@ -2237,11 +2468,12 @@ func resolveLabelIDs(ctx context.Context, client *graphql.Client, teamID string,
 
 	var all []labelNode
 	var cursor *string
+	seenCursors := map[string]struct{}{}
 	for {
 		raw, err := client.Do(ctx, graphql.Request{
 			Query: `query LabelsPage($after: String) {
   issueLabels(first: 100, after: $after) {
-    nodes { id name team { id } }
+    nodes { id name isGroup archivedAt team { id } }
     pageInfo { hasNextPage endCursor }
   }
 }`,
@@ -2266,37 +2498,39 @@ func resolveLabelIDs(ctx context.Context, client *graphql.Client, teamID string,
 			return nil, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabels response.", "", err)
 		}
 		all = append(all, data.IssueLabels.Nodes...)
-		if !data.IssueLabels.PageInfo.HasNextPage || data.IssueLabels.PageInfo.EndCursor == nil {
+		next, more, cErr := nextCursorStrict(data.IssueLabels.PageInfo.HasNextPage, data.IssueLabels.PageInfo.EndCursor, seenCursors, "issueLabels")
+		if cErr != nil {
+			return nil, cErr
+		}
+		if !more {
 			break
 		}
-		cursor = data.IssueLabels.PageInfo.EndCursor
+		cursor = next
 	}
 
 	for _, ref := range names {
-		var teamMatch, orgMatch []string
+		var matches []labelNode
 		for _, l := range all {
-			if l.Team != nil && l.Team.ID != teamID {
+			if l.ArchivedAt != nil {
+				continue
+			}
+			if l.Team != nil && !strings.EqualFold(l.Team.ID, teamID) {
 				continue
 			}
 			if strings.EqualFold(l.Name, ref) {
-				if l.Team != nil {
-					teamMatch = append(teamMatch, l.ID)
-				} else {
-					orgMatch = append(orgMatch, l.ID)
-				}
+				matches = append(matches, l)
 			}
 		}
-		chosen := teamMatch
-		if len(chosen) == 0 {
-			chosen = orgMatch
-		}
-		if len(chosen) == 0 {
+		if len(matches) == 0 {
 			return nil, clierr.NotFound(fmt.Sprintf("Label %q not found for target team.", ref), "")
 		}
-		if len(chosen) > 1 {
+		if len(matches) > 1 {
 			return nil, clierr.New(clierr.AmbiguousError, fmt.Sprintf("Multiple labels matched %q.", ref), "Pass the label UUID.")
 		}
-		out = append(out, chosen[0])
+		if matches[0].IsGroup {
+			return nil, clierr.Validation(fmt.Sprintf("Label %q is a label group and cannot be assigned to an issue.", ref), "Select a child label instead.")
+		}
+		out = append(out, matches[0].ID)
 	}
 	return types.UniqueSorted(out), nil
 }

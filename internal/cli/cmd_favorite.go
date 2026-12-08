@@ -111,13 +111,17 @@ func resolveFavoriteTarget(ctx context.Context, client *graphql.Client, raw, exp
 		}
 		return resolvedFavTarget{Kind: "project", ID: pid, Label: ref}, nil
 	}
-	// Bare UUID or name: try both issue and project; fail with exit 3 if ambiguous.
+	// Bare UUID or name: try both issue and project; propagate non-NotFound errors.
 	var matches []resolvedFavTarget
 	if s, err := fetchIssueSnapshot(ctx, client, ref); err == nil {
 		matches = append(matches, resolvedFavTarget{Kind: "issue", ID: s.Record.ID, Label: s.Record.Identifier})
+	} else if clierr.As(err).Code != clierr.NotFoundError {
+		return resolvedFavTarget{}, err
 	}
 	if pid, err := resolveProjectID(ctx, client, ref); err == nil {
 		matches = append(matches, resolvedFavTarget{Kind: "project", ID: pid, Label: ref})
+	} else if clierr.As(err).Code != clierr.NotFoundError {
+		return resolvedFavTarget{}, err
 	}
 	if len(matches) == 0 {
 		return resolvedFavTarget{}, clierr.NotFound(fmt.Sprintf("No issue or project matched %q.", ref), "Pass `--type issue` or `--type project` with an exact ID or identifier.")
@@ -200,36 +204,54 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		return err
 	}
 	var parentFolderID string
+	var matchedFolders []string
+	if hasFlag(rt.Args, "--folder") && strings.TrimSpace(c.Folder) == "" {
+		return clierr.Validation("`--folder` cannot be empty.", "")
+	}
 	if c.Folder != "" {
 		for _, n := range existing {
 			if strField(n, "type") == "folder" && strings.EqualFold(strField(n, "folderName"), c.Folder) {
-				parentFolderID = strField(n, "id")
-				break
+				matchedFolders = append(matchedFolders, strField(n, "id"))
 			}
 		}
-		if parentFolderID == "" {
-			raw, err := client.Do(rt.InflightCtx, graphql.Request{
-				Query:     `mutation CreateFavFolder($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id folderName } } }`,
-				Variables: map[string]any{"input": map[string]any{"folderName": c.Folder}},
-			})
-			if err != nil {
-				ce := clierr.As(err)
-				rt.recordEffect(ce.Effect)
-				return ce
-			}
-			var fd struct {
-				FavoriteCreate *struct {
-					Success  bool           `json:"success"`
-					Favorite map[string]any `json:"favorite"`
-				} `json:"favoriteCreate"`
-			}
-			if len(raw.Errors) > 0 || raw.DecodeData(&fd) != nil || fd.FavoriteCreate == nil || !fd.FavoriteCreate.Success {
-				rt.recordEffect(clierr.EffectUnknown)
-				return clierr.New(clierr.GraphQLError, "Failed to confirm favorite folder creation.", "").WithEffect(clierr.EffectUnknown)
-			}
-			parentFolderID = strField(fd.FavoriteCreate.Favorite, "id")
-			rt.recordEffect(clierr.EffectApplied)
+		if len(matchedFolders) > 1 {
+			return clierr.New(clierr.AmbiguousError, fmt.Sprintf("Multiple favorite folders matched %q.", c.Folder), "Rename duplicate folders in Linear or omit `--folder`.")
 		}
+		if len(matchedFolders) == 1 {
+			parentFolderID = matchedFolders[0]
+		}
+	}
+
+	ensureFolder := func() (string, error) {
+		if c.Folder == "" || parentFolderID != "" {
+			return parentFolderID, nil
+		}
+		raw, err := client.Do(rt.InflightCtx, graphql.Request{
+			Query:     `mutation CreateFavFolder($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id folderName } } }`,
+			Variables: map[string]any{"input": map[string]any{"folderName": c.Folder}},
+		})
+		if err != nil {
+			ce := clierr.As(err)
+			rt.recordEffect(ce.Effect)
+			return "", ce
+		}
+		if len(raw.Errors) > 0 && !raw.DataNonNil {
+			return "", mutationErrorWithoutData(rt, raw)
+		}
+		var fd struct {
+			FavoriteCreate *struct {
+				Success  bool           `json:"success"`
+				Favorite map[string]any `json:"favorite"`
+			} `json:"favoriteCreate"`
+		}
+		if len(raw.Errors) > 0 || raw.DecodeData(&fd) != nil || fd.FavoriteCreate == nil || !fd.FavoriteCreate.Success || strField(fd.FavoriteCreate.Favorite, "id") == "" {
+			rt.recordEffect(clierr.EffectUnknown)
+			return "", clierr.New(clierr.GraphQLError, "Failed to confirm favorite folder creation.", "").WithEffect(clierr.EffectUnknown)
+		}
+		parentFolderID = strField(fd.FavoriteCreate.Favorite, "id")
+		existing = append(existing, map[string]any{"id": parentFolderID, "type": "folder", "folderName": c.Folder})
+		rt.recordEffect(clierr.EffectApplied)
+		return parentFolderID, nil
 	}
 
 	doOne := func(rawTarget string) (map[string]any, clierr.Effect, error) {
@@ -238,12 +260,25 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			return nil, clierr.EffectNone, err
 		}
 		for _, n := range existing {
-			if target.Kind == "issue" && nestedStr(n, "issue", "id") == target.ID {
-				return n, clierr.EffectNone, nil
+			matched := (target.Kind == "issue" && strings.EqualFold(nestedStr(n, "issue", "id"), target.ID)) ||
+				(target.Kind == "project" && strings.EqualFold(nestedStr(n, "project", "id"), target.ID))
+			if !matched {
+				continue
 			}
-			if target.Kind == "project" && nestedStr(n, "project", "id") == target.ID {
-				return n, clierr.EffectNone, nil
+			if c.Folder != "" {
+				curFolder := nestedStr(n, "parent", "folderName")
+				if !strings.EqualFold(curFolder, c.Folder) {
+					return nil, clierr.EffectNone, clierr.Conflict(
+						fmt.Sprintf("Target %q is already favorited in folder %q, not %q.", target.Label, curFolder, c.Folder),
+						"Remove the existing favorite first if you want to move it to another folder.",
+					)
+				}
 			}
+			return n, clierr.EffectNone, nil
+		}
+		folderID, err := ensureFolder()
+		if err != nil {
+			return nil, clierr.As(err).Effect, err
 		}
 		inp := map[string]any{}
 		if target.Kind == "issue" {
@@ -251,8 +286,8 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		} else {
 			inp["projectId"] = target.ID
 		}
-		if parentFolderID != "" {
-			inp["parentId"] = parentFolderID
+		if folderID != "" {
+			inp["parentId"] = folderID
 		}
 		raw, err := client.Do(rt.InflightCtx, graphql.Request{
 			Query:     `mutation AddFavorite($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id type title url createdAt issue { id identifier } project { id slugId name } parent { id folderName } } } }`,

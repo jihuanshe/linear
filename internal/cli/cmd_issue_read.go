@@ -210,8 +210,8 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 type IssueListCmd struct {
 	ID              []string `name:"id" help:"Read specific issue ID(s), identifier(s), or URL(s) with reconciliation."`
 	IDFile          string   `name:"id-file" help:"Read newline-separated issue IDs from file path or '-' (stdin)."`
-	URL             []string `name:"url" help:"Match exact issue/attachment URL(s)."`
-	URLFile         string   `name:"url-file" help:"Read newline-separated URLs from file path or '-' (stdin)."`
+	URL             []string `name:"url" help:"Match Linear issue URL(s) in the active workspace."`
+	URLFile         string   `name:"url-file" help:"Read newline-separated Linear issue URLs from file path or '-' (stdin)."`
 	Include         string   `name:"include" help:"Comma-separated connections: comments,history,relations,attachments,documents,children,context."`
 	Full            bool     `name:"full" help:"Include all optional nested connections."`
 	Filter          string   `name:"filter" help:"Raw GraphQL IssueFilter as JSON, @file, or '-' (validated offline)."`
@@ -573,10 +573,12 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 		if uuidRe.MatchString(norm) {
 			uuids = append(uuids, norm)
 		} else if m := issueIdentRe.FindStringSubmatch(norm); m != nil {
-			if num, err := strconv.Atoi(m[2]); err == nil {
-				tk := strings.ToUpper(m[1])
-				byTeamNums[tk] = append(byTeamNums[tk], num)
+			num, err := strconv.Atoi(m[2])
+			if err != nil || num <= 0 {
+				return clierr.Validation(fmt.Sprintf("Invalid issue identifier %q: issue number must be positive.", raw), "")
 			}
+			tk := strings.ToUpper(m[1])
+			byTeamNums[tk] = append(byTeamNums[tk], num)
 		}
 	}
 
@@ -727,7 +729,7 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 		}
 		if len(raw.Errors) > 0 {
 			code := graphql.ClassifyErrors(raw)
-			if code == clierr.NotFoundError || code == clierr.AuthError {
+			if code == clierr.NotFoundError {
 				continue
 			}
 			return clierr.New(code, raw.Errors[0].Message, "")
@@ -998,7 +1000,10 @@ func (c *IssueHistoryCmd) Run(rt *Runtime) error {
 				History Connection[map[string]any] `json:"history"`
 			} `json:"issue"`
 		}
-		if err := raw.DecodeData(&data); err != nil || data.Issue == nil {
+		if err := raw.DecodeData(&data); err != nil {
+			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue history response.", "", err)
+		}
+		if data.Issue == nil {
 			return Connection[map[string]any]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", c.ID), "")
 		}
 		return data.Issue.History, nil

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/editor"
@@ -18,6 +19,22 @@ import (
 	"github.com/jihuanshe/linear/internal/output"
 	"github.com/jihuanshe/linear/internal/ui"
 )
+
+// nextCursorStrict advances cursor pagination and rejects empty or repeated cursors.
+func nextCursorStrict(hasNextPage bool, endCursor *string, seen map[string]struct{}, label string) (*string, bool, error) {
+	if !hasNextPage {
+		return nil, false, nil
+	}
+	if endCursor == nil || strings.TrimSpace(*endCursor) == "" {
+		return nil, false, clierr.New(clierr.GraphQLError, fmt.Sprintf("Pagination error on %s: hasNextPage is true without endCursor.", label), "")
+	}
+	c := *endCursor
+	if _, dup := seen[c]; dup {
+		return nil, false, clierr.New(clierr.GraphQLError, fmt.Sprintf("Pagination error on %s: repeated endCursor %q.", label, c), "")
+	}
+	seen[c] = struct{}{}
+	return &c, true, nil
+}
 
 // PageInfo matches the GraphQL connection PageInfo object without renaming fields.
 type PageInfo struct {
@@ -271,6 +288,9 @@ func readTextInput(
 		}
 		if err != nil {
 			return "", false, clierr.Validation(fmt.Sprintf("Failed to read `--%s-file` %q: %v", flagLabel, fileSpec, err), "")
+		}
+		if !utf8.Valid(raw) {
+			return "", false, clierr.Validation(fmt.Sprintf("Invalid UTF-8 bytes in `--%s-file` %q.", flagLabel, fileSpec), "Encode text files as valid UTF-8.")
 		}
 		return string(raw), true, nil
 	}
