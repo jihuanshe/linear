@@ -1256,6 +1256,9 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 			return clierr.New(clierr.VerificationError, "Comment resolve returned a different `resolvingComment` ID.", "").WithEffect(clierr.EffectApplied)
 		}
 	}
+	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, true, resolvingID); err != nil {
+		return err
+	}
 	if rt.Root.JSON {
 		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": mData.CommentResolve.Comment}, rt.outputOptions(false))
 	}
@@ -1319,6 +1322,9 @@ func (c *CommentUnresolveCmd) Run(rt *Runtime) error {
 	if cid := strField(mData.CommentUnresolve.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
 		return clierr.New(clierr.VerificationError, "Comment unresolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
 	}
+	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, false, ""); err != nil {
+		return err
+	}
 	if rt.Root.JSON {
 		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": mData.CommentUnresolve.Comment}, rt.outputOptions(false))
 	}
@@ -1326,6 +1332,48 @@ func (c *CommentUnresolveCmd) Run(rt *Runtime) error {
 		_, _ = fmt.Fprintf(rt.Stdout, "Reopened comment %s\n", c.ID)
 	}
 	return nil
+}
+
+func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, commentID string, wantResolved bool, wantResolvingID string) error {
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	defer cancel()
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		after, err := fetchCommentSnap(ctx, client, commentID)
+		if err != nil {
+			lastErr = err
+			break
+		}
+		isResolved := after.ResolvedAt != nil && *after.ResolvedAt != ""
+		if wantResolved {
+			if isResolved && (wantResolvingID == "" || (after.ResolvingComment != nil && strings.EqualFold(*after.ResolvingComment, wantResolvingID))) {
+				return nil
+			}
+		} else if !isResolved {
+			return nil
+		}
+		if attempt >= len(readBackWaits) || ctx.Err() != nil {
+			break
+		}
+		tm := time.NewTimer(readBackWaits[attempt])
+		select {
+		case <-tm.C:
+		case <-ctx.Done():
+			tm.Stop()
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	action := "resolve"
+	if !wantResolved {
+		action = "unresolve"
+	}
+	msg := fmt.Sprintf("Comment %s applied, but read-back verification did not observe the updated resolution state.", action)
+	if lastErr != nil {
+		msg = fmt.Sprintf("Comment %s applied, but read-back verification failed: %v", action, lastErr)
+	}
+	return clierr.New(clierr.VerificationError, msg, "Re-read the comment before retrying.").WithEffect(clierr.EffectApplied)
 }
 
 // ---------------------------------------------------------------------------

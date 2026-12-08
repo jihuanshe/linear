@@ -929,9 +929,16 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write()
+            resolved_actual = None
+            for attempt in range(4):
+                resolved_actual = self.read("comment", comment["id"])
+                if resolved_actual and resolved_actual.get("resolvedAt"):
+                    break
+                if attempt < 3:
+                    time.sleep(0.4 * (attempt + 1))
             require(
-                self.present("comment", comment["id"])["resolvedAt"],
-                "thread was not resolved",
+                bool(resolved_actual and resolved_actual.get("resolvedAt")),
+                f"thread was not resolved: {resolved_actual!r}",
             )
             s.run(
                 "issue", "comment", "unresolve", comment["id"], "--json", may_write=True
