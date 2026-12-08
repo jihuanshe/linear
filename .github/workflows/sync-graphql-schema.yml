@@ -27,31 +27,15 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          version: "2026.10.6"
-          install_args: "--locked deno node npm:markdownlint-cli2 github:huacnlee/autocorrect prek"
-
-      - name: Cache Deno dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ hashFiles('mise.lock', 'deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-
-
-      - name: Generate baseline GraphQL types
-        run: deno task generate-graphql-types
+          go-version-file: go.mod
+          cache: true
 
       - name: Fetch current Linear schema
         shell: bash
         run: |
-          deno run \
-            --allow-all \
-            --frozen \
-            --lock=deno.lock \
-            --quiet \
-            src/main.ts schema --unauthenticated -o graphql/schema.graphql
+          go run ./cmd/linear schema dump --live --unauthenticated -o graphql/schema.graphql
 
       - id: drift
         name: Detect schema drift
@@ -73,7 +57,9 @@ jobs:
 
       - name: Verify updated schema
         if: steps.drift.outputs.changed == 'true'
-        run: deno task generate-graphql-types && deno task verify-source-checks
+        run: |
+          go vet ./...
+          go test -race ./...
 
       - name: Commit schema update
         if: steps.drift.outputs.changed == 'true'
@@ -123,7 +109,7 @@ jobs:
                 --head "$branch" \
                 --base "${{ github.event.repository.default_branch }}" \
                 --title "chore: sync Linear GraphQL schema" \
-                --body $'Automated update from the current Linear GraphQL introspection schema.\n\nThe schema was regenerated and `deno task verify-source` passed before this pull request was opened.')"
+                --body $'Automated update from the current Linear GraphQL introspection schema.\n\nVerified with `go vet ./...` and `go test -race ./...` (including embedded GraphQL document validation against `graphql/schema.graphql`).')"
               echo "Opened schema sync pull request: $url" >> "$GITHUB_STEP_SUMMARY"
               ;;
             *)
