@@ -1,0 +1,195 @@
+Single-ID issue get and protected issue update loop: {data, meta}, hashes, --fields cannot seed --base-file, literal --body without @/- expansion, --if-match / --base-file / --unprotected, discrete fields unprotected by default with optional --expect, Markdown read-back normalization, stale token conflict (exit 6), drop-after unknown (exit 7), and read-back mismatch (exit 8).
+-- seed.json --
+{
+  "Issue": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "identifier": "ENG-1",
+      "title": "Initial title",
+      "description": "Original body",
+      "priority": 3
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000002",
+      "identifier": "ENG-2",
+      "title": "Archived issue",
+      "archivedAt": "2025-02-01T00:00:00.000Z"
+    }
+  ]
+}
+-- run --
+linear issue get ENG-1 --json > base.json
+-- file-after.json base.json --
+{
+  "data": {
+    "id": "20000000-0000-4000-8000-000000000001",
+    "identifier": "ENG-1",
+    "title": "Initial title",
+    "description": "Original body",
+    "priority": 3,
+    "...": true
+  },
+  "meta": {
+    "organization": {
+      "id": "0a000000-0000-4000-8000-000000000001",
+      "name": "Kadoraba",
+      "urlKey": "kadoraba"
+    },
+    "hashes": {
+      "description": "{{=TOK1}}"
+    },
+    "omitted": ["comments", "history", "relations", "attachments", "documents", "children", "context"]
+  }
+}
+-- run --
+linear issue view ENG-1 --fields id,title --json > projected.json
+-- file-after.json projected.json --
+{
+  "data": {
+    "id": "20000000-0000-4000-8000-000000000001",
+    "title": "Initial title"
+  },
+  "meta": {
+    "fields": ["id", "title"],
+    "...": true
+  }
+}
+-- run --
+linear issue update ENG-1 --body "Nope" --base-file projected.json --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue update ENG-1 --body "Missing guard" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue update ENG-1 --title "Renamed" --priority high --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {
+    "id": "20000000-0000-4000-8000-000000000001",
+    "identifier": "ENG-1",
+    "title": "Renamed",
+    "priority": 2,
+    "...": true
+  },
+  "changes": [
+    {"field": "title", "verdict": "write"},
+    {"field": "priority", "verdict": "write"}
+  ],
+  "verification": {"status": "verified"}
+}
+-- mutations.json --
+{"issueUpdate": 1}
+-- run --
+linear issue update ENG-1 --title "Bad expect" --expect title=Wrong --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}", "suggestion": "{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --body "- [文档](https://example.com/反馈)" --if-match description={{TOK1}} --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {
+    "id": "20000000-0000-4000-8000-000000000001",
+    "identifier": "ENG-1",
+    "...": true
+  },
+  "changes": [
+    {"field": "description", "verdict": "write"}
+  ],
+  "verification": {
+    "status": "verified",
+    "normalizedFields": ["description"]
+  }
+}
+-- mutations.json --
+{"issueUpdate": 1}
+-- run --
+linear issue update ENG-1 --body "Stale overwrite" --if-match description={{TOK1}} --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}", "suggestion": "{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- file not-read.txt --
+SECRET_FILE
+-- run --
+linear issue update ENG-1 --body "@not-read.txt" --unprotected --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true},
+  "changes": [{"field": "description", "verdict": "write"}],
+  "verification": {"status": "verified"}
+}
+-- state.json --
+{"Issue": [{"id": "20000000-0000-4000-8000-000000000001", "description": "@not-read.txt"}, {"id": "20000000-0000-4000-8000-000000000002"}]}
+-- run --
+linear issue update ENG-1 --body "@not-read.txt" --unprotected --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "none",
+  "data": {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true},
+  "changes": [{"field": "description", "verdict": "unchanged"}]
+}
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-2 --title "Cannot edit archived" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}", "suggestion": "{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- faults.json --
+[{"on": "mutation:issueUpdate", "action": "drop-after"}]
+-- run --
+linear issue update ENG-1 --title "Dropped receipt" --json
+-- stdout.json --
+{"ok": false, "effect": "unknown", "error": {"code": "NetworkError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+7
+-- mutations.json --
+{"issueUpdate": 1}
+-- faults.json --
+[{"on": "query:issue", "after": "mutation", "action": "status", "status": 500, "times": 10}]
+-- run --
+linear issue update ENG-1 --title "Readback unavailable" --json
+-- stdout.json --
+{"ok": false, "effect": "applied", "error": {"code": "VerificationError", "message": "{{*}}", "suggestion": "{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+8
+-- mutations.json --
+{"issueUpdate": 1}

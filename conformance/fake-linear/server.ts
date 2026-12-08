@@ -664,7 +664,7 @@ export class FakeLinear {
       [],
       {},
       authHeader?.startsWith("Bearer ") ? "bearer" : "none",
-      json(200, {}),
+      json(200, { success: true }),
     )
   }
 

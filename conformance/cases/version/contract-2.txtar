@@ -1,0 +1,19 @@
+Version prints `linear <tag>` for --version and flat JSON with contract: 2 without reading config or touching the network.
+-- file linear.toml --
+this is intentionally broken = [
+-- run --
+linear --version
+-- stdout --
+linear {{*}}
+-- no-requests --
+-- run --
+linear version --json
+-- stdout.json --
+{
+  "distribution": "jihuanshe/linear",
+  "version": "{{*}}",
+  "contract": 2,
+  "goVersion": "{{*}}",
+  "...": true
+}
+-- no-requests --

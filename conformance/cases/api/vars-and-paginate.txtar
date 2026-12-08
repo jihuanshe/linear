@@ -1,0 +1,134 @@
+api supports --vars (inline, @file, -), rejects multiple stdin consumers with exit 2, guards mutations behind --unprotected, paginates forward/reverse and resumes an initial $after cursor, and passes partial GraphQL data through.
+-- seed.json --
+{
+  "Issue": [
+    {"id": "10000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "title": "One"},
+    {"id": "10000000-0000-4000-8000-000000000002", "identifier": "ENG-2", "title": "Two"},
+    {"id": "10000000-0000-4000-8000-000000000003", "identifier": "ENG-3", "title": "Three"}
+  ]
+}
+-- file vars.json --
+{"id": "ENG-1"}
+-- stdin --
+query ById($id: String!) { issue(id: $id) { identifier title } }
+-- run --
+linear api - --vars @vars.json
+-- stdout.json --
+{"data": {"issue": {"identifier": "ENG-1", "title": "One"}}}
+-- stdin --
+{"id": "ENG-2"}
+-- run --
+linear api 'query ById($id: String!) { issue(id: $id) { identifier title } }' --vars -
+-- stdout.json --
+{"data": {"issue": {"identifier": "ENG-2", "title": "Two"}}}
+-- run --
+linear api - --vars -
+-- stdout.json --
+{
+  "ok": false,
+  "effect": "none",
+  "error": {
+    "code": "ValidationError",
+    "message": "{{*}}",
+    "suggestion": "{{*}}"
+  }
+}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query ($after: String) { issues(first: 1, after: $after) { nodes { identifier } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{
+  "data": {
+    "issues": {
+      "nodes": [
+        {"identifier": "ENG-3"},
+        {"identifier": "ENG-2"},
+        {"identifier": "ENG-1"}
+      ],
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "10000000-0000-4000-8000-000000000001"
+      }
+    }
+  }
+}
+-- request-count --
+3
+-- run --
+linear api 'query ($after: String) { issues(first: 1, after: $after) { nodes { identifier } pageInfo { hasNextPage endCursor } } }' --paginate --vars '{"after":"10000000-0000-4000-8000-000000000003"}'
+-- stdout.json --
+{
+  "data": {
+    "issues": {
+      "nodes": [
+        {"identifier": "ENG-2"},
+        {"identifier": "ENG-1"}
+      ],
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "10000000-0000-4000-8000-000000000001"
+      }
+    }
+  }
+}
+-- request-count --
+2
+-- run --
+linear api 'query ($before: String) { issues(last: 1, before: $before) { nodes { identifier } pageInfo { hasPreviousPage startCursor } } }' --paginate
+-- stdout.json --
+{
+  "data": {
+    "issues": {
+      "nodes": [
+        {"identifier": "ENG-1"},
+        {"identifier": "ENG-2"},
+        {"identifier": "ENG-3"}
+      ],
+      "pageInfo": {
+        "hasPreviousPage": false,
+        "startCursor": "10000000-0000-4000-8000-000000000003"
+      }
+    }
+  }
+}
+-- request-count --
+3
+-- run --
+linear api 'mutation { issueDelete(id: "ENG-3") { success } }'
+-- stdout.json --
+{
+  "ok": false,
+  "effect": "none",
+  "error": {
+    "code": "ValidationError",
+    "message": "{{*}}",
+    "suggestion": "{{*}}"
+  }
+}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- faults.json --
+[{"on": "query:viewer", "action": "partial", "nullFields": ["organization"], "errors": [{"message": "Partial complexity", "extensions": {"code": "RATELIMITED"}}]}]
+-- run --
+linear api 'query { viewer { id } organization { urlKey } }'
+-- stdout.json --
+{
+  "data": {
+    "viewer": {"id": "0b000000-0000-4000-8000-000000000001"},
+    "organization": null
+  },
+  "errors": [
+    {"message": "Partial complexity", "extensions": {"code": "RATELIMITED"}}
+  ]
+}
+-- exit --
+5
+-- request-count --
+1
