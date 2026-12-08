@@ -57,16 +57,24 @@ if [[ -z "$mise_bin" || ! -x "$mise_bin" ]]; then
   exit 1
 fi
 
-for tool in deno node python uv markdownlint-cli2 autocorrect prek; do
+for tool in go deno node python uv markdownlint-cli2 autocorrect prek; do
   if ! resolved_tool="$("$mise_bin" -C "$repo_root" which "$tool")" || [[ ! -x "$resolved_tool" ]]; then
     echo "$tool is missing; run .agents/setup to install the pinned toolchain" >&2
     exit 1
   fi
 done
+go_bin="$("$mise_bin" -C "$repo_root" which go)"
 deno_bin="$("$mise_bin" -C "$repo_root" which deno)"
 
 mkdir -p "$bin_dir" "$path_bin_dir"
-rm -f "$bin_dir/deno" "$bin_dir/linear"
+rm -f "$bin_dir/go" "$bin_dir/deno" "$bin_dir/linear"
+
+cat > "$bin_dir/go" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+exec "$go_bin" "\$@"
+EOF
 
 cat > "$bin_dir/deno" <<EOF
 #!/usr/bin/env bash
@@ -86,17 +94,17 @@ cat > "$bin_dir/linear" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
-exec "$bin_dir/deno" run \
-  --config="$repo_root/deno.json" \
-  --frozen \
-  --lock="$repo_root/deno.lock" \
-  --allow-all \
-  --quiet \
-  "$repo_root/src/main.ts" \
-  "\$@"
+out="$tool_root/linear-source"
+tmp="\$(mktemp "$tool_root/.linear-source.XXXXXX")"
+trap 'rm -f "\$tmp"' EXIT
+"$bin_dir/go" -C "$repo_root" build -o "\$tmp" ./cmd/linear
+mv -f "\$tmp" "\$out"
+trap - EXIT
+exec "\$out" "\$@"
 EOF
 
-chmod 0755 "$bin_dir/deno" "$bin_dir/linear"
+chmod 0755 "$bin_dir/go" "$bin_dir/deno" "$bin_dir/linear"
+ln -sfn "$bin_dir/go" "$path_bin_dir/go"
 ln -sfn "$bin_dir/deno" "$path_bin_dir/deno"
 ln -sfn "$bin_dir/linear" "$path_bin_dir/linear"
 
@@ -118,9 +126,11 @@ assert_resolution() {
   fi
 }
 
+assert_resolution go
 assert_resolution deno
 assert_resolution linear
 
+"$path_bin_dir/go" version >/dev/null
 "$path_bin_dir/deno" --version >/dev/null
 
 # prek install records the absolute path of the prek binary that wrote the
