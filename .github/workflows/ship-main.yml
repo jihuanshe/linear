@@ -94,9 +94,15 @@ jobs:
 
       - name: Set release version
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           timestamp="$(git show -s --format=%ct "$GITHUB_SHA")"
           version="0.0.${timestamp}-g${GITHUB_SHA::7}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$INPUT_PRERELEASE" == "true" ]]; then
+            version="${version}-pre"
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           VERSION="$version" deno eval '
             const path = "deno.json"
@@ -261,9 +267,15 @@ jobs:
 
       - name: Set release version
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           timestamp="$(git show -s --format=%ct "$GITHUB_SHA")"
           version="0.0.${timestamp}-g${GITHUB_SHA::7}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$INPUT_PRERELEASE" == "true" ]]; then
+            version="${version}-pre"
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Download release assets
@@ -393,6 +405,7 @@ jobs:
 
   linear-release:
     name: Record completed Linear release
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 5
