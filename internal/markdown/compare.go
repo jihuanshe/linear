@@ -1,0 +1,622 @@
+// Package markdown implements directional read-back equivalence comparison for
+// Linear Issue descriptions. Original-value write guards must stay byte-exact
+// and must never call Compare.
+package markdown
+
+import (
+	"fmt"
+	"html"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
+)
+
+// Result describes how read-back Markdown compares to what was written.
+type Result string
+
+const (
+	Exact      Result = "exact"
+	Normalized Result = "normalized"
+	Different  Result = "different"
+)
+
+var parser = goldmark.New(
+	goldmark.WithExtensions(
+		extension.Table,
+		extension.Strikethrough,
+		extension.TaskList,
+	),
+).Parser()
+
+var (
+	bareDomainRe = regexp.MustCompile(`(?i)^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#]\S*)?$`)
+	bareHTTPRe   = regexp.MustCompile(`(?i)^https?://\S+$`)
+)
+
+// unescapeCommonMark decodes CommonMark backslash-escaped ASCII punctuation
+// and semicolon-terminated HTML character references in a single pass so that
+// `\&amp;` becomes literal `&amp;` rather than `&`. Never call on code spans,
+// code blocks, or raw HTML.
+func unescapeCommonMark(s string) string {
+	if !strings.ContainsAny(s, `\&`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) && util.IsPunct(s[i+1]) {
+			b.WriteByte(s[i+1])
+			i += 2
+			continue
+		}
+		if s[i] == '&' {
+			if semi := strings.IndexByte(s[i+1:], ';'); semi > 0 && semi <= 32 {
+				cand := s[i : i+semi+2]
+				if decoded := html.UnescapeString(cand); decoded != cand {
+					b.WriteString(decoded)
+					i += semi + 2
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+type mdNode struct {
+	kind     string
+	value    string
+	url      string
+	title    string
+	lang     string
+	level    int
+	ordered  bool
+	start    int
+	spread   bool
+	checked  *bool
+	cols     int
+	children []*mdNode
+}
+
+func (n *mdNode) propsEqual(other *mdNode) bool {
+	if n.kind != other.kind ||
+		n.value != other.value ||
+		n.url != other.url ||
+		n.title != other.title ||
+		n.lang != other.lang ||
+		n.level != other.level ||
+		n.ordered != other.ordered ||
+		n.start != other.start ||
+		n.spread != other.spread ||
+		n.cols != other.cols {
+		return false
+	}
+	if (n.checked == nil) != (other.checked == nil) {
+		return false
+	}
+	if n.checked != nil && *n.checked != *other.checked {
+		return false
+	}
+	return true
+}
+
+// encodeNonAscii percent-encodes non-ASCII UTF-8 bytes using uppercase hex
+// (matching JavaScript encodeURI for non-ASCII runs) while leaving all ASCII
+// bytes, including existing percent-escapes, verbatim.
+func encodeNonAscii(raw string) string {
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(raw); {
+		if raw[i] < utf8.RuneSelf {
+			if changed {
+				b.WriteByte(raw[i])
+			}
+			i++
+			continue
+		}
+		if !changed {
+			b.Grow(len(raw) + 16)
+			b.WriteString(raw[:i])
+			changed = true
+		}
+		r, size := utf8.DecodeRuneInString(raw[i:])
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&b, "%%%02X", raw[i])
+			i++
+			continue
+		}
+		for j := 0; j < size; j++ {
+			fmt.Fprintf(&b, "%%%02X", raw[i+j])
+		}
+		i += size
+	}
+	if !changed {
+		return raw
+	}
+	return b.String()
+}
+
+func normalizeInput(s string) string {
+	s = strings.TrimPrefix(s, "\uFEFF")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return s
+}
+
+func convertChildren(n ast.Node, src []byte) []*mdNode {
+	var out []*mdNode
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		out = append(out, convertNode(c, src)...)
+	}
+	return mergeAdjacentText(out)
+}
+
+func mergeAdjacentText(nodes []*mdNode) []*mdNode {
+	if len(nodes) < 2 {
+		return nodes
+	}
+	out := make([]*mdNode, 0, len(nodes))
+	for _, node := range nodes {
+		if node.kind == "text" && len(out) > 0 && out[len(out)-1].kind == "text" {
+			out[len(out)-1].value += node.value
+			continue
+		}
+		out = append(out, node)
+	}
+	return out
+}
+
+func readLines(n ast.Node, src []byte) string {
+	var b strings.Builder
+	lines := n.Lines()
+	for i := 0; i < lines.Len(); i++ {
+		seg := lines.At(i)
+		b.Write(seg.Value(src))
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func collectPlainText(n ast.Node, src []byte) string {
+	var b strings.Builder
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		switch t := c.(type) {
+		case *ast.Text:
+			b.Write(t.Segment.Value(src))
+			if t.SoftLineBreak() {
+				b.WriteByte('\n')
+			}
+		case *ast.String:
+			b.Write(t.Value)
+		default:
+			b.WriteString(collectPlainText(c, src))
+		}
+	}
+	return b.String()
+}
+
+func convertNode(n ast.Node, src []byte) []*mdNode {
+	switch node := n.(type) {
+	case *ast.Document:
+		return []*mdNode{{kind: "root", children: convertChildren(node, src)}}
+	case *ast.Heading:
+		return []*mdNode{{kind: "heading", level: node.Level, children: convertChildren(node, src)}}
+	case *ast.Paragraph, *ast.TextBlock:
+		children := convertChildren(node, src)
+		return []*mdNode{{kind: "paragraph", children: children}}
+	case *ast.Blockquote:
+		return []*mdNode{{kind: "blockquote", children: convertChildren(node, src)}}
+	case *ast.ThematicBreak:
+		return []*mdNode{{kind: "thematicBreak"}}
+	case *ast.CodeBlock:
+		return []*mdNode{{kind: "code", value: readLines(node, src)}}
+	case *ast.FencedCodeBlock:
+		lang := ""
+		if info := node.Language(src); info != nil {
+			lang = string(info)
+		}
+		return []*mdNode{{kind: "code", lang: lang, value: readLines(node, src)}}
+	case *ast.HTMLBlock:
+		return []*mdNode{{kind: "html", value: readLines(node, src)}}
+	case *ast.List:
+		items := convertChildren(node, src)
+		start := 0
+		if node.IsOrdered() {
+			start = node.Start
+		}
+		return []*mdNode{{
+			kind:     "list",
+			ordered:  node.IsOrdered(),
+			start:    start,
+			spread:   !node.IsTight,
+			children: items,
+		}}
+	case *ast.ListItem:
+		children := convertChildren(node, src)
+		var checked *bool
+		// goldmark attaches TaskCheckBox as the first inline child of the item's
+		// first paragraph/textblock. Hoist it to listItem.checked to match mdast.
+		if len(children) > 0 && children[0].kind == "paragraph" && len(children[0].children) > 0 &&
+			children[0].children[0].kind == "taskCheckBox" {
+			v := *children[0].children[0].checked
+			checked = &v
+			rest := children[0].children[1:]
+			if len(rest) > 0 && rest[0].kind == "text" {
+				rest[0].value = strings.TrimPrefix(rest[0].value, " ")
+				if rest[0].value == "" {
+					rest = rest[1:]
+				}
+			}
+			children[0].children = rest
+		}
+		return []*mdNode{{kind: "listItem", checked: checked, children: children}}
+	case *extast.TaskCheckBox:
+		v := node.IsChecked
+		return []*mdNode{{kind: "taskCheckBox", checked: &v}}
+	case *extast.Table:
+		rows := convertChildren(node, src)
+		// Linear drops column alignment on save; preserve column count only.
+		cols := len(node.Alignments)
+		return []*mdNode{{kind: "table", cols: cols, children: rows}}
+	case *extast.TableHeader:
+		return []*mdNode{{kind: "tableRow", level: 1, children: convertChildren(node, src)}}
+	case *extast.TableRow:
+		return []*mdNode{{kind: "tableRow", level: 0, children: convertChildren(node, src)}}
+	case *extast.TableCell:
+		return []*mdNode{{kind: "tableCell", children: convertChildren(node, src)}}
+	case *extast.Strikethrough:
+		return []*mdNode{{kind: "delete", children: convertChildren(node, src)}}
+	case *ast.Emphasis:
+		kind := "emphasis"
+		if node.Level == 2 {
+			kind = "strong"
+		}
+		return []*mdNode{{kind: kind, children: convertChildren(node, src)}}
+	case *ast.CodeSpan:
+		return []*mdNode{{kind: "inlineCode", value: collectPlainText(node, src)}}
+	case *ast.Link:
+		return []*mdNode{{
+			kind:     "link",
+			url:      encodeNonAscii(unescapeCommonMark(string(node.Destination))),
+			title:    unescapeCommonMark(string(node.Title)),
+			children: convertChildren(node, src),
+		}}
+	case *ast.LinkReferenceDefinition:
+		return []*mdNode{{
+			kind:  "definition",
+			value: strings.ToLower(string(node.Label)),
+			url:   encodeNonAscii(unescapeCommonMark(string(node.Destination))),
+			title: unescapeCommonMark(string(node.Title)),
+		}}
+	case *ast.AutoLink:
+		rawURL := string(node.URL(src))
+		label := string(node.Label(src))
+		return []*mdNode{{
+			kind:     "link",
+			url:      encodeNonAscii(rawURL),
+			children: []*mdNode{{kind: "text", value: label}},
+		}}
+	case *ast.Image:
+		return []*mdNode{{
+			kind:  "image",
+			url:   encodeNonAscii(unescapeCommonMark(string(node.Destination))),
+			title: unescapeCommonMark(string(node.Title)),
+			value: collectPlainText(node, src),
+		}}
+	case *ast.RawHTML:
+		var b strings.Builder
+		for i := 0; i < node.Segments.Len(); i++ {
+			seg := node.Segments.At(i)
+			b.Write(seg.Value(src))
+		}
+		return []*mdNode{{kind: "html", value: b.String()}}
+	case *ast.Text:
+		var out []*mdNode
+		if v := string(node.Segment.Value(src)); v != "" {
+			if !node.IsRaw() {
+				v = unescapeCommonMark(v)
+			}
+			out = append(out, &mdNode{kind: "text", value: v})
+		}
+		if node.HardLineBreak() {
+			out = append(out, &mdNode{kind: "break"})
+		} else if node.SoftLineBreak() {
+			out = append(out, &mdNode{kind: "text", value: "\n"})
+		}
+		return out
+	case *ast.String:
+		if len(node.Value) == 0 {
+			return nil
+		}
+		v := string(node.Value)
+		if !node.IsCode() && !node.IsRaw() {
+			v = unescapeCommonMark(v)
+		}
+		return []*mdNode{{kind: "text", value: v}}
+	default:
+		return []*mdNode{{kind: node.Kind().String(), children: convertChildren(node, src)}}
+	}
+}
+
+func normalizeTree(node *mdNode) {
+	if len(node.children) > 1 {
+		merged := make([]*mdNode, 0, len(node.children))
+		for _, curr := range node.children {
+			if len(merged) > 0 {
+				prev := merged[len(merged)-1]
+				if prev.kind == "list" && !prev.ordered && curr.kind == "list" && !curr.ordered {
+					prev.children = append(prev.children, curr.children...)
+					prev.spread = prev.spread || curr.spread
+					continue
+				}
+			}
+			merged = append(merged, curr)
+		}
+		node.children = merged
+	}
+	if node.kind == "list" && allSingleParagraph(node.children) {
+		node.spread = false
+		for _, item := range node.children {
+			item.spread = false
+		}
+	}
+	for _, child := range node.children {
+		normalizeTree(child)
+	}
+}
+
+func allSingleParagraph(items []*mdNode) bool {
+	for _, item := range items {
+		if len(item.children) != 1 || item.children[0].kind != "paragraph" {
+			return false
+		}
+	}
+	return true
+}
+
+func liftCodeOutOfStrong(node *mdNode) {
+	if len(node.children) == 0 {
+		return
+	}
+	for _, child := range node.children {
+		liftCodeOutOfStrong(child)
+	}
+	var out []*mdNode
+	for _, child := range node.children {
+		if child.kind != "strong" || !hasInlineCode(child.children) {
+			out = append(out, child)
+			continue
+		}
+		var run []*mdNode
+		flush := func() {
+			if len(run) == 0 {
+				return
+			}
+			before := trimLeadingSpace(run)
+			after := trimTrailingSpace(run)
+			filtered := run[:0]
+			for _, part := range run {
+				if part.kind == "text" && part.value == "" {
+					continue
+				}
+				filtered = append(filtered, part)
+			}
+			if before != "" {
+				out = append(out, &mdNode{kind: "text", value: before})
+			}
+			if len(filtered) > 0 {
+				cp := *child
+				cp.children = append([]*mdNode(nil), filtered...)
+				out = append(out, &cp)
+			}
+			if after != "" {
+				out = append(out, &mdNode{kind: "text", value: after})
+			}
+			run = nil
+		}
+		for _, part := range child.children {
+			if part.kind == "inlineCode" {
+				flush()
+				out = append(out, part)
+			} else {
+				run = append(run, part)
+			}
+		}
+		flush()
+	}
+	node.children = mergeAdjacentText(out)
+}
+
+func hasInlineCode(nodes []*mdNode) bool {
+	for _, n := range nodes {
+		if n.kind == "inlineCode" {
+			return true
+		}
+	}
+	return false
+}
+
+func trimLeadingSpace(run []*mdNode) string {
+	if len(run) == 0 || run[0].kind != "text" {
+		return ""
+	}
+	s := run[0].value
+	trimmed := strings.TrimLeftFunc(s, unicode.IsSpace)
+	space := s[:len(s)-len(trimmed)]
+	if space != "" {
+		cp := *run[0]
+		cp.value = trimmed
+		run[0] = &cp
+	}
+	return space
+}
+
+func trimTrailingSpace(run []*mdNode) string {
+	last := len(run) - 1
+	if last < 0 || run[last].kind != "text" {
+		return ""
+	}
+	s := run[last].value
+	trimmed := strings.TrimRightFunc(s, unicode.IsSpace)
+	space := s[len(trimmed):]
+	if space != "" {
+		cp := *run[last]
+		cp.value = trimmed
+		run[last] = &cp
+	}
+	return space
+}
+
+func parseComparable(markdown string) *mdNode {
+	src := []byte(normalizeInput(markdown))
+	doc := parser.Parse(text.NewReader(src))
+	root := convertNode(doc, src)[0]
+	normalizeTree(root)
+	liftCodeOutOfStrong(root)
+	return root
+}
+
+type token struct {
+	isChar bool
+	ch     rune
+	node   *mdNode
+}
+
+func tokenize(children []*mdNode) []token {
+	var out []token
+	for _, child := range children {
+		if child.kind == "text" {
+			for _, r := range child.value {
+				out = append(out, token{isChar: true, ch: r})
+			}
+		} else {
+			out = append(out, token{node: child})
+		}
+	}
+	return out
+}
+
+func autoLinkText(node *mdNode) (string, bool) {
+	if node.kind != "link" || node.title != "" {
+		return "", false
+	}
+	if len(node.children) != 1 || node.children[0].kind != "text" {
+		return "", false
+	}
+	label := node.children[0].value
+	if bareHTTPRe.MatchString(label) && encodeNonAscii(node.url) == encodeNonAscii(label) {
+		return label, true
+	}
+	if !strings.HasPrefix(node.url, "http://") {
+		return "", false
+	}
+	if !bareDomainRe.MatchString(label) {
+		return "", false
+	}
+	if encodeNonAscii(node.url[len("http://"):]) != encodeNonAscii(label) {
+		return "", false
+	}
+	return label, true
+}
+
+func isASCIIWord(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
+}
+
+func bareTextBoundary(w []token, start, length int) bool {
+	if start > 0 && w[start-1].isChar {
+		b := w[start-1].ch
+		if isASCIIWord(b) || b == '.' || b == '@' || b == '/' || b == ':' || b == '-' {
+			return false
+		}
+	}
+	end := start + length
+	if end >= len(w) || !w[end].isChar {
+		return true
+	}
+	after := w[end].ch
+	if isASCIIWord(after) || after == '/' || after == '@' || after == '-' {
+		return false
+	}
+	if end+1 >= len(w) {
+		return true
+	}
+	next := w[end+1]
+	if !next.isChar {
+		return after != '?' && after != '#' && after != ':'
+	}
+	if after == '?' || after == '#' {
+		return unicode.IsSpace(next.ch)
+	}
+	if after == ':' {
+		return next.ch < '0' || next.ch > '9'
+	}
+	return !(after == '.' && (isASCIIWord(next.ch) || next.ch == '%'))
+}
+
+func sameNode(written, actual *mdNode) bool {
+	if !written.propsEqual(actual) {
+		return false
+	}
+	w := tokenize(written.children)
+	a := tokenize(actual.children)
+	i, j := 0, 0
+	for i < len(w) && j < len(a) {
+		left, right := w[i], a[j]
+		if right.isChar {
+			if !left.isChar || left.ch != right.ch {
+				return false
+			}
+			i++
+			j++
+			continue
+		}
+		if !left.isChar && sameNode(left.node, right.node) {
+			i++
+			j++
+			continue
+		}
+		label, ok := autoLinkText(right.node)
+		if !ok {
+			return false
+		}
+		chars := []rune(label)
+		if i+len(chars) > len(w) {
+			return false
+		}
+		for offset, ch := range chars {
+			if !w[i+offset].isChar || w[i+offset].ch != ch {
+				return false
+			}
+		}
+		if !bareTextBoundary(w, i, len(chars)) {
+			return false
+		}
+		i += len(chars)
+		j++
+	}
+	return i == len(w) && j == len(a)
+}
+
+// Compare checks how read-back actual Markdown matches the written Markdown.
+// The comparison is directional: bare domains auto-linked by Linear in actual
+// may match bare text in written, while explicit links dropped in actual are
+// always reported as Different.
+func Compare(written, actual string) Result {
+	if written == actual {
+		return Exact
+	}
+	if sameNode(parseComparable(written), parseComparable(actual)) {
+		return Normalized
+	}
+	return Different
+}

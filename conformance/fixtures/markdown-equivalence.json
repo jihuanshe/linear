@@ -1,0 +1,909 @@
+{
+  "schemaVersion": 1,
+  "oracle": "0.0.1796669537-gb1ddffa",
+  "description": "Directional Markdown read-back equivalence corpus for Linear Issue descriptions (written -> actual). Calibrated against v1 compareMarkdown and Kadoraba observations.",
+  "cases": [
+    {
+      "name": "Linear link and simple-list formatting",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "情况已确认。\n\n+++ 来源与接手\n\n- [来源](https://example.com/反馈)\n\n- [修复单](https://example.com/case)\n\n+++\n",
+      "actual": "情况已确认。\n\n+++ 来源与接手\n\n* [来源](<https://example.com/%E5%8F%8D%E9%A6%88>)\n* [修复单](<https://example.com/case>)\n\n+++",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "changed link destination",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[来源](https://example.com/a%2Fb)",
+      "actual": "[来源](<https://example.com/a/b>)",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "mixed unordered list markers in a source section",
+      "category": "list",
+      "criticalFalsePositiveGuard": false,
+      "written": "+++ 来源与接手\n\n- [反馈](https://example.com/反馈)\n\n* [修复单](https://example.com/case)\n+ [相关工作](https://example.com/issue)\n\n+++",
+      "actual": "+++ 来源与接手\n\n* [反馈](<https://example.com/%E5%8F%8D%E9%A6%88>)\n* [修复单](<https://example.com/case>)\n* [相关工作](<https://example.com/issue>)\n\n+++",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "mixed unordered list markers with nested items",
+      "category": "list",
+      "criticalFalsePositiveGuard": false,
+      "written": "- 父项\n  + 子项\n  * 另一子项\n* 下一项",
+      "actual": "* 父项\n  * 子项\n  * 另一子项\n* 下一项",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "thematic break removed from a list item",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "* ---\n  说明",
+      "actual": "---\n说明",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "mixed list markers preserving a thematic break inside an item",
+      "category": "list",
+      "criticalFalsePositiveGuard": false,
+      "written": "* ---\n  说明\n+ 后续",
+      "actual": "+ ---\n  说明\n+ 后续",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "nested item promoted to a sibling",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "- 父项\n  + 子项\n* 下一项",
+      "actual": "* 父项\n* 子项\n* 下一项",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "list marker text inside a code block",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "```markdown\n- 原文\n* 原文\n```",
+      "actual": "```markdown\n* 原文\n* 原文\n```",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "paragraph separating unordered lists",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "- 第一项\n\n说明\n\n* 第二项",
+      "actual": "* 第一项\n* 第二项\n\n说明",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "ordered lists with a numbering reset",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "1. 第一项\n1) 第二项",
+      "actual": "1. 第一项\n2. 第二项",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "changed task completion among mixed list markers",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "- [ ] 第一项\n* [x] 第二项",
+      "actual": "* [x] 第一项\n* [x] 第二项",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "paragraph boundaries",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "第一段\n\n第二段",
+      "actual": "第一段\n第二段",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "distinct percent-encoded path segments",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[来源](https://example.com/a%252Fb)",
+      "actual": "[来源](https://example.com/a%2Fb)",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "distinct percent-encoded query values",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[来源](https://example.com/?q=%2526)",
+      "actual": "[来源](https://example.com/?q=%26)",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "explicit line breaks",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "第一行  \n第二行",
+      "actual": "第一行\n第二行",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "code whitespace",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "```python\nif ready:\n    run()\n```",
+      "actual": "```python\nif ready:\nrun()\n```",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "multiple paragraphs in a list item",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "* 第一段\n\n  第二段\n* 下一项",
+      "actual": "* 第一段\n  第二段\n* 下一项",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "task completion",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "* [ ] 验证发布",
+      "actual": "* [x] 验证发布",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "identical bytes",
+      "category": "exact",
+      "criticalFalsePositiveGuard": false,
+      "written": "* 原文",
+      "actual": "* 原文",
+      "expected": "exact",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-linked bare domain",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": false,
+      "written": "部署在 notes.jihuanshe.com 上。\n",
+      "actual": "部署在 [notes.jihuanshe.com](<http://notes.jihuanshe.com>) 上。",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-linked bare domain with a non-ASCII path",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": false,
+      "written": "notes.jihuanshe.com/中文",
+      "actual": "[notes.jihuanshe.com/中文](<http://notes.jihuanshe.com/%E4%B8%AD%E6%96%87>)",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "a written www literal",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": false,
+      "written": "见 www.jihuanshe.com",
+      "actual": "见 [www.jihuanshe.com](<http://www.jihuanshe.com>)",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "list markers, angle-bracket links and a trailing newline",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "- a\n- [文档](https://notes.jihuanshe.com/a)\n",
+      "actual": "* a\n* [文档](<https://notes.jihuanshe.com/a>)",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an explicit domain link beside an auto-linked one",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": false,
+      "written": "[notes.jihuanshe.com](http://notes.jihuanshe.com) 和 docs.jihuanshe.com\n",
+      "actual": "[notes.jihuanshe.com](<http://notes.jihuanshe.com>) 和 [docs.jihuanshe.com](<http://docs.jihuanshe.com>)",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link with text other than its URL",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com",
+      "actual": "[笔记](<http://notes.jihuanshe.com>)",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an explicit dotless link read back bare",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "[intranet](http://intranet)",
+      "actual": "intranet",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an explicit domain link read back bare",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[notes.jihuanshe.com](http://notes.jihuanshe.com)",
+      "actual": "notes.jihuanshe.com",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an https link over a bare domain",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com",
+      "actual": "[notes.jihuanshe.com](<https://notes.jihuanshe.com>)",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link to another domain",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com",
+      "actual": "[notes.jihuanshe.com](<http://other.jihuanshe.com>)",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link over part of a domain",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com",
+      "actual": "notes.[jihuanshe.com](<http://jihuanshe.com>)",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link that stops before the end of a domain",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com.cn",
+      "actual": "[notes.jihuanshe.com](<http://notes.jihuanshe.com>).cn",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link that drops a query",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com?tab=history",
+      "actual": "[notes.jihuanshe.com](<http://notes.jihuanshe.com>)?tab=history",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link that drops a fragment",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com#a",
+      "actual": "[notes.jihuanshe.com](<http://notes.jihuanshe.com>)#a",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link that drops a port",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com:8080",
+      "actual": "[notes.jihuanshe.com](<http://notes.jihuanshe.com>):8080",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link that drops a route fragment",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com#/settings",
+      "actual": "[notes.jihuanshe.com](<http://notes.jihuanshe.com>)#/settings",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-link that drops a non-ASCII fragment",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.jihuanshe.com#设置",
+      "actual": "[notes.jihuanshe.com](<http://notes.jihuanshe.com>)#设置",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "an auto-linked domain before sentence punctuation",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": false,
+      "written": "见 notes.jihuanshe.com: 说明。另见 docs.jihuanshe.com.\n\n是 a.jihuanshe.com?",
+      "actual": "见 [notes.jihuanshe.com](<http://notes.jihuanshe.com>): 说明。另见 [docs.jihuanshe.com](<http://docs.jihuanshe.com>).\n\n是 [a.jihuanshe.com](<http://a.jihuanshe.com>)?",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "bold text split around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "- 范围\n- **黑名单（`2015`）**\n",
+      "actual": "* 范围\n* **黑名单（**`2015`**）**",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "bold text split around inline code between spaces",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "**对 `2015` 生效**",
+      "actual": "**对** `2015` **生效**",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "bold text holding only inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "**`2015`**",
+      "actual": "`2015`",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "edited text beside split bold code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": true,
+      "written": "**黑名单（`2015`）**",
+      "actual": "**白名单（**`2015`**）**",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "edited code inside split bold text",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": true,
+      "written": "**黑名单（`2015`）**",
+      "actual": "**黑名单（**`2016`**）**",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "lost bold text around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": true,
+      "written": "**黑名单（`2015`）**",
+      "actual": "黑名单（`2015`）",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "dropped table column alignment",
+      "category": "table",
+      "criticalFalsePositiveGuard": false,
+      "written": "| 项目 | 数量 | 说明 |\n| :--- | ---: | :---: |\n| 示例 | 1 | a |\n",
+      "actual": "| 项目 | 数量 | 说明 |\n| -- | -- | -- |\n| 示例 | 1 | a |",
+      "expected": "normalized",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "a changed table cell",
+      "category": "table",
+      "criticalFalsePositiveGuard": true,
+      "written": "| 项目 | 数量 |\n| --- | ---: |\n| 示例 | 1 |",
+      "actual": "| 项目 | 数量 |\n| -- | -- |\n| 示例 | 2 |",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "a dropped table column",
+      "category": "table",
+      "criticalFalsePositiveGuard": true,
+      "written": "| 项目 | 数量 |\n| --- | ---: |\n| 示例 | 1 |",
+      "actual": "| 项目 |\n| -- |\n| 示例 |",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "a dropped table row",
+      "category": "table",
+      "criticalFalsePositiveGuard": true,
+      "written": "| 项目 | 数量 |\n| --- | ---: |\n| 示例 | 1 |\n| 其他 | 2 |",
+      "actual": "| 项目 | 数量 |\n| -- | -- |\n| 示例 | 1 |",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "a changed bare domain",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "见 notes.jihuanshe.com",
+      "actual": "见 docs.jihuanshe.com",
+      "expected": "different",
+      "source": "test/delivery/engine.test.ts"
+    },
+    {
+      "name": "empty description exact",
+      "category": "exact",
+      "criticalFalsePositiveGuard": false,
+      "written": "",
+      "actual": "",
+      "expected": "exact",
+      "source": "edge"
+    },
+    {
+      "name": "kadoraba BOM and CRLF trimming",
+      "category": "whitespace",
+      "criticalFalsePositiveGuard": false,
+      "written": "﻿ \r\nAlpha  \r\n\tBeta\n \t",
+      "actual": "Alpha  \n\tBeta",
+      "expected": "normalized",
+      "source": "conformance/fake-linear/markdown.ts"
+    },
+    {
+      "name": "kadoraba adjacent lists separated by marker change",
+      "category": "list",
+      "criticalFalsePositiveGuard": false,
+      "written": "- a\n\n+ b",
+      "actual": "* a\n\n\n* b",
+      "expected": "normalized",
+      "source": "conformance/fake-linear/markdown.ts"
+    },
+    {
+      "name": "CRLF vs LF line endings in paragraphs",
+      "category": "whitespace",
+      "criticalFalsePositiveGuard": false,
+      "written": "第一段\r\n\r\n第二段\r\n",
+      "actual": "第一段\n\n第二段",
+      "expected": "normalized",
+      "source": "edge"
+    },
+    {
+      "name": "explicit https link dropped to plain text",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "参见 [文档](https://example.com/doc)",
+      "actual": "参见 文档",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "explicit link title changed",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[文档](https://example.com \"旧标题\")",
+      "actual": "[文档](<https://example.com> \"新标题\")",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "explicit link title dropped",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[文档](https://example.com \"标题\")",
+      "actual": "[文档](<https://example.com>)",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "image non-ASCII URL percent-encoded",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "![截图](https://example.com/图.png)",
+      "actual": "![截图](<https://example.com/%E5%9B%BE.png>)",
+      "expected": "normalized",
+      "source": "edge"
+    },
+    {
+      "name": "image alt text changed",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "![旧图](https://example.com/a.png)",
+      "actual": "![新图](<https://example.com/a.png>)",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "image dropped to link",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "![图](https://example.com/a.png)",
+      "actual": "[图](<https://example.com/a.png>)",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "added table column",
+      "category": "table",
+      "criticalFalsePositiveGuard": true,
+      "written": "| 项目 | 数量 |\n| --- | --- |\n| 示例 | 1 |",
+      "actual": "| 项目 | 数量 | 备注 |\n| -- | -- | -- |\n| 示例 | 1 | 无 |",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "table header cell changed",
+      "category": "table",
+      "criticalFalsePositiveGuard": true,
+      "written": "| 项目 | 数量 |\n| :--- | ---: |\n| 示例 | 1 |",
+      "actual": "| 名称 | 数量 |\n| -- | -- |\n| 示例 | 1 |",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "table link dropped inside cell",
+      "category": "table",
+      "criticalFalsePositiveGuard": true,
+      "written": "| 项目 | 链接 |\n| --- | --- |\n| 示例 | [doc](https://example.com) |",
+      "actual": "| 项目 | 链接 |\n| -- | -- |\n| 示例 | doc |",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "table link angle-bracket normalized inside cell",
+      "category": "table",
+      "criticalFalsePositiveGuard": false,
+      "written": "| 项目 | 链接 |\n| :--- | ---: |\n| 示例 | [doc](https://example.com/中文) |",
+      "actual": "| 项目 | 链接 |\n| -- | -- |\n| 示例 | [doc](<https://example.com/%E4%B8%AD%E6%96%87>) |",
+      "expected": "normalized",
+      "source": "edge"
+    },
+    {
+      "name": "fenced code block language changed",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "```go\nfmt.Println(1)\n```",
+      "actual": "```ts\nfmt.Println(1)\n```",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "heading level changed",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "## 标题",
+      "actual": "### 标题",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "strikethrough dropped",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "~~已废弃~~",
+      "actual": "已废弃",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "auto-link inside bold text around code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "**见 notes.example.com（`v2`）**",
+      "actual": "**见 [notes.example.com](<http://notes.example.com>)（**`v2`**）**",
+      "expected": "normalized",
+      "source": "edge"
+    },
+    {
+      "name": "auto-link boundary rejected inside email",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "联系 user@example.com",
+      "actual": "联系 user@[example.com](<http://example.com>)",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "auto-link boundary rejected inside hyphenated word",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "foo-example.com",
+      "actual": "foo-[example.com](<http://example.com>)",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "multiple inline codes split inside one bold span",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "**从 `a` 到 `b` 完成**",
+      "actual": "**从** `a` **到** `b` **完成**",
+      "expected": "normalized",
+      "source": "edge"
+    },
+    {
+      "name": "ordered list start number changed",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "2. 第二项\n3. 第三项",
+      "actual": "1. 第二项\n2. 第三项",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "auto-link written with uppercase host matched case-sensitively",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "NOTES.example.com",
+      "actual": "[notes.example.com](<http://notes.example.com>)",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "reference link vs inline link same target",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "[文档][ref]\n\n[ref]: https://example.com/a",
+      "actual": "[文档](<https://example.com/a>)",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "explicit www link dropped to bare text",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "[www.jihuanshe.com](http://www.jihuanshe.com)",
+      "actual": "www.jihuanshe.com",
+      "expected": "different",
+      "source": "adversarial",
+      "note": "Stricter than v1 remark-gfm autolink literal: explicit link read back bare is rejected."
+    },
+    {
+      "name": "explicit https link dropped to bare url",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "[https://example.com/a](https://example.com/a)",
+      "actual": "https://example.com/a",
+      "expected": "different",
+      "source": "adversarial",
+      "note": "Directional guard: explicit https link read back bare is rejected."
+    },
+    {
+      "name": "bare https url auto-linked by Linear",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": false,
+      "written": "见 https://example.com/a?x=1",
+      "actual": "见 [https://example.com/a?x=1](<https://example.com/a?x=1>)",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "bare http url auto-linked by Linear",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": false,
+      "written": "见 http://example.com/a",
+      "actual": "见 [http://example.com/a](<http://example.com/a>)",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "bare https url auto-link dropping query",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "见 https://example.com/a?x=1",
+      "actual": "见 [https://example.com/a](<https://example.com/a>)?x=1",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "angle autolink vs markdown link",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "见 <https://example.com/a>",
+      "actual": "见 [https://example.com/a](<https://example.com/a>)",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "html entity ampersand vs literal",
+      "category": "structure",
+      "criticalFalsePositiveGuard": false,
+      "written": "a &amp; b",
+      "actual": "a & b",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "escaped ampersand entity stays literal",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "a \\&amp; b",
+      "actual": "a & b",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "html entity inside inline code stays literal",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "`a &amp; b`",
+      "actual": "`a & b`",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "backslash escaped asterisk vs plain",
+      "category": "structure",
+      "criticalFalsePositiveGuard": false,
+      "written": "a \\* b",
+      "actual": "a * b",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "backslash escaped emphasis vs real emphasis",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "\\*bold\\*",
+      "actual": "*bold*",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "link url html entity vs literal",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "[q](https://example.com/?a=1&amp;b=2)",
+      "actual": "[q](<https://example.com/?a=1&b=2>)",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "empty table cell vs non-empty",
+      "category": "table",
+      "criticalFalsePositiveGuard": true,
+      "written": "| a | b |\n| --- | --- |\n| 1 |  |",
+      "actual": "| a | b |\n| -- | -- |\n| 1 | x |",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "table column swapped",
+      "category": "table",
+      "criticalFalsePositiveGuard": true,
+      "written": "| a | b |\n| --- | --- |\n| 1 | 2 |",
+      "actual": "| b | a |\n| -- | -- |\n| 1 | 2 |",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "code span inner space changed",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "`a  b`",
+      "actual": "`a b`",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "bold holding two inline codes separated by space",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "**`a` `b`**",
+      "actual": "`a` `b`",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "ordered list tight vs loose single paragraph",
+      "category": "list",
+      "criticalFalsePositiveGuard": false,
+      "written": "1. a\n\n2. b",
+      "actual": "1. a\n2. b",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "blockquote dropped",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "> 引用",
+      "actual": "引用",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "nested blockquote flattened",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "> > 深层",
+      "actual": "> 深层",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "reference link changed url",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[文档][ref]\n\n[ref]: https://example.com/a",
+      "actual": "[文档](<https://example.com/b>)",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "unused reference definition url changed",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "正文\n\n[ref]: https://example.com/a",
+      "actual": "正文\n\n[ref]: https://example.com/b",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "emphasis dropped",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "*斜体*",
+      "actual": "斜体",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "bold vs italic",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "**粗体**",
+      "actual": "*粗体*",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "double bold split around cjk punctuation",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "**「配置（`foo`）」**",
+      "actual": "**「配置（**`foo`**）」**",
+      "expected": "normalized",
+      "source": "adversarial"
+    },
+    {
+      "name": "bare domain with title added in link",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "notes.example.com",
+      "actual": "[notes.example.com](<http://notes.example.com> \"tip\")",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "raw html tag dropped",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "<span>x</span>",
+      "actual": "x",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "link with unencoded space in angle brackets",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[a](<https://example.com/a b>)",
+      "actual": "[a](<https://example.com/a%20b>)",
+      "expected": "different",
+      "source": "adversarial"
+    },
+    {
+      "name": "task list checked inside unordered mixed marker",
+      "category": "list",
+      "criticalFalsePositiveGuard": false,
+      "written": "- [x] 完成\n+ [ ] 待办",
+      "actual": "* [x] 完成\n* [ ] 待办",
+      "expected": "normalized",
+      "source": "adversarial"
+    }
+  ]
+}
