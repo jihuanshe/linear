@@ -448,7 +448,12 @@ class LiveRun:
             require("pageInfo" in states, "team states missing pageInfo")
             require("team" in states.get("meta", {}), "team states missing meta.team")
             oracle = self.read_query(
-                "query ContractCatalog($id: String!) { team(id: $id) { id states { nodes { id name type position } } } users(first: 250) { nodes { id name active } pageInfo { hasNextPage } } }",
+                """query ContractCatalog($id: String!) {
+                    team(id: $id) {
+                        states { nodes { id name type position color description archivedAt } }
+                    }
+                    users(first: 250) { nodes { id name active } pageInfo { hasNextPage } }
+                }""",
                 {"id": team["id"]},
             )
             require(not oracle.get("errors"), "catalog oracle failed")

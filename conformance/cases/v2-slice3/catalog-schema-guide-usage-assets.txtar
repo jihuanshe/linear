@@ -37,8 +37,8 @@ linear team states ENG --limit 2 --json
 -- stdout.json --
 {
   "nodes": [
-    {"name": "Duplicate", "type": "duplicate", "...": true},
-    {"name": "Canceled", "type": "canceled", "...": true}
+    {"name": "Duplicate", "type": "duplicate", "position": 5, "color": "#95a2b3", "description": null, "archivedAt": null, "...": true},
+    {"name": "Canceled", "type": "canceled", "position": 4, "color": "#95a2b3", "description": null, "archivedAt": null, "...": true}
   ],
   "pageInfo": {"hasNextPage": true, "...": true},
   "meta": {
