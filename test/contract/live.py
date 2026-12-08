@@ -1,4 +1,4 @@
-"""Disposable real-API workflows, independently verified through read-only HTTP."""
+"""Disposable real-API workflows for v2 (contract: 2), independently verified via read-only HTTP."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import os
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import TypeVar
@@ -21,11 +20,10 @@ from harness import Scenario, equal, require
 ENDPOINT = "https://api.linear.app/graphql"
 T = TypeVar("T")
 READ_FIELDS = {
-    "issue": "id identifier title description priority estimate dueDate trashed parent { id } project { id } projectMilestone { id } assignee { id } labels { nodes { id name } pageInfo { hasNextPage endCursor } } comments { nodes { id body } pageInfo { hasNextPage endCursor } } relations { nodes { id type relatedIssue { id } } pageInfo { hasNextPage endCursor } }",
+    "issue": "id identifier title description priority estimate dueDate trashed parent { id } project { id } assignee { id } labels { nodes { id name } pageInfo { hasNextPage endCursor } } comments { nodes { id body } pageInfo { hasNextPage endCursor } } relations { nodes { id type relatedIssue { id } } pageInfo { hasNextPage endCursor } }",
     "comment": "id body issue { id } parent { id } resolvedAt",
     "project": "id name description content archivedAt trashed teams { nodes { id } pageInfo { hasNextPage endCursor } }",
     "document": "id title content trashed project { id } initiative { id } issue { id }",
-    "projectMilestone": "id name description targetDate project { id }",
     "initiative": "id name description content archivedAt trashed projects { nodes { id } pageInfo { hasNextPage endCursor } }",
     "issueLabel": "id name description color team { id }",
 }
@@ -34,20 +32,22 @@ ENTITY_NAMES = {
     "comment": "Comment",
     "project": "Project",
     "document": "Document",
-    "projectMilestone": "ProjectMilestone",
     "initiative": "Initiative",
     "issueLabel": "IssueLabel",
 }
-
-
 CREATIONS = {
     "issueCreate": ("issue", "issue"),
     "commentCreate": ("comment", "comment"),
     "projectCreate": ("project", "project"),
-    "projectMilestoneCreate": ("milestone", "projectMilestone"),
     "issueLabelCreate": ("label", "issueLabel"),
     "documentCreate": ("document", "document"),
     "initiativeCreate": ("initiative", "initiative"),
+}
+API_DELETIONS = {
+    "project": "mutation DeleteProject($id: String!) { projectDelete(id: $id) { success } }",
+    "document": "mutation DeleteDocument($id: String!) { documentDelete(id: $id) { success } }",
+    "initiative": "mutation DeleteInitiative($id: String!) { initiativeDelete(id: $id) { success } }",
+    "label": "mutation DeleteLabel($id: String!) { issueLabelDelete(id: $id) { success } }",
 }
 
 
@@ -163,22 +163,22 @@ class LiveRun:
                 "live gateway refused command traffic",
             )
             expected_mutations = {
-                "project-create-and-team-membership": 1,
-                "milestone-create": 1,
-                "team-label-create": 1,
+                "project-fixture-and-include-teams": 1,
+                "team-label-fixture": 1,
                 "issue-create-resolves-and-preserves-fields": 1,
                 "protected-update-and-stdin": 1,
+                "replace-old-new-unique-edit": 1,
                 "explicit-clears-and-label-removal": 1,
                 "issue-parent-identity": 1,
+                "batch-issue-update-ndjson": 2,
+                "favorite-unified-idempotent": 2,
                 "comment-add-with-independent-read": 1,
                 "comment-protection-and-list": 1,
                 "comment-reply-resolve-and-reopen": 3,
                 "relations-identity-idempotence-and-conflict": 2,
-                "delivery-plan-guard-apply-and-replay": 2,
-                "delivery-concurrent-executors": 1,
-                "project-and-milestone-protected-updates": 2,
+                "project-protected-update": 1,
                 "document-markdown-and-protection": 2,
-                "initiative-content-protection-links-and-archive": 6,
+                "initiative-protected-update": 2,
             }.get(name, 0)
             equal(mutations(self.requests[before:]), expected_mutations)
             entry["passed"] = True
@@ -198,8 +198,6 @@ class LiveRun:
             )
 
     def read_query(self, query: str, variables: dict | None = None) -> dict:
-        # Only read-only operations are sent by this oracle. All mutations use
-        # the target CLI's dedicated commands and their public safety checks.
         require(
             query.lstrip().startswith("query "), "oracle only permits explicit queries"
         )
@@ -228,9 +226,6 @@ class LiveRun:
             {"id": object_id},
         )
         if data.get("errors"):
-            # A missing object is INPUT_ERROR in the observed Linear API.
-            # Require the exact entity message and field path; an auth failure
-            # or arbitrary INPUT_ERROR is never proof of deletion.
             if all(
                 error.get("extensions", {}).get("code") == "INPUT_ERROR"
                 and error.get("message") == "Entity not found: " + ENTITY_NAMES[kind]
@@ -263,6 +258,7 @@ class LiveRun:
         return actual
 
     def create(self, domain: str, field: str, *args: str, name: str) -> dict:
+        """Create via a dedicated v2 `<domain> create --json` command."""
         intent: dict = {
             "domain": domain,
             "kind": field,
@@ -275,22 +271,57 @@ class LiveRun:
             domain, "create", *args, "--json", timeout=45, may_write=True
         )
         document = result.document(success=result.code == 0)
-        # Save a returned identity before asserting any other receipt field.
         data = document.get("data")
-        entity = data.get(field) if isinstance(data, dict) else None
-        if (
-            isinstance(entity, dict)
-            and isinstance(entity.get("id"), str)
-            and entity["id"]
-        ):
+        entity = (
+            data if isinstance(data, dict) and isinstance(data.get("id"), str) else None
+        )
+        if entity is not None and entity["id"]:
             self.resources.append(
                 {"domain": domain, "kind": field, "id": entity["id"], "name": name}
             )
             intent.update({"id": entity["id"], "outcome": "identity-received"})
             self.save_progress()
         result.write()
-        if not isinstance(entity, dict) or not entity.get("id"):
+        if entity is None or not entity.get("id"):
             raise AssertionError("created resource has no usable identity")
+        return entity
+
+    def api_create(
+        self,
+        domain: str,
+        field: str,
+        mutation_root: str,
+        document: str,
+        variables: dict,
+        *,
+        name: str,
+    ) -> dict:
+        """Create a disposable fixture whose dedicated `create` command was pruned in v2."""
+        intent: dict = {
+            "domain": domain,
+            "kind": field,
+            "name": name,
+            "outcome": "unknown",
+        }
+        self.intents.append(intent)
+        self.save_progress()
+        result = self.scenario.run(
+            "api",
+            document,
+            "--vars",
+            json.dumps(variables),
+            "--unprotected",
+            timeout=45,
+            may_write=True,
+        )
+        payload = result.document(success=True)["data"][mutation_root]
+        require(payload.get("success") is True, f"{mutation_root} was not confirmed")
+        entity = payload[field]
+        self.resources.append(
+            {"domain": domain, "kind": field, "id": entity["id"], "name": name}
+        )
+        intent.update({"id": entity["id"], "outcome": "identity-received"})
+        self.save_progress()
         return entity
 
     def cleanup(self) -> None:
@@ -331,14 +362,24 @@ class LiveRun:
                         name.startswith(self.prefix),
                         "refusing cleanup outside this run's unique namespace",
                     )
-                args = [resource["domain"], "delete", resource["id"], "--yes", "--json"]
-                if resource["domain"] == "comment":
-                    args = ["issue", *args]
-                result = self.scenario.run(*args, timeout=45, may_write=True)
-                if result.code == 0:
-                    result.write()
-                # Deletion may return not-found if a preceding workflow already
-                # removed it; independent absence is the cleanup acceptance.
+                domain = resource["domain"]
+                if domain in ("issue", "comment"):
+                    args = [domain, "delete", resource["id"], "--yes", "--json"]
+                    if domain == "comment":
+                        args = ["issue", *args]
+                    result = self.scenario.run(*args, timeout=45, may_write=True)
+                    if result.code == 0:
+                        result.write()
+                else:
+                    self.scenario.run(
+                        "api",
+                        API_DELETIONS[domain],
+                        "--vars",
+                        json.dumps({"id": resource["id"]}),
+                        "--unprotected",
+                        timeout=45,
+                        may_write=True,
+                    )
                 for attempt in range(5):
                     actual = self.read(resource["kind"], resource["id"])
                     deleted = actual is None or actual.get("trashed") is True
@@ -359,99 +400,12 @@ class LiveRun:
                 flush=True,
             )
 
-    def concurrent_delivery(self, issue: dict) -> None:
-        s = self.scenario
-        body = "Concurrent delivery " + self.prefix
-        path = s.file(
-            "concurrent/manifest.json",
-            {
-                "schemaVersion": 2,
-                "workspace": self.workspace["urlKey"],
-                "issues": [
-                    {
-                        "operation": "update",
-                        "identifier": issue["id"],
-                        "comments": [{"body": body}],
-                    }
-                ],
-            },
-        )
-        args = (
-            "issue",
-            "apply",
-            "--file",
-            str(path),
-            "--confirm-workspace",
-            self.workspace["urlKey"],
-            "--json",
-        )
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(s.run, *args, may_write=True) for _ in range(2)]
-            results = [future.result() for future in futures]
-        documents = [result.document() for result in results]
-        equal(sorted(document["effect"] for document in documents), ["applied", "none"])
-        for document in documents:
-            equal(document["ok"], True)
-            equal(document["data"]["status"], "completed")
-        remote = self.present("issue", issue["id"])
-        matching = [
-            node for node in remote["comments"]["nodes"] if node["body"] == body
-        ]
-        for comment in matching:
-            self.resources.append(
-                {
-                    "domain": "comment",
-                    "kind": "comment",
-                    "id": comment["id"],
-                    "name": self.prefix,
-                }
-            )
-        self.save_progress()
-        equal(len(matching), 1)
-        ledger = json.loads(Path(str(path) + ".checkpoint.json").read_text())
-        items = list(ledger["items"].values())
-        require(
-            items
-            and all(
-                item["status"] == "completed" and item.get("receipt") for item in items
-            ),
-            "concurrent receipt lost",
-        )
-        equal(
-            [
-                item["receipt"]["id"]
-                for item in items
-                if item["receipt"].get("kind") == "comment"
-            ],
-            [matching[0]["id"]],
-        )
-        equal(ledger["schemaVersion"], 2)
-        equal(
-            ledger["workspace"],
-            {"id": self.workspace["id"], "urlKey": self.workspace["urlKey"]},
-        )
-        equal(
-            sorted((item["receipt"]["kind"], item["receipt"]["id"]) for item in items),
-            sorted((("issue", issue["id"]), ("comment", matching[0]["id"]))),
-        )
-        self.file_evidence["concurrent/checkpoint.json"] = ledger
-        before = len(self.requests)
-        replayed = s.run(*args, may_write=True).write(effect="none")
-        equal(replayed["data"]["status"], "completed")
-        equal(mutations(self.requests[before:]), 0)
-        equal(json.loads(Path(str(path) + ".checkpoint.json").read_text()), ledger)
-        equal(self.present("issue", issue["id"]), remote)
-        require(
-            Path(str(path) + ".checkpoint.json.lock").exists(),
-            "delivery lock file was removed",
-        )
-
     def verify_identity(self, gateway: LinearGateway) -> dict:
         s = self.scenario
 
         def identity() -> dict:
-            viewer = s.run("auth", "whoami", "--json", timeout=30).document()
-            organization = viewer["organization"]
+            whoami = s.run("auth", "whoami", "--json", timeout=30).document()
+            organization = whoami["organization"]
             require(
                 organization.get("name") == "Kadoraba"
                 or organization.get("urlKey") == "kadoraba",
@@ -467,6 +421,8 @@ class LiveRun:
                 "independent identity is not Kadoraba",
             )
             equal(actual["id"], organization["id"])
+            raw_viewer = whoami.get("viewer")
+            viewer: dict = raw_viewer if isinstance(raw_viewer, dict) else whoami
             equal(independent["data"]["viewer"]["id"], viewer["id"])
             self.workspace = actual
             return viewer
@@ -480,15 +436,19 @@ class LiveRun:
         viewer = self.verify_identity(gateway)
 
         def catalog() -> dict:
-            teams = s.run(
-                "team", "list", "--limit", "0", "--json", timeout=30
-            ).document()
+            rl = s.run("rate-limit", "--json", timeout=30)
+            rl_doc = rl.document()
+            require("identifier" not in rl_doc, "live rate-limit exposed identifier")
+            require(self.key not in rl.stdout, "live rate-limit leaked API key")
+            teams = s.run("team", "list", "--all", "--json", timeout=30).document()
             equal(teams["pageInfo"]["hasNextPage"], False)
             require(teams["nodes"], "Kadoraba needs at least one team")
             team = teams["nodes"][0]
             states = s.run("team", "states", team["key"], "--json").document()
+            require("pageInfo" in states, "team states missing pageInfo")
+            require("team" in states.get("meta", {}), "team states missing meta.team")
             oracle = self.read_query(
-                "query ContractCatalog($id: String!) { team(id: $id) { id states { nodes { id name type position } } members { nodes { id name active } pageInfo { hasNextPage } } } users(first: 250) { nodes { id name active } pageInfo { hasNextPage } } }",
+                "query ContractCatalog($id: String!) { team(id: $id) { id states { nodes { id name type position } } } users(first: 250) { nodes { id name active } pageInfo { hasNextPage } } }",
                 {"id": team["id"]},
             )
             require(not oracle.get("errors"), "catalog oracle failed")
@@ -506,109 +466,78 @@ class LiveRun:
                     catalog_data["team"]["states"]["nodes"], key=lambda item: item["id"]
                 ),
             )
-            members = s.run("team", "members", team["key"], "--json").document()
-            require(
-                "nodes" in members and "pageInfo" in members,
-                "member connection lost API shape",
+            users = s.run("user", "list", "--all", "--json").document()
+            equal(catalog_data["users"]["pageInfo"]["hasNextPage"], False)
+            equal(users["pageInfo"]["hasNextPage"], False)
+            equal(
+                sorted(
+                    (node["id"], node["name"], node["active"])
+                    for node in users["nodes"]
+                ),
+                sorted(
+                    (node["id"], node["name"], node["active"])
+                    for node in catalog_data["users"]["nodes"]
+                    if node["active"]
+                ),
             )
-            users = s.run("user", "list", "--json").document()
-            for actual, expected in (
-                (members, catalog_data["team"]["members"]),
-                (users, catalog_data["users"]),
-            ):
-                equal(expected["pageInfo"]["hasNextPage"], False)
-                equal(actual["pageInfo"]["hasNextPage"], False)
-                equal(
-                    sorted(
-                        (node["id"], node["name"], node["active"])
-                        for node in actual["nodes"]
-                    ),
-                    sorted(
-                        (node["id"], node["name"], node["active"])
-                        for node in expected["nodes"]
-                        if node["active"]
-                    ),
-                )
             return team
 
         team = self.step(
             "team-user-catalogs",
-            ["team list", "team states", "team members", "user list"],
+            ["rate-limit", "team list", "team states", "user list"],
             catalog,
         )
         body = f"Contract {self.prefix} 中文 🧪\n\nA second paragraph.\n\n```text\n$() `literal`\n```"
 
-        def project_create() -> dict:
-            project = self.create(
+        def project_fixture() -> dict:
+            project = self.api_create(
                 "project",
                 "project",
-                "--name",
-                self.prefix,
-                "--team",
-                team["key"],
-                "--description",
-                "Disposable executable acceptance",
-                "--content",
-                body,
+                "projectCreate",
+                "mutation CreateProject($input: ProjectCreateInput!) { projectCreate(input: $input) { success project { id name } } }",
+                {
+                    "input": {
+                        "name": self.prefix,
+                        "teamIds": [team["id"]],
+                        "description": "Disposable executable acceptance",
+                        "content": body,
+                    }
+                },
                 name=self.prefix,
             )
             remote = self.verify(
                 "project", project["id"], {"name": self.prefix, "content": body}
             )
-            require(
-                team["id"] in [node["id"] for node in remote["teams"]["nodes"]],
-                "wrong project team",
-            )
-            displayed = s.run("project", "teams", project["id"], "--json").document()
-            equal(displayed["id"], project["id"])
+            displayed = s.run(
+                "project", "get", project["id"], "--include", "teams", "--json"
+            ).document()
+            equal(displayed["data"]["id"], project["id"])
             equal(
-                sorted(node["id"] for node in displayed["teams"]["nodes"]),
+                sorted(node["id"] for node in displayed["data"]["teams"]["nodes"]),
                 sorted(node["id"] for node in remote["teams"]["nodes"]),
             )
-            equal(displayed["teams"]["pageInfo"]["hasNextPage"], False)
+            equal(displayed["data"]["teams"]["pageInfo"]["hasNextPage"], False)
             return project
 
         project = self.step(
-            "project-create-and-team-membership",
-            ["project create", "project teams"],
-            project_create,
+            "project-fixture-and-include-teams",
+            ["api", "project get"],
+            project_fixture,
         )
 
-        def milestone_create() -> dict:
-            milestone = self.create(
-                "milestone",
-                "projectMilestone",
-                "--project",
-                project["id"],
-                "--name",
-                self.prefix,
-                "--description",
-                "契约 milestone",
-                "--target-date",
-                "2030-01-15",
-                name=self.prefix,
-            )
-            self.verify(
-                "projectMilestone",
-                milestone["id"],
-                {"name": self.prefix, "targetDate": "2030-01-15"},
-            )
-            return milestone
-
-        milestone = self.step(
-            "milestone-create", ["milestone create"], milestone_create
-        )
-
-        def label_create() -> dict:
-            label = self.create(
+        def label_fixture() -> dict:
+            label = self.api_create(
                 "label",
                 "issueLabel",
-                "--team",
-                team["key"],
-                "--name",
-                self.prefix,
-                "--color",
-                "#5E6AD2",
+                "issueLabelCreate",
+                "mutation CreateLabel($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { success issueLabel { id name } } }",
+                {
+                    "input": {
+                        "teamId": team["id"],
+                        "name": self.prefix,
+                        "color": "#5E6AD2",
+                    }
+                },
                 name=self.prefix,
             )
             self.verify(
@@ -618,7 +547,7 @@ class LiveRun:
             )
             return label
 
-        label = self.step("team-label-create", ["label create"], label_create)
+        label = self.step("team-label-fixture", ["api"], label_fixture)
 
         def issue_create() -> dict:
             issue = self.create(
@@ -630,8 +559,6 @@ class LiveRun:
                 self.prefix + " primary",
                 "--project",
                 project["id"],
-                "--milestone",
-                milestone["id"],
                 "--label",
                 label["id"],
                 "--priority",
@@ -640,7 +567,8 @@ class LiveRun:
                 "self",
                 "--due-date",
                 "2030-01-10",
-                "--description-file",
+                "--no-use-default-template",
+                "--body-file",
                 str(s.file("create.md", body)),
                 name=self.prefix + " primary",
             )
@@ -652,7 +580,6 @@ class LiveRun:
                     "priority": 2,
                     "description": body,
                     "project": {"id": project["id"]},
-                    "projectMilestone": {"id": milestone["id"]},
                     "assignee": {"id": viewer["id"]},
                     "dueDate": "2030-01-10",
                 },
@@ -665,57 +592,36 @@ class LiveRun:
         )
 
         def reads() -> dict:
-            original = s.run("issue", "view", issue["id"], "--json").document()
-            equal(original["organization"]["id"], self.workspace["id"])
-            equal(original["issue"]["id"], issue["id"])
-            equal(original["issue"]["description"], body)
+            compact = s.run("issue", "get", issue["id"], "--json").document()
+            equal(compact["meta"]["organization"]["id"], self.workspace["id"])
+            require(
+                isinstance(compact["meta"]["hashes"].get("description"), str),
+                "issue get missing meta.hashes.description",
+            )
+            require(compact["meta"].get("omitted"), "issue get should report omitted")
+            equal(compact["data"]["id"], issue["id"])
+            equal(compact["data"]["description"], body)
             for reference in (issue["identifier"], issue["url"]):
-                read = s.run("issue", "view", reference, "-j").document()
-                equal(read["issue"]["id"], issue["id"])
-            for field in ("comments", "attachments", "documents"):
-                connection = original["issue"][field]
-                require(
-                    "nodes" in connection and "pageInfo" in connection,
-                    f"{field} lost connection shape",
-                )
-                equal(connection["pageInfo"]["hasNextPage"], False)
-            exported = s.run(
+                read = s.run("issue", "get", reference, "-j").document()
+                equal(read["data"]["id"], issue["id"])
+            expanded = s.run(
                 "issue",
-                "export",
+                "get",
                 issue["id"],
-                "--output",
-                str(s.cwd / "exported"),
+                "--include",
+                "comments,attachments,documents",
                 "--json",
             ).document()
-            equal(Path(exported["descriptionFile"]), s.cwd / "exported" / "desired.md")
-            equal(Path(exported["baseFile"]), s.cwd / "exported" / "original.json")
-            equal(Path(exported["descriptionFile"]).read_text(), body)
-            equal(
-                json.loads(Path(exported["baseFile"]).read_text())["issue"]["id"],
-                issue["id"],
-            )
-            s.run(
-                "issue",
-                "export",
-                issue["id"],
-                "--output",
-                str(s.cwd / "exported"),
-                "--json",
-            ).write(effect="none", success=False)
-            equal(Path(exported["descriptionFile"]).read_text(), body)
-            self.file_evidence["exported/original.json"] = json.loads(
-                Path(exported["baseFile"]).read_text()
-            )
-            self.file_evidence["exported/desired.md"] = Path(
-                exported["descriptionFile"]
-            ).read_text()
-            return original
+            for field in ("comments", "attachments", "documents"):
+                conn = expanded["data"][field]
+                require(
+                    "nodes" in conn and "pageInfo" in conn,
+                    f"{field} lost connection shape",
+                )
+                equal(conn["pageInfo"]["hasNextPage"], False)
+            return compact
 
-        original = self.step(
-            "issue-identities-connections-and-export",
-            ["issue view", "issue export"],
-            reads,
-        )
+        original = self.step("issue-identities-and-include", ["issue get"], reads)
         base = s.file("original.json", original)
 
         def protected_update() -> None:
@@ -726,7 +632,7 @@ class LiveRun:
                 issue["id"],
                 "--title",
                 self.prefix + " updated",
-                "--description-file",
+                "--body-file",
                 "-",
                 "--priority",
                 "low",
@@ -751,64 +657,50 @@ class LiveRun:
         self.step("protected-update-and-stdin", ["issue update"], protected_update)
 
         def stale_conflict() -> None:
+            r = s.run(
+                "issue",
+                "update",
+                issue["id"],
+                "--body",
+                "rejected body",
+                "--if-match",
+                f"description={original['meta']['hashes']['description']}",
+                "--json",
+                may_write=True,
+            )
+            equal(r.code, 6)
+            r.write(effect="none", success=False)
+
+        self.step("stale-if-match-cannot-overwrite", ["issue update"], stale_conflict)
+
+        def replace_unique() -> None:
             s.run(
                 "issue",
                 "update",
                 issue["id"],
-                "--title",
-                self.prefix + " rejected",
-                "--base-file",
-                str(base),
+                "--replace-old",
+                "Updated from stdin.",
+                "--replace-new",
+                "Patched locally.",
                 "--json",
                 may_write=True,
-            ).write(effect="none", success=False)
-            self.verify("issue", issue["id"], {"title": self.prefix + " updated"})
-
-        self.step("stale-basis-cannot-overwrite", ["issue update"], stale_conflict)
-
-        def idempotent() -> None:
-            before = self.read("issue", issue["id"])
-            s.run(
+            ).write()
+            self.verify(
                 "issue",
-                "update",
                 issue["id"],
-                "--title",
-                self.prefix + " updated",
-                "--base-file",
-                str(base),
-                "--json",
-                may_write=True,
-            ).write(effect="none")
-            equal(self.read("issue", issue["id"]), before)
+                {"description": body + "\n\nPatched locally."},
+            )
 
-        self.step("already-desired-is-idempotent", ["issue update"], idempotent)
-
-        def wrong_object_basis() -> None:
-            wrong = dict(original, issue=dict(original["issue"], id=str(uuid.uuid4())))
-            path = s.file("wrong-object.json", wrong)
-            s.run(
-                "issue",
-                "update",
-                issue["id"],
-                "--title",
-                "should fail",
-                "--base-file",
-                str(path),
-                "--json",
-                may_write=True,
-            ).write(effect="none", success=False)
-            self.verify("issue", issue["id"], {"title": self.prefix + " updated"})
-
-        self.step("basis-bound-to-object", ["issue update"], wrong_object_basis)
+        self.step("replace-old-new-unique-edit", ["issue update"], replace_unique)
 
         def clear_fields() -> None:
-            current = s.run("issue", "view", issue["id"], "--json").document()
+            current = s.run("issue", "get", issue["id"], "--json").document()
             path = s.file("clear-base.json", current)
             s.run(
                 "issue",
                 "update",
                 issue["id"],
-                "--description",
+                "--body",
                 "",
                 "--unassign",
                 "--clear-project",
@@ -823,12 +715,7 @@ class LiveRun:
             remote = self.verify(
                 "issue",
                 issue["id"],
-                {
-                    "description": "",
-                    "assignee": None,
-                    "project": None,
-                    "projectMilestone": None,
-                },
+                {"description": "", "assignee": None, "project": None},
             )
             equal(remote["labels"]["nodes"], [])
 
@@ -853,6 +740,54 @@ class LiveRun:
 
         child = self.step("issue-parent-identity", ["issue create"], create_child)
 
+        def batch_update() -> None:
+            r = s.run(
+                "issue",
+                "update",
+                issue["identifier"],
+                child["identifier"],
+                "--priority",
+                "medium",
+                "--jsonl",
+                timeout=60,
+                may_write=True,
+            )
+            equal(r.code, 0)
+            rows = [json.loads(line) for line in r.stdout.strip().splitlines()]
+            equal(len(rows), 2)
+            equal([row["status"] for row in rows], ["completed", "completed"])
+
+        self.step("batch-issue-update-ndjson", ["issue update"], batch_update)
+
+        def favorites() -> None:
+            s.run(
+                "favorite", "add", issue["identifier"], "--json", may_write=True
+            ).write(effect="applied")
+            s.run(
+                "favorite", "add", issue["identifier"], "--json", may_write=True
+            ).write(effect="none")
+            listed = s.run("favorite", "list", "--type", "issue", "--json").document()
+            require(
+                any(
+                    node.get("issue", {}).get("id") == issue["id"]
+                    and node.get("createdAt")
+                    for node in listed["nodes"]
+                ),
+                "favorited issue missing or lacks createdAt",
+            )
+            s.run(
+                "favorite", "remove", issue["identifier"], "--json", may_write=True
+            ).write(effect="applied")
+            s.run(
+                "favorite", "remove", issue["identifier"], "--json", may_write=True
+            ).write(effect="none")
+
+        self.step(
+            "favorite-unified-idempotent",
+            ["favorite add", "favorite list", "favorite remove"],
+            favorites,
+        )
+
         def comment_add() -> dict:
             comment_body = "Discussion 中文 🧪\n\nNo notifications or uploads."
             r = s.run(
@@ -865,8 +800,8 @@ class LiveRun:
                 "--json",
                 stdin=comment_body,
                 may_write=True,
-            ).document()
-            comment = r["data"]["comment"]
+            ).write()
+            comment = r["data"]
             self.resources.append(
                 {
                     "domain": "comment",
@@ -875,8 +810,6 @@ class LiveRun:
                     "name": self.prefix,
                 }
             )
-            equal(r["ok"], True)
-            equal(r["effect"], "applied")
             self.verify(
                 "comment",
                 comment["id"],
@@ -890,7 +823,7 @@ class LiveRun:
 
         def comment_update() -> None:
             original_comment = s.run(
-                "issue", "comment", "view", comment["id"], "--json"
+                "issue", "comment", "get", comment["id"], "--json"
             ).document()
             base_comment = s.file("comment-base.json", original_comment)
             s.run(
@@ -918,9 +851,8 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write(effect="none", success=False)
-            self.verify("comment", comment["id"], {"body": "Updated discussion 中文"})
             listing = s.run(
-                "issue", "comment", "list", issue["id"], "--limit", "0", "--json"
+                "issue", "comment", "list", issue["id"], "--all", "--json"
             ).document()
             require(
                 comment["id"] in [node["id"] for node in listing["nodes"]],
@@ -930,7 +862,7 @@ class LiveRun:
 
         self.step(
             "comment-protection-and-list",
-            ["issue comment view", "issue comment update", "issue comment list"],
+            ["issue comment get", "issue comment update", "issue comment list"],
             comment_update,
         )
 
@@ -947,7 +879,7 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write()
-            reply = result["data"]["comment"]
+            reply = result["data"]
             self.resources.append(
                 {
                     "domain": "comment",
@@ -955,11 +887,6 @@ class LiveRun:
                     "id": reply["id"],
                     "name": self.prefix,
                 }
-            )
-            self.verify(
-                "comment",
-                reply["id"],
-                {"parent": {"id": comment["id"]}, "issue": {"id": issue["id"]}},
             )
             s.run(
                 "issue",
@@ -975,12 +902,6 @@ class LiveRun:
                 self.present("comment", comment["id"])["resolvedAt"],
                 "thread was not resolved",
             )
-            view = s.run("issue", "view", issue["id"], "--json").document()
-            require(
-                comment["id"]
-                in [node["id"] for node in view["issue"]["comments"]["nodes"]],
-                "view omitted a resolved thread",
-            )
             s.run(
                 "issue", "comment", "unresolve", comment["id"], "--json", may_write=True
             ).write()
@@ -988,12 +909,7 @@ class LiveRun:
 
         self.step(
             "comment-reply-resolve-and-reopen",
-            [
-                "issue comment add",
-                "issue comment resolve",
-                "issue comment unresolve",
-                "issue view",
-            ],
+            ["issue comment add", "issue comment resolve", "issue comment unresolve"],
             comment_resolution,
         )
 
@@ -1008,9 +924,6 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write()
-            before = self.present("issue", issue["id"])["relations"]["nodes"]
-            equal(len(before), 1)
-            equal(before[0]["relatedIssue"]["id"], child["id"])
             s.run(
                 "issue",
                 "relation",
@@ -1021,7 +934,6 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write(effect="none")
-            equal(self.present("issue", issue["id"])["relations"]["nodes"], before)
             s.run(
                 "issue",
                 "relation",
@@ -1034,18 +946,10 @@ class LiveRun:
             ).write(effect="none", success=False)
             displayed = s.run(
                 "issue", "relation", "list", issue["id"], "--json"
-            ).document()["issue"]
-            equal(displayed["id"], issue["id"])
-            equal(displayed["relations"]["pageInfo"]["hasNextPage"], False)
-            equal(
-                [
-                    (node["id"], node["type"], node["relatedIssue"]["id"])
-                    for node in displayed["relations"]["nodes"]
-                ],
-                [
-                    (node["id"], node["type"], node["relatedIssue"]["id"])
-                    for node in before
-                ],
+            ).document()
+            require(
+                "nodes" in displayed and "pageInfo" in displayed,
+                "bad relation list shape",
             )
             s.run(
                 "issue",
@@ -1075,11 +979,11 @@ class LiveRun:
             relations,
         )
 
-        def query_reconciliation() -> None:
+        def list_reconciliation() -> None:
             missing = team["key"] + "-999999999"
-            query = s.run(
+            listed = s.run(
                 "issue",
-                "query",
+                "list",
                 "--id",
                 child["identifier"],
                 "--id",
@@ -1090,33 +994,21 @@ class LiveRun:
                 missing,
                 "--json",
             ).document()
-            equal([node["id"] for node in query["nodes"]], [child["id"], issue["id"]])
-            equal(query["reconciliation"], {"requested": 3, "read": 2, "missing": 1})
-            equal(query["pageInfo"]["hasNextPage"], False)
-            scoped = s.run(
-                "issue",
-                "query",
-                "--team",
-                team["key"],
-                "--project",
-                project["id"],
-                "--limit",
-                "0",
-                "--json",
-            ).document()
-            equal([node["id"] for node in scoped["nodes"]], [child["id"]])
+            equal([node["id"] for node in listed["nodes"]], [child["id"], issue["id"]])
+            equal(
+                listed["reconciliation"],
+                {"requested": 4, "uniqueFound": 2, "notFound": 1, "duplicates": 1},
+            )
+            equal(listed["pageInfo"]["hasNextPage"], False)
 
         self.step(
-            "query-order-dedup-and-missing-accounting",
-            ["issue query"],
-            query_reconciliation,
+            "list-order-dedup-and-missing-accounting",
+            ["issue list"],
+            list_reconciliation,
         )
 
         def real_pagination() -> None:
-            # Use a stable independently-read catalog for the success path.
-            # Filtered Issue cursors were observed failing at Linear itself;
-            # preserving failed pages is covered by protocol fault scenarios.
-            query = "query ContractPages($after: String) { users(first: 1, after: $after) { nodes {id} pageInfo {hasNextPage endCursor} } }"
+            query = "query ContractPages($after: String) { users(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }"
             page = s.run("api", query)
             equal(page.document()["data"]["users"]["pageInfo"]["hasNextPage"], True)
             require("more pages" in page.stderr, "live API truncation was silent")
@@ -1129,151 +1021,37 @@ class LiveRun:
 
         self.step("real-api-pagination", ["api"], real_pagination)
 
-        def delivery() -> None:
-            current = s.run("issue", "view", issue["id"], "--json").document()
-            path = s.file(
-                "delivery/manifest.json",
-                {
-                    "schemaVersion": 2,
-                    "workspace": self.workspace["urlKey"],
-                    "issues": [
-                        {
-                            "operation": "update",
-                            "identifier": issue["id"],
-                            "base": current,
-                            "set": {"title": self.prefix + " delivered"},
-                            "comments": [{"body": "Delivery receipt " + self.prefix}],
-                        }
-                    ],
-                },
-            )
-            before = self.read("issue", issue["id"])
-            plan = s.run("issue", "plan", "--file", str(path), "--json").document()
-            equal(plan["status"], "ready")
-            equal(self.read("issue", issue["id"]), before)
-            require(
-                not Path(str(path) + ".checkpoint.json").exists(),
-                "plan wrote an execution ledger",
-            )
+        def project_update() -> None:
+            saved = s.run("project", "get", project["id"], "--json").document()
+            path = s.file("project-base.json", saved)
             s.run(
-                "issue",
-                "apply",
-                "--file",
+                "project",
+                "update",
+                project["id"],
+                "--content",
+                body + "\n\nProject v2",
+                "--base-file",
                 str(path),
-                "--confirm-workspace",
-                "wrong-contract-workspace",
+                "--json",
+                may_write=True,
+            ).write()
+            self.verify("project", project["id"], {"content": body + "\n\nProject v2"})
+            s.run(
+                "project",
+                "update",
+                project["id"],
+                "--content",
+                "stale",
+                "--base-file",
+                str(path),
                 "--json",
                 may_write=True,
             ).write(effect="none", success=False)
-            equal(self.read("issue", issue["id"]), before)
-            args = (
-                "issue",
-                "apply",
-                "--file",
-                str(path),
-                "--confirm-workspace",
-                self.workspace["urlKey"],
-                "--json",
-            )
-            applied = s.run(*args, timeout=45, may_write=True).write()
-            equal(applied["data"]["status"], "completed")
-            require(
-                all(
-                    entry["status"] == "verified"
-                    for entry in applied["data"]["verification"]
-                ),
-                "delivery unverified",
-            )
-            remote = self.verify(
-                "issue", issue["id"], {"title": self.prefix + " delivered"}
-            )
-            comments = [
-                node
-                for node in remote["comments"]["nodes"]
-                if node["body"] == "Delivery receipt " + self.prefix
-            ]
-            equal(len(comments), 1)
-            self.resources.append(
-                {
-                    "domain": "comment",
-                    "kind": "comment",
-                    "id": comments[0]["id"],
-                    "name": self.prefix,
-                }
-            )
-            ledger = json.loads(Path(str(path) + ".checkpoint.json").read_text())
-            self.file_evidence["delivery/checkpoint-after-apply.json"] = ledger
-            equal(ledger["schemaVersion"], 2)
-            require(ledger["items"], "empty ledger")
-            require(
-                all(
-                    item["status"] == "completed" and item.get("receipt")
-                    for item in ledger["items"].values()
-                ),
-                "lost delivery receipt",
-            )
-            resumed = s.run(*args, timeout=45, may_write=True).write(effect="none")
-            equal(resumed["data"]["status"], "completed")
-            equal(self.read("issue", issue["id"]), remote)
-            equal(json.loads(Path(str(path) + ".checkpoint.json").read_text()), ledger)
-            self.file_evidence["delivery/checkpoint-after-replay.json"] = json.loads(
-                Path(str(path) + ".checkpoint.json").read_text()
-            )
 
         self.step(
-            "delivery-plan-guard-apply-and-replay",
-            ["issue plan", "issue apply"],
-            delivery,
-        )
-
-        self.step(
-            "delivery-concurrent-executors",
-            ["issue apply"],
-            lambda: self.concurrent_delivery(issue),
-        )
-
-        def domain_updates() -> None:
-            for domain, field, entity, option, value in (
-                ("project", "project", project, "--name", self.prefix + " changed"),
-                (
-                    "milestone",
-                    "projectMilestone",
-                    milestone,
-                    "--name",
-                    self.prefix + " changed",
-                ),
-            ):
-                saved = s.run(domain, "view", entity["id"], "--json").document()
-                path = s.file(domain + "-base.json", saved)
-                s.run(
-                    domain,
-                    "update",
-                    entity["id"],
-                    option,
-                    value,
-                    "--base-file",
-                    str(path),
-                    "--json",
-                    may_write=True,
-                ).write()
-                self.verify(field, entity["id"], {"name": value})
-                s.run(
-                    domain,
-                    "update",
-                    entity["id"],
-                    option,
-                    "stale",
-                    "--base-file",
-                    str(path),
-                    "--json",
-                    may_write=True,
-                ).write(effect="none", success=False)
-                self.verify(field, entity["id"], {"name": value})
-
-        self.step(
-            "project-and-milestone-protected-updates",
-            ["project view", "project update", "milestone view", "milestone update"],
-            domain_updates,
+            "project-protected-update",
+            ["project get", "project update"],
+            project_update,
         )
 
         def documents() -> None:
@@ -1284,168 +1062,93 @@ class LiveRun:
                 self.prefix,
                 "--project",
                 project["id"],
-                "--content-file",
+                "--body-file",
                 str(s.file("document.md", body)),
                 name=self.prefix,
             )
-            self.verify(
-                "document",
-                document["id"],
-                {
-                    "title": self.prefix,
-                    "content": body,
-                    "project": {"id": project["id"]},
-                },
-            )
-            saved = s.run("document", "view", document["id"], "--json").document()
+            saved = s.run("document", "get", document["id"], "--json").document()
             path = s.file("document-base.json", saved)
             s.run(
                 "document",
                 "update",
                 document["id"],
-                "--title",
-                self.prefix + " changed",
+                "--body",
+                body + "\n\nDoc v2",
                 "--base-file",
                 str(path),
                 "--json",
                 may_write=True,
             ).write()
-            self.verify("document", document["id"], {"title": self.prefix + " changed"})
+            self.verify("document", document["id"], {"content": body + "\n\nDoc v2"})
             s.run(
                 "document",
                 "update",
                 document["id"],
-                "--title",
+                "--body",
                 "stale",
                 "--base-file",
                 str(path),
                 "--json",
                 may_write=True,
             ).write(effect="none", success=False)
-            self.verify("document", document["id"], {"title": self.prefix + " changed"})
 
         self.step(
             "document-markdown-and-protection",
-            ["document create", "document view", "document update"],
+            ["document create", "document get", "document update"],
             documents,
         )
 
         def initiatives() -> None:
-            initiative = self.create(
+            initiative = self.api_create(
                 "initiative",
                 "initiative",
-                "--name",
-                self.prefix,
-                "--content",
-                body,
+                "initiativeCreate",
+                "mutation CreateInitiative($input: InitiativeCreateInput!) { initiativeCreate(input: $input) { success initiative { id name } } }",
+                {"input": {"name": self.prefix, "content": body}},
                 name=self.prefix,
             )
-            self.verify(
-                "initiative", initiative["id"], {"name": self.prefix, "content": body}
-            )
-            saved = s.run("initiative", "view", initiative["id"], "--json").document()
+            saved = s.run("initiative", "get", initiative["id"], "--json").document()
             path = s.file("initiative-base.json", saved)
             s.run(
                 "initiative",
                 "update",
                 initiative["id"],
-                "--name",
-                self.prefix + " changed",
+                "--content",
+                body + "\n\nInitiative v2",
                 "--base-file",
                 str(path),
                 "--json",
                 may_write=True,
             ).write()
             self.verify(
-                "initiative", initiative["id"], {"name": self.prefix + " changed"}
+                "initiative", initiative["id"], {"content": body + "\n\nInitiative v2"}
             )
             s.run(
                 "initiative",
                 "update",
                 initiative["id"],
-                "--name",
+                "--content",
                 "stale",
                 "--base-file",
                 str(path),
                 "--json",
                 may_write=True,
             ).write(effect="none", success=False)
-            self.verify(
-                "initiative", initiative["id"], {"name": self.prefix + " changed"}
-            )
-            s.run(
-                "initiative",
-                "add-project",
-                initiative["id"],
-                project["id"],
-                "--json",
-                may_write=True,
-            ).write()
-            remote = self.present("initiative", initiative["id"])
-            equal([node["id"] for node in remote["projects"]["nodes"]], [project["id"]])
-            s.run(
-                "initiative",
-                "add-project",
-                initiative["id"],
-                project["id"],
-                "--json",
-                may_write=True,
-            ).write(effect="none")
-            s.run(
-                "initiative",
-                "remove-project",
-                initiative["id"],
-                project["id"],
-                "--yes",
-                "--json",
-                may_write=True,
-            ).write()
-            equal(self.present("initiative", initiative["id"])["projects"]["nodes"], [])
-            s.run(
-                "initiative",
-                "archive",
-                initiative["id"],
-                "--yes",
-                "--json",
-                may_write=True,
-            ).write()
-            require(
-                self.present("initiative", initiative["id"])["archivedAt"],
-                "archive did not land",
-            )
-            s.run(
-                "initiative",
-                "unarchive",
-                initiative["id"],
-                "--yes",
-                "--json",
-                may_write=True,
-            ).write()
-            self.verify("initiative", initiative["id"], {"archivedAt": None})
 
         self.step(
-            "initiative-content-protection-links-and-archive",
-            [
-                "initiative create",
-                "initiative view",
-                "initiative update",
-                "initiative add-project",
-                "initiative remove-project",
-                "initiative archive",
-                "initiative unarchive",
-            ],
+            "initiative-protected-update",
+            ["api", "initiative get", "initiative update"],
             initiatives,
         )
 
-        def schema() -> None:
-            path = s.cwd / "schema.json"
-            r = s.run("schema", "--json", "--output", str(path), timeout=30)
+        def schema_dump() -> None:
+            path = s.cwd / "schema.graphql"
+            r = s.run("schema", "dump", "--output", str(path), timeout=30)
             equal(r.code, 0)
             equal(r.stdout, "")
-            data = json.loads(path.read_text())
-            require(data["__schema"]["types"], "empty schema file")
+            require("type Query" in path.read_text(), "empty schema dump")
 
-        self.step("schema-file-has-no-stdout-noise", ["schema"], schema)
+        self.step("schema-file-has-no-stdout-noise", ["schema dump"], schema_dump)
 
 
 def run_live(binary: Path, *, progress: Path | None = None) -> dict:

@@ -612,17 +612,274 @@ const issueLabelDelete: RootField = ({ id }, ctx) => {
 }
 
 // ---------------------------------------------------------------------------
+// Project
+
+const PROJECT_SCALARS = [
+  "name",
+  "description",
+  "content",
+  "startDate",
+  "targetDate",
+  "color",
+  "icon",
+  "priority",
+  "sortOrder",
+  "trashed",
+] as const
+
+const projectUpdate: RootField = ({ id, input }, ctx) => {
+  const data = input as Input
+  rejectUnknown(
+    data,
+    [
+      "statusId",
+      "leadId",
+      "teamIds",
+      "labelIds",
+      ...PROJECT_SCALARS,
+    ],
+    "projectUpdate",
+  )
+  const project = lookup(ctx, "Project", String(id), ["slugId"])
+  const next = structuredClone(project)
+  for (const key of PROJECT_SCALARS) {
+    if (key in data) {
+      if (
+        key === "description" && typeof data.description === "string" &&
+        data.description.length > 255
+      ) {
+        throw LinearError.input(
+          "Argument Validation Error",
+          "description must be shorter than or equal to 255 characters",
+        )
+      }
+      next[key] = data[key]
+    }
+  }
+  if ("statusId" in data) next.status = ref(ctx, "ProjectStatus", data.statusId)
+  if ("leadId" in data) next.lead = ref(ctx, "User", data.leadId)
+  if ("teamIds" in data) next.teams = refs(ctx, "Team", data.teamIds)
+  if ("labelIds" in data) next.labels = refs(ctx, "ProjectLabel", data.labelIds)
+  if (next.trashed === true) next.archivedAt = ctx.store.now()
+  else if (data.trashed === null) next.archivedAt = null
+  Object.assign(project, next)
+  touch(ctx, project)
+  return payload(ctx, "project", project)
+}
+
+// ---------------------------------------------------------------------------
+// Initiative
+
+const INITIATIVE_SCALARS = [
+  "name",
+  "description",
+  "content",
+  "status",
+  "targetDate",
+  "color",
+  "icon",
+  "priority",
+  "sortOrder",
+  "trashed",
+] as const
+
+const initiativeUpdate: RootField = ({ id, input }, ctx) => {
+  const data = input as Input
+  rejectUnknown(
+    data,
+    ["ownerId", "leadTeamId", ...INITIATIVE_SCALARS],
+    "initiativeUpdate",
+  )
+  const initiative = lookup(ctx, "Initiative", String(id), ["slugId"])
+  const next = structuredClone(initiative)
+  for (const key of INITIATIVE_SCALARS) {
+    if (key in data) next[key] = data[key]
+  }
+  if ("ownerId" in data) next.owner = ref(ctx, "User", data.ownerId)
+  if ("leadTeamId" in data) next.leadTeam = ref(ctx, "Team", data.leadTeamId)
+  if (next.trashed === true) next.archivedAt = ctx.store.now()
+  else if (data.trashed === null) next.archivedAt = null
+  Object.assign(initiative, next)
+  touch(ctx, initiative)
+  return payload(ctx, "initiative", initiative)
+}
+
+// ---------------------------------------------------------------------------
+// Document
+
+function resolveDocumentParent(
+  ctx: Context,
+  target: EntityRecord,
+  data: Input,
+) {
+  if ("projectId" in data) {
+    target.project = data.projectId == null
+      ? null
+      : lookup(ctx, "Project", String(data.projectId), ["slugId"]).id
+  }
+  if ("issueId" in data) {
+    target.issue = data.issueId == null
+      ? null
+      : lookup(ctx, "Issue", String(data.issueId), ISSUE_KEYS).id
+  }
+  if ("initiativeId" in data) {
+    target.initiative = data.initiativeId == null
+      ? null
+      : lookup(ctx, "Initiative", String(data.initiativeId), ["slugId"]).id
+  }
+}
+
+const documentCreate: RootField = ({ input }, ctx) => {
+  const data = input as Input
+  rejectUnknown(
+    data,
+    [
+      "id",
+      "title",
+      "content",
+      "icon",
+      "color",
+      "projectId",
+      "issueId",
+      "initiativeId",
+      "sortOrder",
+    ],
+    "documentCreate",
+  )
+  const now = ctx.store.now()
+  const id = typeof data.id === "string" ? data.id : ctx.store.newId()
+  const doc: EntityRecord = {
+    id,
+    __typename: "Document",
+    slugId: id.replace(/-/g, "").slice(-12),
+    documentContentId: ctx.store.newId(),
+    title: String(data.title ?? ""),
+    content: data.content === undefined ? "" : data.content,
+    icon: data.icon ?? null,
+    color: data.color ?? null,
+    sortOrder: data.sortOrder ?? 0,
+    project: null,
+    issue: null,
+    initiative: null,
+    creator: ctx.store.viewer().id,
+    updatedBy: ctx.store.viewer().id,
+    hiddenAt: null,
+    trashed: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+  }
+  resolveDocumentParent(ctx, doc, data)
+  const parentCount =
+    [doc.project, doc.issue, doc.initiative].filter((v) => v != null).length
+  if (parentCount > 1) {
+    throw LinearError.input(
+      "Argument Validation Error",
+      "A document can belong to at most one parent entity.",
+    )
+  }
+  ctx.store.insert(doc)
+  return payload(ctx, "document", doc)
+}
+
+const documentUpdate: RootField = ({ id, input }, ctx) => {
+  const data = input as Input
+  rejectUnknown(
+    data,
+    [
+      "title",
+      "content",
+      "icon",
+      "color",
+      "projectId",
+      "issueId",
+      "initiativeId",
+      "hiddenAt",
+      "trashed",
+      "sortOrder",
+    ],
+    "documentUpdate",
+  )
+  const doc = lookup(ctx, "Document", String(id), ["slugId"])
+  const next = structuredClone(doc)
+  for (
+    const key of [
+      "title",
+      "content",
+      "icon",
+      "color",
+      "hiddenAt",
+      "trashed",
+      "sortOrder",
+    ] as const
+  ) {
+    if (key in data) next[key] = data[key]
+  }
+  resolveDocumentParent(ctx, next, data)
+  if (next.trashed === true) next.archivedAt = ctx.store.now()
+  else if (data.trashed === null) next.archivedAt = null
+  next.updatedBy = ctx.store.viewer().id
+  Object.assign(doc, next)
+  touch(ctx, doc)
+  return payload(ctx, "document", doc)
+}
+
+// ---------------------------------------------------------------------------
+// Rate limit status
+
+const rateLimitStatus: RootField = (_, ctx) => {
+  const [seeded] = ctx.store.all("RateLimitStatus")
+  if (seeded != null) {
+    return {
+      identifier: seeded.identifier ?? ctx.authHeader ?? "lin_api_conformance",
+      kind: seeded.kind ?? "api",
+      limits: seeded.limits ?? [],
+    }
+  }
+  const reset = Date.parse(ctx.store.worldNow()) + 3_600_000
+  return {
+    // Mirrors Linear's schema note: identifier may hold the caller's API key,
+    // allowing conformance tests to prove `linear rate-limit` redacts it.
+    identifier: ctx.authHeader ?? "lin_api_conformance",
+    kind: "api",
+    limits: [
+      {
+        type: "requests",
+        allowedAmount: 5000,
+        remainingAmount: 4999,
+        requestedAmount: 1,
+        period: 3_600_000,
+        reset,
+      },
+      {
+        type: "complexity",
+        allowedAmount: 250000,
+        remainingAmount: 249950,
+        requestedAmount: 50,
+        period: 3_600_000,
+        reset,
+      },
+    ],
+  }
+}
+
+// ---------------------------------------------------------------------------
 
 export function rootValue(): Record<string, RootField> {
   return {
     viewer: (_, ctx) => ctx.store.viewer(),
     organization: (_, ctx) => ctx.store.singleton("Organization"),
     userSettings: (_, ctx) => ctx.store.singleton("UserSettings"),
+    rateLimitStatus,
     searchIssues: (args, ctx) => searchIssues(ctx, args),
     favorites: (args, ctx) => viewerConnection(ctx, "Favorite", "owner", args),
     issueCreate,
     issueUpdate,
     issueDelete,
+    projectUpdate,
+    initiativeUpdate,
+    documentCreate,
+    documentUpdate,
     fileUpload,
     attachmentLinkURL,
     attachmentCreate,

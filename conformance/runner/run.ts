@@ -178,6 +178,23 @@ function checkStream(
   if (section == null) {
     return actual === "" ? {} : `${label} should be empty, got:\n${actual}`
   }
+  if (section.name.endsWith(".jsonl")) {
+    const trimmed = trimFinalNewline(actual)
+    const lines = trimmed === "" ? [] : trimmed.split("\n")
+    const parsed: unknown[] = []
+    for (const [idx, line] of lines.entries()) {
+      try {
+        parsed.push(JSON.parse(line))
+      } catch {
+        return `${label} line ${idx + 1} is not valid JSON:\n${line}`
+      }
+    }
+    const result = matchJson(JSON.parse(section.content), parsed, vars)
+    if ("path" in result) {
+      return `${label} at ${result.path}: ${result.message}\n${actual}`
+    }
+    return result.bindings
+  }
   if (section.name.endsWith(".json")) {
     let parsed: unknown
     try {
@@ -231,11 +248,31 @@ function checkState(
   return bindings
 }
 
+function checkRequestCount(spec: string, actual: number): string | undefined {
+  const m = /^(<=|<|>=|>|=)?\s*(\d+)$/.exec(spec.trim())
+  if (m == null) return `invalid request-count expression: ${spec}`
+  const op = m[1] ?? "="
+  const target = Number(m[2])
+  const ok = op === "="
+    ? actual === target
+    : op === "<="
+    ? actual <= target
+    : op === "<"
+    ? actual < target
+    : op === ">="
+    ? actual >= target
+    : actual > target
+  return ok
+    ? undefined
+    : `request count ${actual} does not satisfy ${op}${target}`
+}
+
 function childEnv(
   options: RunOptions,
   home: string,
   endpoint: string | undefined,
   extra: Record<string, string>,
+  unset: string[],
   vars: Vars,
 ): Record<string, string> {
   const env: Record<string, string> = {
@@ -248,12 +285,20 @@ function childEnv(
     LANG: "C.UTF-8",
     NO_COLOR: "1",
     TERM: "dumb",
-    LINEAR_API_KEY: options.live?.apiKey ?? API_KEY,
+  }
+  const hasExplicitAuth = "LINEAR_API_KEY" in extra ||
+    "LINEAR_CLIENT_ID" in extra ||
+    unset.includes("LINEAR_API_KEY")
+  if (!hasExplicitAuth) {
+    env.LINEAR_API_KEY = options.live?.apiKey ?? API_KEY
   }
   if (endpoint != null) {
     env.LINEAR_GRAPHQL_ENDPOINT = endpoint
     // Relative dates count from the fake world's current time.
     env.LINEAR_NOW = WORLD_NOW
+  }
+  for (const key of unset) {
+    delete env[key]
   }
   for (const [key, value] of Object.entries(extra)) {
     env[key] = substitute(value, vars)
@@ -308,7 +353,15 @@ export async function runCase(
     fake.start()
   }
 
-  const vars: Vars = { ...options.vars, WORK: work, HOME: home }
+  const vars: Vars = {
+    ...options.vars,
+    WORK: work,
+    HOME: home,
+    ...(fake == null ? {} : {
+      ENDPOINT: fake.endpoint,
+      ORIGIN: new URL(fake.endpoint).origin,
+    }),
+  }
   const failures: string[] = []
   // The subset of failures that --update cannot rewrite.
   const unfixable: string[] = []
@@ -355,7 +408,14 @@ export async function runCase(
         unfixable.push(message)
         break
       }
-      const env = childEnv(options, home, fake?.endpoint, step.env, vars)
+      const env = childEnv(
+        options,
+        home,
+        fake?.endpoint,
+        step.env,
+        step.unsetEnv,
+        vars,
+      )
       let output: Output
       if (step.tty != null) {
         if (!ttySupported()) {
@@ -452,6 +512,38 @@ export async function runCase(
             block(`${result.path}: ${result.message}`)
           }
         }
+        if (step.requestCount != null) {
+          const problem = checkRequestCount(
+            step.requestCount,
+            fake.requests.length - before,
+          )
+          if (problem != null) block(problem)
+        }
+        if (step.requests != null) {
+          const expectedReqs = JSON.parse(substitute(step.requests, vars))
+          const actualReqs = fake.requests.slice(before)
+          const res = matchJson(expectedReqs, actualReqs, vars, "requests")
+          if ("path" in res) {
+            block(
+              `${res.path}: ${res.message}\n${
+                JSON.stringify(actualReqs, null, 2)
+              }`,
+            )
+          } else {
+            Object.assign(vars, res.bindings)
+          }
+        }
+        if (step.oauth != null) {
+          const res = matchJson(
+            JSON.parse(substitute(step.oauth, vars)),
+            fake.oauthSummary(),
+            vars,
+            "oauth",
+          )
+          if ("path" in res) {
+            block(`${res.path}: ${res.message}`)
+          }
+        }
         if (step.state != null) {
           const checked = checkState(step.state, fake.snapshot(), vars)
           if (typeof checked === "string") block(checked)
@@ -517,7 +609,7 @@ export async function runCase(
         const output = await execute(
           options,
           words,
-          childEnv(options, home, fake?.endpoint, {}, vars),
+          childEnv(options, home, fake?.endpoint, {}, [], vars),
           work,
           undefined,
         )
@@ -584,7 +676,14 @@ async function readback(
   let env: Record<string, string>
   try {
     words = check.argv.map((arg) => substitute(arg, vars))
-    env = childEnv(options, home, fake?.endpoint, check.env, vars)
+    env = childEnv(
+      options,
+      home,
+      fake?.endpoint,
+      check.env,
+      check.unsetEnv,
+      vars,
+    )
   } catch (error) {
     return `readback skipped: linear ${check.argv.join(" ")}: ${
       (error as Error).message

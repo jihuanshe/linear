@@ -1,0 +1,3023 @@
+{
+  "schemaVersion": 1,
+  "baselineCommit": "b1ddffa",
+  "totalCases": 223,
+  "summary": {
+    "keep": 21,
+    "rewrite": 138,
+    "drop": 28,
+    "fault": 36,
+    "live": 18,
+    "slow": 1,
+    "withFaults": 40,
+    "withTty": 30
+  },
+  "missingDomainCoverage": [
+    {
+      "domain": "auth",
+      "targetSlice": "slice-1",
+      "cases": [
+        "login",
+        "logout",
+        "list",
+        "default",
+        "whoami",
+        "status-alias",
+        "key",
+        "client-credentials-oauth",
+        "locked-keyring-no-fallback"
+      ]
+    },
+    {
+      "domain": "api",
+      "targetSlice": "slice-1",
+      "cases": [
+        "vars-inline-file-stdin",
+        "stdin-mutex",
+        "forward-reverse-paginate",
+        "resume-after-cursor",
+        "mutation-requires-unprotected",
+        "partial-data-passthrough"
+      ]
+    },
+    {
+      "domain": "version",
+      "targetSlice": "slice-1",
+      "cases": [
+        "contract-2-flat-json"
+      ]
+    },
+    {
+      "domain": "rate-limit",
+      "targetSlice": "slice-1",
+      "cases": [
+        "identifier-redacted"
+      ]
+    },
+    {
+      "domain": "issue-batch",
+      "targetSlice": "slice-2a/2b",
+      "cases": [
+        "list-by-id-reconciliation",
+        "complexity-split-without-partial-data",
+        "429-no-split",
+        "ndjson-batch-flush-and-unknown-stop",
+        "replace-old-new-unique",
+        "filter-offline-schema-validation"
+      ]
+    },
+    {
+      "domain": "favorite",
+      "targetSlice": "slice-2b",
+      "cases": [
+        "unified-list-createdAt",
+        "folder-preservation",
+        "type-disambiguation-exit-3",
+        "multi-id-idempotent-ndjson"
+      ]
+    },
+    {
+      "domain": "project",
+      "targetSlice": "slice-3",
+      "cases": [
+        "list",
+        "get-no-unconditional-issues",
+        "get-include-teams-updates",
+        "update-protection-matrix",
+        "update-description-255-limit",
+        "update-teams-labels-collection"
+      ]
+    },
+    {
+      "domain": "initiative",
+      "targetSlice": "slice-3",
+      "cases": [
+        "list",
+        "get-no-duplicate-body-or-page1",
+        "update-protection-matrix"
+      ]
+    },
+    {
+      "domain": "document",
+      "targetSlice": "slice-3",
+      "cases": [
+        "list",
+        "get-no-duplicate-body",
+        "create-parent-mutex",
+        "update-allow-anchor-loss-not-skipped-by-unprotected",
+        "update-replace-old-new-anchor-guard"
+      ]
+    },
+    {
+      "domain": "team",
+      "targetSlice": "slice-3",
+      "cases": [
+        "list",
+        "states-meta-team-and-pageInfo"
+      ]
+    },
+    {
+      "domain": "user",
+      "targetSlice": "slice-3",
+      "cases": [
+        "list-disabled-reason-lastSeen-withTeams"
+      ]
+    },
+    {
+      "domain": "label",
+      "targetSlice": "slice-3",
+      "cases": [
+        "list"
+      ]
+    },
+    {
+      "domain": "schema",
+      "targetSlice": "slice-3",
+      "cases": [
+        "dump-embedded",
+        "dump-live-unauthenticated",
+        "type",
+        "search",
+        "field"
+      ]
+    },
+    {
+      "domain": "guide",
+      "targetSlice": "slice-3",
+      "cases": [
+        "list-exit-0",
+        "toc",
+        "section"
+      ]
+    },
+    {
+      "domain": "usage",
+      "targetSlice": "slice-3",
+      "cases": [
+        "root-and-domain-navigation",
+        "summary-with-examples",
+        "no-domain-usage-subcommand"
+      ]
+    },
+    {
+      "domain": "output-controls",
+      "targetSlice": "slice-3",
+      "cases": [
+        "no-auto-spill",
+        "explicit-output-empty-stdout",
+        "explicit-spill-summary",
+        "fields-rejected-as-base-file"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "case": "issue/assets/attach-file.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/assets/comment-append-files.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "comment-view-to-get"
+      ]
+    },
+    {
+      "case": "issue/assets/comment-changed-during-upload.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "comment-view-to-get",
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/assets/references.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/assets/upload-command.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/assets/upload-failures.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/assets/upload-no-response.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": true,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/clear-parent/clears-parent.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/clear-parent/concurrent-change.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/clear-parent/invalid-combinations.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/clear-project/clears-project-and-milestone.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/clear-project/concurrent-change.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/clear-project/invalid-combinations.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/add-invalid-input.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/add-rejects-empty-options.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/add-with-attachment.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/comment/add.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/delete.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/list.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/reply-then-resolve.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/resolve-invalid-conclusion.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/resolve-live.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/resolve-parent-cycle.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/resolve-receipts.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/resolve.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/comment/update.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "comment-view-to-get",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create/assignee-by-uuid.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create/assignee-lookup-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create/assignee-uuid-missing.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create/config-assign-self.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/create/create-rejected-by-linear.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create/cycle-active.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/create/empty-description.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/create/explicit-assignee-overrides-config.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/create/explicit-project-overrides-parent.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/create/happy-path.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed"
+      ]
+    },
+    {
+      "case": "issue/create/inherits-parent-project.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/create/interactive-assignee-override.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-auto-assign-from-settings.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-default-team-missing.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-default-team-unauthorized.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard",
+        "had-faults-in-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-default-team-unavailable.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard",
+        "had-faults-in-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-explicit-project.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-more-fields-assignee.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-more-fields-labels.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-more-fields-none.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-more-fields-priority.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-more-fields-project.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-more-fields-workflow_state.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-ownership-none.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-ownership-parent.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-ownership-project.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-parent-read-fails.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard",
+        "had-faults-in-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-pasted-unicode-title.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-project-list-fails.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard",
+        "had-faults-in-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-project-prompt.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/interactive-rejects-blank-options.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/create/label-case-insensitive.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/create/milestone-by-name.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/create/parent-read-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/create/rejects-empty-options.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create/short-p-is-priority.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/create/state-default-same-named.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create/state-default.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/create/triage-disabled.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create/unknown-state.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/create-rejects-invalid-priority.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create-rejects-unknown-label.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/create-then-view.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/delete/bulk-stops-on-unknown.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/delete/single-and-bulk.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/delete/unsuccessful-receipt.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/description/exact-bytes.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/description/interactive-editor-empty.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-4",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "convert-tty-wizard-to-edit-flag"
+      ]
+    },
+    {
+      "case": "issue/description/interactive-editor.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-4",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "convert-tty-wizard-to-edit-flag"
+      ]
+    },
+    {
+      "case": "issue/description/interactive-failed-editor.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-4",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "convert-tty-wizard-to-edit-flag",
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/description/interactive-invalid-editor.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-4",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "convert-tty-wizard-to-edit-flag",
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/description/interactive-missing-editor.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-4",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "convert-tty-wizard-to-edit-flag",
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/description/interactive-prompt-blank.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/description/interactive-prompt-empty.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/description/interactive-prompt.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/description/invalid-utf8.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/export/export-conflict.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "dropped-command"
+      ]
+    },
+    {
+      "case": "issue/export/export-edit-update.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "dropped-command"
+      ]
+    },
+    {
+      "case": "issue/export/export-targets.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "dropped-command"
+      ]
+    },
+    {
+      "case": "issue/favorite/add-list-remove.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "favorite-unified",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/favorite/folders.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "favorite-unified",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/history/empty-and-failures.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/history/entry-kinds.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/history/includes-archived.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/history/limits.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/labels/add-remove-overlap.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/labels/deduplicates-labels.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/labels/interactive-label-candidates.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "deferred-interactive-tui-wizard"
+      ]
+    },
+    {
+      "case": "issue/labels/invalid-labels.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/labels/invalid-priority.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/labels/label-lookup-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/labels/removal-rejected-after-dispatch.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/labels/remove-label-beyond-first-page.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/labels/remove-unassociated-label.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/link/link-url.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/milestone/by-name.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/milestone/drift-during-lookup.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/milestone/project-drift.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/pagination/comment-list-limit.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/pagination/query-limit-keeps-cursor.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list"
+      ]
+    },
+    {
+      "case": "issue/pagination/view-attachments-page-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/pagination/view-comments-page-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/pagination/view-labels-page-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/pagination/view-late-comments-and-attachments.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "removed-helper-cmd",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/pagination/view-many-labels.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/pick/pick.txtar",
+      "bucket": "drop",
+      "targetSlice": "none",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": true,
+      "reasons": [
+        "dropped-command"
+      ]
+    },
+    {
+      "case": "issue/project-team/moved-issue-current-team.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/project-team/preflight-read-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/project-team/preflight.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/project-team/project-teams-pages.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-3",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "project-teams-to-include",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/protection/create-parent-normalized.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/protection/description-null-vs-empty.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/protection/drift-during-label-lookup.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/protection/expect-field.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/protection/label-increments-need-no-original.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/protection/markdown-exact-compare.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/protection/noop-fields.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/protection/refuses-tampered-original.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/protection/requires-original.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/protection/unsuccessful-receipt.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/default-team.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/filter-conflicts.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "query-to-list",
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/query/filters.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/human-table.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list"
+      ]
+    },
+    {
+      "case": "issue/query/human-truncation.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list"
+      ]
+    },
+    {
+      "case": "issue/query/id-file-batches.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list"
+      ]
+    },
+    {
+      "case": "issue/query/id-invalid-input.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/id-live-missing-in-batch.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/id-relations-beyond-first-page.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list"
+      ]
+    },
+    {
+      "case": "issue/query/id-resolutions.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/invalid-now.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/query/live-default-sort.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "removed-label-write",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/live-filters.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "query-to-list",
+        "removed-label-write",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/search.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-boundaries-markdown-and-prose.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-candidates-beyond-first-page.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-comments-beyond-first-page.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-default-team-scope.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-exact-match-boundaries.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-file-order.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-file-unresolved.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list"
+      ]
+    },
+    {
+      "case": "issue/query/url-invalid-input.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/query/url-limit-ignored.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-linear-issue-trashed.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-linear-issue.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-paired-parentheses-cjk.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-parentheses-after-prose.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-parentheses-inside-longer-url.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-stalled-pagination.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/query/url-with-cycle-keeps-default-team.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "query-to-list",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/relation/add-list-delete.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/relation/different-relation-refused.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/relation/incoming-beyond-first-page.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/relation/unsuccessful-receipt.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/alphanumeric-team-key.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed"
+      ]
+    },
+    {
+      "case": "issue/update/assignee-by-uuid.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/assignee-lookup-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/assignee-match-precedence.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/assignee-uuid-never-matches-name.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/clear-description-live.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/update/closing-context-unavailable.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault"
+      ]
+    },
+    {
+      "case": "issue/update/closing-state-prints-context.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/update/cycle-errors.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/update/cycle-number-beyond-first-page.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/update/cycles-disabled.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/update/cycles.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/update/drift-during-closing-context.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/update/empty-description.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/happy-path.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed"
+      ]
+    },
+    {
+      "case": "issue/update/json-output.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/label-case-insensitive.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/update/labels-incremental.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/update/lost-response.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/non-closing-state-skips-context.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/update/project-and-milestone.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/update/project-by-uuid.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/update/protected.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/update/rejects-concurrent-edit.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "removed-helper-cmd",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/update/rejects-empty-options.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/rejects-invalid-target.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/update/short-p-is-priority.txtar",
+      "bucket": "keep",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": []
+    },
+    {
+      "case": "issue/update/team-move.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/update/unassign.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/update/unknown-state.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code"
+      ]
+    },
+    {
+      "case": "issue/verification/autolinked-domain.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "transport-or-concurrency-fault",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/verification/bold-around-code.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/verification/incremental-labels.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/verification/later-lifecycle-transition.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/verification/noop-without-write.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/verification/normalized-after-stale-reads.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "transport-or-concurrency-fault",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/verification/readback-deadline.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/verification/readback-failures.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "flag-renamed-or-removed",
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/verification/readback-rate-limited.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "issue/view/active-cycle.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/context-from-other-accounts.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/documents-pagination.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/human-comment-threads.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/human-description.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/human-no-comments.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/json-comment-threads.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/json-no-comments.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/live-connection-order.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/not-found.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": true,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/parent-and-sub-issues.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/project-and-milestone.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/relations-beyond-first-page.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/relations-documents-attachments.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/relations-second-page-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/resolved-threads.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/threads-across-comment-pages.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-json-envelope",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/threads-comment-page-fails.txtar",
+      "bucket": "fault",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": true,
+      "tty": false,
+      "reasons": [
+        "transport-or-concurrency-fault",
+        "v2-exit-code",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/threads-missing-parent.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/threads-parent-cycle.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "v2-exit-code",
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/trashed.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "issue/view/upcoming-cycle.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2a",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "view-to-get"
+      ]
+    },
+    {
+      "case": "project/favorite/add-list-remove.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "favorite-unified",
+        "v2-json-envelope"
+      ]
+    },
+    {
+      "case": "project/favorite/folders.txtar",
+      "bucket": "rewrite",
+      "targetSlice": "slice-2b",
+      "live": false,
+      "slow": false,
+      "faults": false,
+      "tty": false,
+      "reasons": [
+        "favorite-unified",
+        "v2-exit-code",
+        "v2-json-envelope"
+      ]
+    }
+  ]
+}

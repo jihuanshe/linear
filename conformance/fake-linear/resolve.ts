@@ -28,6 +28,8 @@ export interface Context {
   schema: GraphQLSchema
   /** The fake's own origin, for URLs it hands out (e.g. signed uploads). */
   origin: string
+  /** Authorization header used for this request (for rateLimitStatus tests). */
+  authHeader?: string
 }
 
 type Computed = (record: EntityRecord, ctx: Context) => unknown
@@ -67,6 +69,23 @@ const COMPUTED: Record<string, Computed> = {
     `https://linear.app/${store.singleton("Organization").urlKey}/document/${
       slugify(String(document.title))
     }-${document.slugId}`,
+  "Project.url": (project, { store }) =>
+    typeof project.url === "string"
+      ? project.url
+      : `https://linear.app/${store.singleton("Organization").urlKey}/project/${
+        slugify(String(project.name ?? "project"))
+      }-${project.slugId}`,
+  "Initiative.url": (initiative, { store }) =>
+    typeof initiative.url === "string"
+      ? initiative.url
+      : `https://linear.app/${
+        store.singleton("Organization").urlKey
+      }/initiative/${
+        slugify(String(initiative.name ?? "initiative"))
+      }-${initiative.slugId}`,
+  "Initiative.organization": (_, { store }) =>
+    store.singleton("Organization").id,
+  "User.organization": (_, { store }) => store.singleton("Organization").id,
   "User.isMe": (user, { store }) => user.id === store.viewer().id,
   // Observed on Kadoraba: one-word names give their first two letters.
   "User.initials": (user) => {
@@ -155,6 +174,11 @@ const RELATIONS: Record<string, [string, string]> = {
   "User.assignedIssues": ["Issue", "assignee"],
   "User.createdIssues": ["Issue", "creator"],
   "Project.issues": ["Issue", "project"],
+  "Project.projectUpdates": ["ProjectUpdate", "project"],
+  "Project.documents": ["Document", "project"],
+  "Project.projectMilestones": ["ProjectMilestone", "project"],
+  "Initiative.initiativeUpdates": ["InitiativeUpdate", "initiative"],
+  "Initiative.documents": ["Document", "initiative"],
   "ProjectMilestone.issues": ["Issue", "projectMilestone"],
   "Cycle.issues": ["Issue", "cycle"],
   "IssueLabel.children": ["IssueLabel", "parent"],
@@ -282,6 +306,13 @@ function connectionElements(
       const record = ctx.store.findAny(nodeTypes, String(id))
       return record == null ? [] : [record]
     })
+  }
+  if (parentType === "Document" && field.name === "comments") {
+    return ctx.store.all("Comment").filter((record) =>
+      record.document === parent.id ||
+      (parent.documentContentId != null &&
+        record.documentContentId === parent.documentContentId)
+    )
   }
   const explicit = RELATIONS[`${parentType}.${field.name}`]
   if (explicit != null) {
@@ -638,6 +669,11 @@ export const fieldResolver: GraphQLFieldResolver<unknown, Context> = (
   if (parentType === "Query" || parentType === "Mutation") {
     const override = (source as Record<string, unknown> | undefined)?.[name]
     if (typeof override === "function") return override(args, ctx, info)
+    // Unimplemented mutations must report a fake GAP rather than falling
+    // through into entity lookup when they accept an `id` argument.
+    if (parentType === "Mutation") {
+      throw new Error(`fake: root field Mutation.${name} is not implemented`)
+    }
     if (isConnection(field.type)) {
       return buildConnection(
         ctx,
