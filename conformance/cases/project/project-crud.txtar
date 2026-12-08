@@ -1,0 +1,111 @@
+Project list, get (does not fetch issues by default), update (>255 description rejected offline, protected content guard, incremental --add-team/--remove-team).
+-- seed.json --
+{
+  "Team": [
+    {
+      "id": "0c000000-0000-4000-8000-000000000002",
+      "key": "OPS",
+      "name": "Operations"
+    }
+  ],
+  "ProjectStatus": [
+    {
+      "id": "31000000-0000-4000-8000-000000000001",
+      "name": "In Progress",
+      "type": "started",
+      "color": "#f2c94c",
+      "position": 1
+    }
+  ],
+  "Project": [
+    {
+      "id": "30000000-0000-4000-8000-000000000001",
+      "slugId": "proj11111111",
+      "name": "Core Platform",
+      "description": "Short summary",
+      "content": "Initial **spec** text",
+      "status": "31000000-0000-4000-8000-000000000001",
+      "teams": ["0c000000-0000-4000-8000-000000000001"]
+    }
+  ]
+}
+-- run --
+linear project list --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "30000000-0000-4000-8000-000000000001", "slugId": "proj11111111", "name": "Core Platform", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear project get proj11111111 --include teams --json > proj-base.json
+-- file-after.json proj-base.json --
+{
+  "data": {
+    "id": "30000000-0000-4000-8000-000000000001",
+    "name": "Core Platform",
+    "teams": {"nodes": [{"key": "ENG", "...": true}], "pageInfo": {"hasNextPage": false, "...": true}},
+    "...": true
+  },
+  "meta": {
+    "hashes": {"description": "{{=DTOK}}", "content": "{{=CTOK}}"},
+    "omitted": ["updates", "issues", "labels", "milestones", "documents"],
+    "...": true
+  }
+}
+-- request-count --
+1
+-- run --
+linear project update proj11111111 --description "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" --unprotected --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear project update proj11111111 --content "No basis" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- mutations.json --
+{}
+-- run --
+linear project update proj11111111 --content "Updated spec" --if-match content={{CTOK}} --add-team OPS --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "30000000-0000-4000-8000-000000000001", "...": true},
+  "changes": [
+    {"field": "content", "verdict": "write"},
+    {"field": "teams", "verdict": "write"}
+  ],
+  "verification": {"status": "verified"}
+}
+-- run --
+linear project update proj11111111 --team ENG --base-file proj-base.json --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear project update proj11111111 --remove-team OPS --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "changes": [{"field": "teams", "verdict": "write"}],
+  "verification": {"status": "verified"},
+  "...": true
+}

@@ -86,6 +86,12 @@ const COMPUTED: Record<string, Computed> = {
   "Initiative.organization": (_, { store }) =>
     store.singleton("Organization").id,
   "User.organization": (_, { store }) => store.singleton("Organization").id,
+  "User.url": (user, { store }) =>
+    typeof user.url === "string"
+      ? user.url
+      : `https://linear.app/${
+        store.singleton("Organization").urlKey
+      }/profiles/${slugify(String(user.displayName ?? user.name ?? user.id))}`,
   "User.isMe": (user, { store }) => user.id === store.viewer().id,
   // Observed on Kadoraba: one-word names give their first two letters.
   "User.initials": (user) => {

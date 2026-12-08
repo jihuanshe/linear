@@ -301,6 +301,7 @@ def cases(*, include_slow: bool = False) -> list[Case]:
                     "LINEAR_API_KEY": "offline-contract-key",
                     "LINEAR_GRAPHQL_ENDPOINT": endpoint,
                 },
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

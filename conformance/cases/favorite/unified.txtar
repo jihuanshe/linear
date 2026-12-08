@@ -1,0 +1,60 @@
+Unified favorite domain: list includes createdAt, add with --folder and idempotent dedup, remove idempotence, and multi-target streaming NDJSON.
+-- seed.json --
+{
+  "Issue": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "identifier": "ENG-1",
+      "title": "Fav issue"
+    }
+  ],
+  "Project": [
+    {
+      "id": "30000000-0000-4000-8000-000000000001",
+      "slugId": "proj11111111",
+      "name": "Roadmap"
+    }
+  ]
+}
+-- run --
+linear favorite add ENG-1 --folder "Active" --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "...": true}
+-- run --
+linear favorite add ENG-1 --folder "Active" --json
+-- stdout.json --
+{"ok": true, "effect": "none", "...": true}
+-- mutations.json --
+{}
+-- run --
+linear favorite add ENG-1 proj11111111 --jsonl
+-- stdout.jsonl --
+[
+  {"id": "ENG-1", "status": "completed", "effect": "none", "...": true},
+  {"id": "proj11111111", "status": "completed", "effect": "applied", "...": true}
+]
+-- run --
+linear favorite list --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "{{*}}", "createdAt": "{{*}}", "...": true},
+    {"id": "{{*}}", "createdAt": "{{*}}", "...": true},
+    {"id": "{{*}}", "createdAt": "{{*}}", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear favorite remove ENG-1 proj11111111 --jsonl
+-- stdout.jsonl --
+[
+  {"id": "ENG-1", "status": "completed", "effect": "applied", "...": true},
+  {"id": "proj11111111", "status": "completed", "effect": "applied", "...": true}
+]
+-- run --
+linear favorite remove ENG-1 --json
+-- stdout.json --
+{"ok": true, "effect": "none", "...": true}
+-- mutations.json --
+{}

@@ -3,49 +3,478 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/alecthomas/kong"
+	"github.com/jihuanshe/linear/internal/editor"
+	"github.com/jihuanshe/linear/internal/schemautil"
+	"github.com/jihuanshe/linear/internal/ui"
 	"github.com/vektah/gqlparser/v2"
-	"github.com/vektah/gqlparser/v2/ast"
 )
 
 // TestEmbeddedGraphQLQueriesValidateAgainstSchema enforces Defense #2: every
-// Go GraphQL document must validate cleanly against graphql/schema.graphql.
+// static GraphQL query/mutation string literal inside internal/cli/*.go and
+// every parameterized template instantiation validates cleanly against the
+// embedded graphql/schema.graphql.
 func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
-	schemaPath := filepath.Join("..", "..", "graphql", "schema.graphql")
-	raw, err := os.ReadFile(schemaPath)
+	schema, err := schemautil.Load()
 	if err != nil {
-		t.Fatalf("read schema: %v", err)
+		t.Fatalf("load embedded schema: %v", err)
 	}
-	schema, gErr := gqlparser.LoadSchema(&ast.Source{Name: "schema.graphql", Input: string(raw)})
-	if gErr != nil {
-		t.Fatalf("load schema: %v", gErr)
-	}
+
 	docs := map[string]string{
-		"rateLimitQuery":      rateLimitQuery,
-		"whoamiQuery":         whoamiQuery,
-		"issueGetQuery":       issueGetQuery,
-		"issueUpdateMutation": issueUpdateMutation,
-		"lookupTeam":          `query LookupTeam($id: String!) { team(id: $id) { id key } }`,
-		"teamStates":          `query TeamStates($id: String!, $after: String) { team(id: $id) { states(first: 100, after: $after) { nodes { id name } pageInfo { hasNextPage endCursor } } } }`,
-		"lookupUser":          `query LookupUser($id: String!) { user(id: $id) { id } }`,
-		"usersPage":           `query UsersPage($after: String) { users(first: 100, after: $after) { nodes { id name displayName email } pageInfo { hasNextPage endCursor } } }`,
-		"lookupProject":       `query LookupProject($id: String!) { project(id: $id) { id } }`,
-		"projectsPage":        `query ProjectsPage($after: String) { projects(first: 100, after: $after) { nodes { id slugId name } pageInfo { hasNextPage endCursor } } }`,
-		"projectMilestones":   `query ProjectMilestones($id: String!, $after: String) { project(id: $id) { projectMilestones(first: 100, after: $after) { nodes { id name } pageInfo { hasNextPage endCursor } } } }`,
-		"teamCycles":          `query TeamCycles($id: String!, $after: String) { team(id: $id) { cycles(first: 100, after: $after) { nodes { id number name isActive } pageInfo { hasNextPage endCursor } } } }`,
-		"labelsPage":          `query LabelsPage($after: String) { issueLabels(first: 100, after: $after) { nodes { id name team { id } } pageInfo { hasNextPage endCursor } } }`,
+		"rateLimitQuery":           rateLimitQuery,
+		"whoamiQuery":              whoamiQuery,
+		"issueGetQuery":            issueGetQuery,
+		"issueUpdateMutation":      issueUpdateMutation,
+		"issueSearchQuery":         issueSearchQuery,
+		"issueHistoryQuery":        issueHistoryQuery,
+		"issueCreateMutation":      issueCreateMutation,
+		"issueDeleteMutation":      issueDeleteMutation,
+		"projectListQuery":         projectListQuery,
+		"projectUpdateMutation":    projectUpdateMutation,
+		"initiativeListQuery":      initiativeListQuery,
+		"initiativeUpdateMutation": initiativeUpdateMutation,
+		"documentListQuery":        documentListQuery,
+		"documentCreateMutation":   documentCreateMutation,
+		"documentUpdateMutation":   documentUpdateMutation,
+		"teamListQuery":            teamListQuery,
+		"teamStatesQuery":          teamStatesQuery,
+		"labelListQuery":           labelListQuery,
+		"fileUploadMutation":       fileUploadMutation,
+		"issueGetFull": `query GetIssueFull($id: String!) {
+  organization { id name urlKey }
+  issue(id: $id) { ` + buildIssueSelection(map[string]bool{
+			"comments": true, "history": true, "relations": true,
+			"attachments": true, "documents": true, "children": true, "context": true,
+		}) + ` }
+}`,
+		"projectGetFull": `query GetProject($id: String!) {
+  organization { id name urlKey }
+  project(id: $id) {
+    id slugId name description content url startDate targetDate color icon health createdAt updatedAt archivedAt trashed
+    status { id name type color }
+    lead { id name displayName email }
+    teams(first: 50) { nodes { id key name } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+    projectUpdates(first: 50) { nodes { id slugId body health url createdAt updatedAt user { id name displayName } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+    issues(first: 50) { nodes { id identifier title priority url state { id name type } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+    labels(first: 50) { nodes { id name color } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+    projectMilestones(first: 50) { nodes { id name targetDate status description } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+    documents(first: 50) { nodes { id slugId title url updatedAt } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+  }
+}`,
+		"initiativeGetFull": `query GetInitiative($id: String!) {
+  organization { id name urlKey }
+  initiative(id: $id) {
+    id slugId name description content url status targetDate color icon createdAt updatedAt archivedAt trashed
+    owner { id name displayName email }
+    projects(first: 50) { nodes { id slugId name url status { id name type } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+    initiativeUpdates(first: 50) { nodes { id slugId body health url createdAt updatedAt user { id name displayName } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+    documents(first: 50) { nodes { id slugId title url updatedAt } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+  }
+}`,
+		"documentGetFull": `query GetDocument($id: String!) {
+  organization { id name urlKey }
+  document(id: $id) {
+    id slugId title content icon color url createdAt updatedAt archivedAt trashed
+    project { id slugId name }
+    issue { id identifier title }
+    initiative { id slugId name }
+    creator { id name displayName }
+    comments(first: 50) { nodes { id body quotedText archivedAt resolvedAt createdAt updatedAt user { id name displayName } parent { id } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }
+  }
+}`,
+		"usersWithTeams": `query ListUsers($first: Int, $after: String, $includeDisabled: Boolean) {
+  organization { id name urlKey }
+  users(first: $first, after: $after, includeDisabled: $includeDisabled) {
+    nodes {
+      id name displayName email active admin guest isMe disableReason lastSeen url createdAt updatedAt
+      teams(first: 50) { nodes { id key name } pageInfo { hasNextPage endCursor } }
+    }
+    pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+  }
+}`,
+		"projectSnapFull": `query ProjectSnap($id: String!) {
+  organization { id name urlKey }
+  project(id: $id) {
+    id slugId name description content startDate targetDate archivedAt trashed
+    status { id name }
+    lead { id name email }
+    teams(first: 100) { nodes { id } pageInfo { hasNextPage endCursor } }
+    labels(first: 100) { nodes { id } pageInfo { hasNextPage endCursor } }
+  }
+}`,
+		"introspection": schemautil.IntrospectionQuery,
 	}
+
+	// Also auto-scan every non-template inline raw GraphQL literal in internal/cli/*.go.
+	goFiles, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatalf("glob *.go: %v", err)
+	}
+	fset := token.NewFileSet()
+	for _, gf := range goFiles {
+		if strings.HasSuffix(gf, "_test.go") {
+			continue
+		}
+		fileAST, pErr := parser.ParseFile(fset, gf, nil, 0)
+		if pErr != nil {
+			t.Fatalf("parse %s: %v", gf, pErr)
+		}
+		ast.Inspect(fileAST, func(n ast.Node) bool {
+			bl, ok := n.(*ast.BasicLit)
+			if !ok || bl.Kind != token.STRING {
+				return true
+			}
+			val, uErr := strconv.Unquote(bl.Value)
+			if uErr != nil {
+				return true
+			}
+			trim := strings.TrimSpace(val)
+			if !(strings.HasPrefix(trim, "query ") || strings.HasPrefix(trim, "mutation ")) || !strings.Contains(trim, "{") {
+				return true
+			}
+			if strings.Contains(trim, "%s") || strings.Contains(trim, "%d") {
+				return true
+			}
+			pos := fset.Position(bl.Pos())
+			key := gf + ":" + strconv.Itoa(pos.Line)
+			docs[key] = trim
+			return true
+		})
+	}
+
 	for name, doc := range docs {
 		if _, errs := gqlparser.LoadQuery(schema, doc); len(errs) > 0 {
 			t.Errorf("document %s failed schema validation: %v", name, errs)
 		}
+	}
+	if len(docs) < 35 {
+		t.Fatalf("expected at least 35 validated GraphQL documents, got %d", len(docs))
+	}
+}
+
+// TestCanonicalLeafCountAndMetadataParity asserts SPEC.md section 2:
+// exact 53 total leaves (52 excluding `usage`), 1:1 parity with
+// canonicalCapabilities, and zero `<domain> usage` subcommands.
+func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
+	root := &Root{}
+	p, err := kong.New(root, kong.Name("linear"))
+	if err != nil {
+		t.Fatalf("kong.New: %v", err)
+	}
+	allLeaves := collectAllLeaves(p.Model.Node, true)
+	if len(allLeaves) != 53 {
+		paths := make([]string, 0, len(allLeaves))
+		for _, l := range allLeaves {
+			paths = append(paths, strField(l, "path"))
+		}
+		t.Fatalf("expected 53 total leaves (incl. usage), got %d: %v", len(allLeaves), paths)
+	}
+	publicLeaves := collectAllLeaves(p.Model.Node, false)
+	if len(publicLeaves) != 52 {
+		t.Fatalf("expected 52 leaves excluding usage, got %d", len(publicLeaves))
+	}
+	liveSet := make(map[string]bool, len(allLeaves))
+	for _, lf := range allLeaves {
+		cp := strField(lf, "path")
+		liveSet[cp] = true
+		if cp != "linear usage" && strings.HasSuffix(cp, " usage") {
+			t.Errorf("unexpected domain-level usage subcommand: %s", cp)
+		}
+		if _, ok := canonicalCapabilities[cp]; !ok {
+			t.Errorf("live leaf %q missing from canonicalCapabilities", cp)
+		}
+	}
+	for cp := range canonicalCapabilities {
+		if !liveSet[cp] {
+			t.Errorf("canonicalCapabilities entry %q does not exist in live Kong tree", cp)
+		}
+	}
+
+	// Verify `linear usage --summary --json` reports 52 leaves and examples.
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"usage", "--summary", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 0 {
+		t.Fatalf("usage --summary exit=%d stderr=%s", rc, errBuf.String())
+	}
+	var sum struct {
+		Contract  int `json:"contract"`
+		LeafCount int `json:"leafCount"`
+		Examples  struct {
+			WriteSuccess        map[string]any `json:"writeSuccess"`
+			VerificationFailure map[string]any `json:"verificationFailure"`
+		} `json:"examples"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatalf("decode summary: %v", err)
+	}
+	if sum.Contract != 2 || sum.LeafCount != 52 {
+		t.Fatalf("unexpected summary: contract=%d leafCount=%d", sum.Contract, sum.LeafCount)
+	}
+	if sum.Examples.WriteSuccess["effect"] != "applied" || sum.Examples.VerificationFailure["effect"] != "applied" {
+		t.Fatalf("missing expected receipt examples: %+v", sum.Examples)
+	}
+}
+
+// TestOfflineCommandsNeverLoadConfig places a broken `.linear.toml` in a temp
+// directory and confirms offline metadata/schema/guide commands still exit 0.
+func TestOfflineCommandsNeverLoadConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".linear.toml"), []byte("broken = [unterminated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origDir, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+
+	cmds := [][]string{
+		{"--version"},
+		{"version", "--json"},
+		{"guide", "--list"},
+		{"guide", "--json"},
+		{"guide", "core", "--toc", "--json"},
+		{"usage", "--json"},
+		{"usage", "--summary", "--json"},
+		{"schema", "dump"},
+		{"schema", "type", "Issue", "--json"},
+		{"schema", "search", "Priority", "--json"},
+		{"schema", "field", "Query.issues", "--json"},
+		{"-j"},
+		{"issue", "-j"},
+		{"favorite", "-j"},
+	}
+	for _, args := range cmds {
+		var out, errBuf bytes.Buffer
+		rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+		if rc != 0 {
+			t.Errorf("offline command %v failed with rc=%d stderr=%s", args, rc, errBuf.String())
+		}
+		if out.Len() == 0 {
+			t.Errorf("offline command %v produced empty stdout", args)
+		}
+	}
+}
+
+func TestUIWidthAndNoColor(t *testing.T) {
+	if got := ui.Width("中文A"); got != 5 {
+		t.Fatalf("ui.Width(中文A) = %d, want 5", got)
+	}
+	if got := ui.Width("\x1b[32mDone\x1b[0m"); got != 4 {
+		t.Fatalf("ui.Width(ansi Done) = %d, want 4", got)
+	}
+	padded := ui.PadRight("中文", 6)
+	if ui.Width(padded) != 6 {
+		t.Fatalf("ui.Width(padded) = %d, want 6 (%q)", ui.Width(padded), padded)
+	}
+	trunc := ui.Truncate("中文测试字符串", 5)
+	if ui.Width(trunc) > 5 {
+		t.Fatalf("ui.Width(trunc) = %d > 5 (%q)", ui.Width(trunc), trunc)
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	s := ui.NewStyle(true)
+	var buf bytes.Buffer
+	s.RenderTable(&buf, []string{"KEY", "STATE", "TITLE"}, [][]string{
+		{"ENG-1", s.StatusBadge("completed", "Done"), s.Link("https://example.com", "测试标题")},
+	}, []int{8, 12, 20})
+	if strings.Contains(buf.String(), "\x1b") {
+		t.Fatalf("expected zero ANSI/OSC escapes with NO_COLOR=1, got %q", buf.String())
+	}
+
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	sDumb := ui.NewStyle(true)
+	if strings.Contains(sDumb.Bold("hi"), "\x1b") {
+		t.Fatalf("expected zero ANSI escapes with TERM=dumb")
+	}
+
+	t.Setenv("TERM", "xterm-256color")
+	sPlain := ui.NewStyle(false)
+	if strings.Contains(sPlain.Link("https://example.com", "x"), "\x1b") {
+		t.Fatalf("expected zero OSC-8 escapes when stdout is not a TTY")
+	}
+}
+
+func TestEditorSplitCommandAndVisualFallback(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{`code --wait`, []string{"code", "--wait"}},
+		{`"/path with spaces/my editor" --flag 'a b'`, []string{"/path with spaces/my editor", "--flag", "a b"}},
+		{`vim -c "set tw=72"`, []string{"vim", "-c", "set tw=72"}},
+	}
+	for _, tc := range cases {
+		got, err := editor.SplitCommand(tc.in)
+		if err != nil {
+			t.Fatalf("SplitCommand(%q) error: %v", tc.in, err)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("SplitCommand(%q) = %#v, want %#v", tc.in, got, tc.want)
+		}
+	}
+	for _, bad := range []string{`"unterminated`, `'unterminated`, `trailing\`} {
+		if _, err := editor.SplitCommand(bad); err == nil {
+			t.Errorf("expected SplitCommand(%q) to fail", bad)
+		}
+	}
+}
+
+func TestDownloadAuthHeaderTrustBoundary(t *testing.T) {
+	for _, u := range []string{"https://uploads.linear.app/a/b", "https://public.linear.app/x", "https://files.linear.app/z"} {
+		parsed, _ := url.Parse(u)
+		if !isTrustedLinearAssetURL(parsed) {
+			t.Errorf("expected trusted URL: %s", u)
+		}
+	}
+	for _, u := range []string{"http://uploads.linear.app/a", "https://evil-linear.app/a", "https://example.com/a", "http://127.0.0.1:8080/a"} {
+		parsed, _ := url.Parse(u)
+		if isTrustedLinearAssetURL(parsed) {
+			t.Errorf("expected untrusted URL: %s", u)
+		}
+	}
+
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("hello-asset"))
+	}))
+	defer srv.Close()
+
+	dst := filepath.Join(t.TempDir(), "out.txt")
+	t.Setenv("LINEAR_API_KEY", "secret-must-not-leak")
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"download", srv.URL + "/file.txt", "-o", dst, "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 0 {
+		t.Fatalf("download exit=%d stderr=%s", rc, errBuf.String())
+	}
+	if gotAuth != "" {
+		t.Fatalf("leaked Authorization header %q to untrusted host", gotAuth)
+	}
+	raw, err := os.ReadFile(dst)
+	if err != nil || string(raw) != "hello-asset" {
+		t.Fatalf("downloaded file mismatch: %q err=%v", string(raw), err)
+	}
+}
+
+func TestUploadNoAuthHeaderAndNoRedirect(t *testing.T) {
+	var putAuth, putSigned string
+	var putBody []byte
+	var redirectMode atomic.Bool
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/put-slot" {
+			putAuth = r.Header.Get("Authorization")
+			putSigned = r.Header.Get("x-signed-hdr")
+			var buf bytes.Buffer
+			_, _ = buf.ReadFrom(r.Body)
+			putBody = buf.Bytes()
+			if redirectMode.Load() {
+				w.Header().Set("Location", srvURL+"/elsewhere")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"fileUpload":{"success":true,"uploadFile":{"assetUrl":"https://uploads.linear.app/org/u1/u1","uploadUrl":"` + srvURL + `/put-slot","contentType":"text/plain","filename":"a.txt","size":5,"headers":[{"key":"x-signed-hdr","value":"sig123"},{"key":"Authorization","value":"should-strip"}]}}}}`))
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	src := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(src, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LINEAR_API_KEY", "lin_api_secret")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"upload", src, "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 0 {
+		t.Fatalf("upload exit=%d stderr=%s", rc, errBuf.String())
+	}
+	if putAuth != "" {
+		t.Fatalf("upload PUT leaked Authorization header: %q", putAuth)
+	}
+	if putSigned != "sig123" || string(putBody) != "hello" {
+		t.Fatalf("unexpected PUT signed=%q body=%q", putSigned, string(putBody))
+	}
+	if strings.Contains(out.String(), "/put-slot") {
+		t.Fatalf("upload output leaked presigned uploadUrl: %s", out.String())
+	}
+
+	// Redirect on PUT must be refused with effect=unknown (exit 7).
+	redirectMode.Store(true)
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"upload", src, "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 7 {
+		t.Fatalf("expected exit 7 on PUT redirect, got %d stdout=%s", rc, out.String())
+	}
+}
+
+func TestInitiativeContinuationNeverRefetchesContent(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		queries = append(queries, body.Query)
+		w.Header().Set("Content-Type", "application/json")
+		if len(queries) == 1 {
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"initiative":{"id":"init-1","slugId":"i1","name":"Init","description":"d","content":"HUGE","url":"https://linear.app/k/initiative/i1","status":"Active","projects":{"nodes":[{"id":"p1","slugId":"ps1","name":"P1","url":"u1","status":{"id":"s1","name":"Active","type":"started"}}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}},"documents":{"nodes":[{"id":"d1","slugId":"ds1","title":"D1","url":"ud1","updatedAt":"2026-01-01T00:00:00Z"}],"pageInfo":{"hasNextPage":false,"endCursor":"dc1"}}}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"initiative":{"projects":{"nodes":[{"id":"p2","slugId":"ps2","name":"P2","url":"u2","status":{"id":"s1","name":"Active","type":"started"}}],"pageInfo":{"hasNextPage":false,"endCursor":"c2"}}}}}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"initiative", "get", "init-1", "--include", "projects,documents", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 0 {
+		t.Fatalf("initiative get exit=%d stderr=%s", rc, errBuf.String())
+	}
+	if len(queries) != 2 {
+		t.Fatalf("expected 2 queries (initial + projects continuation), got %d", len(queries))
+	}
+	if strings.Contains(queries[1], "content") {
+		t.Fatalf("continuation query must NOT re-fetch content: %s", queries[1])
+	}
+	if strings.Contains(queries[1], "documents") {
+		t.Fatalf("continuation query must NOT re-query finished documents connection: %s", queries[1])
+	}
+	var env struct {
+		Data struct {
+			Projects struct {
+				Nodes []map[string]any `json:"nodes"`
+			} `json:"projects"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &env)
+	if len(env.Data.Projects.Nodes) != 2 {
+		t.Fatalf("expected 2 merged projects, got %d", len(env.Data.Projects.Nodes))
 	}
 }
 
