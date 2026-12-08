@@ -25,6 +25,7 @@ READ_FIELDS = {
     "project": "id name description content archivedAt trashed teams { nodes { id } pageInfo { hasNextPage endCursor } }",
     "document": "id title content trashed project { id } initiative { id } issue { id }",
     "favorite": "id issue { id }",
+    "issueRelation": "id issue { id } relatedIssue { id }",
     "initiative": "id name description content archivedAt trashed projects { nodes { id } pageInfo { hasNextPage endCursor } }",
     "issueLabel": "id name description color team { id }",
 }
@@ -34,6 +35,7 @@ ENTITY_NAMES = {
     "project": "Project",
     "document": "Document",
     "favorite": "Favorite",
+    "issueRelation": "IssueRelation",
     "initiative": "Initiative",
     "issueLabel": "IssueLabel",
 }
@@ -44,12 +46,14 @@ CREATIONS = {
     "issueLabelCreate": ("label", "issueLabel"),
     "documentCreate": ("document", "document"),
     "favoriteCreate": ("favorite", "favorite"),
+    "issueRelationCreate": ("relation", "issueRelation"),
     "initiativeCreate": ("initiative", "initiative"),
 }
 API_DELETIONS = {
     "project": "mutation DeleteProject($id: String!) { projectDelete(id: $id) { success } }",
     "document": "mutation DeleteDocument($id: String!) { documentDelete(id: $id) { success } }",
     "favorite": "mutation DeleteFavorite($id: String!) { favoriteDelete(id: $id) { success } }",
+    "relation": "mutation DeleteRelation($id: String!) { issueRelationDelete(id: $id) { success } }",
     "initiative": "mutation DeleteInitiative($id: String!) { initiativeDelete(id: $id) { success } }",
     "label": "mutation DeleteLabel($id: String!) { issueLabelDelete(id: $id) { success } }",
 }
@@ -353,22 +357,26 @@ class LiveRun:
                     )
                     self.save_progress()
                     continue
-                if resource["kind"] in ("comment", "favorite"):
-                    parent_id = current["issue"]["id"]
-                    require(
-                        parent_id
-                        in {
-                            owned["id"]
-                            for owned in self.resources
-                            if owned["kind"] == "issue"
-                        },
-                        "refusing cleanup of an object attached to an unowned issue",
-                    )
-                    parent = self.present("issue", parent_id)
-                    require(
-                        parent["title"].startswith(self.prefix),
-                        "parent issue is outside this run's unique namespace",
-                    )
+                if resource["kind"] in ("comment", "favorite", "issueRelation"):
+                    issue_ids = [current["issue"]["id"]]
+                    if resource["kind"] == "issueRelation":
+                        issue_ids.append(current["relatedIssue"]["id"])
+                    owned_issue_ids = {
+                        owned["id"]
+                        for owned in self.resources
+                        if owned["kind"] == "issue"
+                    }
+                    for issue_id in issue_ids:
+                        require(
+                            issue_id in owned_issue_ids,
+                            "refusing cleanup of an object attached to an unowned issue",
+                        )
+                        require(
+                            self.present("issue", issue_id)["title"].startswith(
+                                self.prefix
+                            ),
+                            "parent issue is outside this run's unique namespace",
+                        )
                 else:
                     name = current.get("title", current.get("name", ""))
                     require(
@@ -937,7 +945,7 @@ class LiveRun:
         )
 
         def relations() -> None:
-            s.run(
+            added = s.run(
                 "issue",
                 "relation",
                 "add",
@@ -947,6 +955,18 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write()
+            relation_id = added["data"]["id"]
+
+            def relation_visible() -> bool:
+                displayed = s.run(
+                    "issue", "relation", "list", issue["id"], "--json"
+                ).document()
+                require("pageInfo" in displayed, "bad relation list shape")
+                return any(node["id"] == relation_id for node in displayed["nodes"])
+
+            wait_for_visible_state(
+                relation_visible, "created relation is missing from the issue"
+            )
             s.run(
                 "issue",
                 "relation",
@@ -967,13 +987,6 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write(effect="none", success=False)
-            displayed = s.run(
-                "issue", "relation", "list", issue["id"], "--json"
-            ).document()
-            require(
-                "nodes" in displayed and "pageInfo" in displayed,
-                "bad relation list shape",
-            )
             s.run(
                 "issue",
                 "relation",
@@ -984,7 +997,13 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write()
-            equal(self.present("issue", issue["id"])["relations"]["nodes"], [])
+            wait_for_visible_state(
+                lambda: (
+                    self.read("issueRelation", relation_id) is None
+                    and not relation_visible()
+                ),
+                "removed relation is still visible",
+            )
             s.run(
                 "issue",
                 "relation",
