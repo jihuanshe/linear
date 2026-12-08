@@ -1,6 +1,10 @@
 Issue create (--no-use-default-template), delete (--yes), --replace-old/--replace-new (0/1/2 matches), multi-ID issue update NDJSON (unknown stops with unattempted exit 7, mixed completed+failed exit 8), comment CRUD + resolve/unresolve, and relation add/list/delete idempotence.
 -- seed.json --
 {
+  "IssueLabel": [
+    {"id": "10000000-0000-4000-8000-000000000001", "name": "bug", "team": "0c000000-0000-4000-8000-000000000001"},
+    {"id": "10000000-0000-4000-8000-000000000002", "name": "other team", "team": "0c000000-0000-4000-8000-000000000038"}
+  ],
   "Issue": [
     {
       "id": "20000000-0000-4000-8000-000000000001",
@@ -23,8 +27,12 @@ Issue create (--no-use-default-template), delete (--yes), --replace-old/--replac
     }
   ]
 }
+-- faults.json --
+[
+  {"on": "query:issueLabels", "action": "status", "status": 200, "body": {"data": {"issueLabels": {"nodes": [], "pageInfo": {"hasNextPage": false}}}}}
+]
 -- run --
-linear issue create --team ENG --title "Created item" --body "Hello" --no-use-default-template --json
+linear issue create --team ENG --title "Created item" --body "Hello" --no-use-default-template --label 10000000-0000-4000-8000-000000000001 --json
 -- stdout.json --
 {
   "ok": true,
@@ -33,6 +41,25 @@ linear issue create --team ENG --title "Created item" --body "Hello" --no-use-de
 }
 -- mutations.json --
 {"issueCreate": 1}
+-- state.json --
+{
+  "Issue": [
+    {"identifier": "ENG-1"},
+    {"identifier": "ENG-2"},
+    {"identifier": "ENG-3"},
+    {"id": "{{NEW_ID}}", "labels": ["10000000-0000-4000-8000-000000000001"]}
+  ]
+}
+-- run --
+linear issue create --team ENG --title "Wrong label team" --label 10000000-0000-4000-8000-000000000002 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "NotFoundError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- mutations.json --
+{}
 -- run --
 linear issue update ENG-1 --replace-old "missing" --replace-new "x" --json
 -- stdout.json --

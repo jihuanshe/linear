@@ -24,6 +24,7 @@ READ_FIELDS = {
     "comment": "id body issue { id } parent { id } resolvedAt",
     "project": "id name description content archivedAt trashed teams { nodes { id } pageInfo { hasNextPage endCursor } }",
     "document": "id title content trashed project { id } initiative { id } issue { id }",
+    "favorite": "id issue { id }",
     "initiative": "id name description content archivedAt trashed projects { nodes { id } pageInfo { hasNextPage endCursor } }",
     "issueLabel": "id name description color team { id }",
 }
@@ -32,6 +33,7 @@ ENTITY_NAMES = {
     "comment": "Comment",
     "project": "Project",
     "document": "Document",
+    "favorite": "Favorite",
     "initiative": "Initiative",
     "issueLabel": "IssueLabel",
 }
@@ -41,14 +43,25 @@ CREATIONS = {
     "projectCreate": ("project", "project"),
     "issueLabelCreate": ("label", "issueLabel"),
     "documentCreate": ("document", "document"),
+    "favoriteCreate": ("favorite", "favorite"),
     "initiativeCreate": ("initiative", "initiative"),
 }
 API_DELETIONS = {
     "project": "mutation DeleteProject($id: String!) { projectDelete(id: $id) { success } }",
     "document": "mutation DeleteDocument($id: String!) { documentDelete(id: $id) { success } }",
+    "favorite": "mutation DeleteFavorite($id: String!) { favoriteDelete(id: $id) { success } }",
     "initiative": "mutation DeleteInitiative($id: String!) { initiativeDelete(id: $id) { success } }",
     "label": "mutation DeleteLabel($id: String!) { issueLabelDelete(id: $id) { success } }",
 }
+
+
+def wait_for_visible_state(check: Callable[[], bool], message: str) -> None:
+    for attempt in range(5):
+        if check():
+            return
+        if attempt < 4:
+            time.sleep(0.5)
+    raise AssertionError(message)
 
 
 class LiveRun:
@@ -340,7 +353,7 @@ class LiveRun:
                     )
                     self.save_progress()
                     continue
-                if resource["kind"] == "comment":
+                if resource["kind"] in ("comment", "favorite"):
                     parent_id = current["issue"]["id"]
                     require(
                         parent_id
@@ -349,12 +362,12 @@ class LiveRun:
                             for owned in self.resources
                             if owned["kind"] == "issue"
                         },
-                        "refusing cleanup of an unowned comment",
+                        "refusing cleanup of an object attached to an unowned issue",
                     )
                     parent = self.present("issue", parent_id)
                     require(
                         parent["title"].startswith(self.prefix),
-                        "comment belongs to an unowned issue",
+                        "parent issue is outside this run's unique namespace",
                     )
                 else:
                     name = current.get("title", current.get("name", ""))
@@ -765,24 +778,29 @@ class LiveRun:
         self.step("batch-issue-update-ndjson", ["issue update"], batch_update)
 
         def favorites() -> None:
-            s.run(
+            added = s.run(
                 "favorite", "add", issue["identifier"], "--json", may_write=True
             ).write(effect="applied")
-            s.run(
-                "favorite", "add", issue["identifier"], "--json", may_write=True
-            ).write(effect="none")
-            listed = s.run("favorite", "list", "--type", "issue", "--json").document()
-            require(
-                any(
+            wait_for_visible_state(
+                lambda: any(
                     node.get("issue", {}).get("id") == issue["id"]
                     and node.get("createdAt")
-                    for node in listed["nodes"]
+                    for node in s.run(
+                        "favorite", "list", "--type", "issue", "--json"
+                    ).document()["nodes"]
                 ),
                 "favorited issue missing or lacks createdAt",
             )
             s.run(
+                "favorite", "add", issue["identifier"], "--json", may_write=True
+            ).write(effect="none")
+            s.run(
                 "favorite", "remove", issue["identifier"], "--json", may_write=True
             ).write(effect="applied")
+            wait_for_visible_state(
+                lambda: self.read("favorite", added["data"]["id"]) is None,
+                "removed favorite is still visible",
+            )
             s.run(
                 "favorite", "remove", issue["identifier"], "--json", may_write=True
             ).write(effect="none")

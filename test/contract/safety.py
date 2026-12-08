@@ -404,6 +404,75 @@ os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:]])
             equal(saved["cleanup"], report["cleanup"])
 
 
+def favorite_creation_cleanup(binary: Path) -> None:
+    issue_id = "00000000-0000-4000-8000-000000000012"
+    favorite_id = "00000000-0000-4000-8000-000000000011"
+    favorite = {"id": favorite_id, "issue": {"id": issue_id}}
+    absent = {
+        "errors": [
+            {
+                "message": "Entity not found: Favorite",
+                "path": ["favorite"],
+                "extensions": {"code": "INPUT_ERROR"},
+            }
+        ]
+    }
+    with (
+        ProtocolServer(
+            [Reply({"data": {"favoriteDelete": {"success": True}}})]
+        ) as upstream,
+        LinearGateway(upstream=upstream.endpoint) as gateway,
+        ProtocolServer([]) as oracle,
+    ):
+        run = live.LiveRun(
+            binary, "offline-contract-key", oracle_endpoint=oracle.endpoint
+        )
+        try:
+            issue = {"id": issue_id, "title": run.prefix}
+            oracle.replies.extend(
+                [
+                    Reply({"data": {"favorite": favorite}}),
+                    Reply({"data": {"issue": issue}}),
+                    Reply({"data": {"favorite": favorite}}),
+                    Reply(absent),
+                    Reply({"data": {"issue": dict(issue, trashed=True)}}),
+                ]
+            )
+            run.resources.append({"domain": "issue", "kind": "issue", "id": issue_id})
+            run.requests = [
+                {
+                    "forwarded": True,
+                    "body": {
+                        "query": 'mutation { favoriteCreate(input: { issueId: "fixture" }) { favorite { id } } }'
+                    },
+                    "response": {"data": {"favoriteCreate": {"favorite": favorite}}},
+                }
+            ]
+            run.reconcile_creations(0)
+            gateway.enable_mutations()
+            run.scenario.live_scope = lambda may_write: gateway.command(
+                may_write=may_write
+            )
+            run.cleanup()
+            equal(
+                [
+                    (row["kind"], row["passed"], row["state"])
+                    for row in run.cleanup_results
+                ],
+                [("favorite", True, "absent"), ("issue", True, "trashed")],
+            )
+            equal(upstream.requests[0]["body"]["variables"], {"id": favorite_id})
+            upstream.count(1)
+            oracle.count(5)
+        finally:
+            run.scenario.close()
+
+
+def creation_receipt_cleanup(binary: Path) -> None:
+    late_creation_receipt(binary)
+    favorite_creation_cleanup(binary)
+
+
 def resume_missing_tools(_binary: Path) -> None:
     for missing in ("python", "uv"):
         with tempfile.TemporaryDirectory(prefix="linear-safety-orb-") as temporary:
@@ -457,7 +526,7 @@ def main() -> int:
         unexpected_identity_write,
         live_deadlines,
         offline_failure_skips_live,
-        late_creation_receipt,
+        creation_receipt_cleanup,
         resume_missing_tools,
     ):
         error = None

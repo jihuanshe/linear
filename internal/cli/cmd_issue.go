@@ -2076,6 +2076,38 @@ func resolveLabelIDs(ctx context.Context, client *graphql.Client, teamID string,
 			ID string `json:"id"`
 		} `json:"team"`
 	}
+	out := make([]string, 0, len(refs))
+	var names []string
+	for _, ref := range types.UniqueSorted(refs) {
+		if !uuidRe.MatchString(ref) {
+			names = append(names, ref)
+			continue
+		}
+		raw, err := queryExec(ctx, client, `query LabelByID($id: String!) {
+  issueLabel(id: $id) { id archivedAt team { id } }
+}`, map[string]any{"id": ref})
+		if err != nil {
+			return nil, err
+		}
+		var data struct {
+			IssueLabel *struct {
+				labelNode
+				ArchivedAt *string `json:"archivedAt"`
+			} `json:"issueLabel"`
+		}
+		if err := raw.DecodeData(&data); err != nil {
+			return nil, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabel response.", "", err)
+		}
+		label := data.IssueLabel
+		if label == nil || label.ID == "" || label.ArchivedAt != nil || (label.Team != nil && label.Team.ID != teamID) {
+			return nil, clierr.NotFound(fmt.Sprintf("Label %q not found for target team.", ref), "")
+		}
+		out = append(out, label.ID)
+	}
+	if len(names) == 0 {
+		return types.UniqueSorted(out), nil
+	}
+
 	var all []labelNode
 	var cursor *string
 	for {
@@ -2113,14 +2145,13 @@ func resolveLabelIDs(ctx context.Context, client *graphql.Client, teamID string,
 		cursor = data.IssueLabels.PageInfo.EndCursor
 	}
 
-	out := make([]string, 0, len(refs))
-	for _, ref := range refs {
+	for _, ref := range names {
 		var teamMatch, orgMatch []string
 		for _, l := range all {
 			if l.Team != nil && l.Team.ID != teamID {
 				continue
 			}
-			if l.ID == ref || strings.EqualFold(l.Name, ref) {
+			if strings.EqualFold(l.Name, ref) {
 				if l.Team != nil {
 					teamMatch = append(teamMatch, l.ID)
 				} else {
