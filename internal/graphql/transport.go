@@ -320,7 +320,7 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 		}
 		wait := time.Duration(renewal) * time.Second
 		if isQuery && wait >= time.Until(end) {
-			return raw, nil
+			break
 		}
 		if rejection == tokenRejectionMissingUser {
 			confirmed, probeErr := c.confirmRejectedToken(callerCtx, budgetCtx, end, authHeader)
@@ -328,34 +328,34 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 				return nil, probeErr
 			}
 			if !confirmed {
-				return raw, nil
+				break
 			}
 		}
 		if renewal > 0 {
 			if wait >= time.Until(end) {
-				return raw, nil
+				break
 			}
 			waitCtx, cancelWait := mergeCancel(budgetCtx, c.DispatchCtx)
 			sErr := c.sleep(waitCtx, wait)
 			cancelWait()
 			if sErr != nil {
-				return raw, nil
+				break
 			}
 		}
 		if c.DispatchCtx.Err() != nil || (isQuery && time.Until(end) <= 0) {
-			return raw, nil
+			break
 		}
 		if !isQuery {
 			// Never resend a mutation; trigger async renewal for later requests only.
 			_ = c.Principal.OAuth.StartRenew(authHeader)
-			return raw, nil
+			break
 		}
 		newAuth, ok, rErr := c.Principal.OAuth.Renew(budgetCtx, authHeader)
 		if rErr != nil {
 			return nil, c.wrapAuthOrCancel(rErr, clierr.EffectNone)
 		}
 		if !ok {
-			return raw, nil
+			break
 		}
 		authHeader = newAuth
 		raw, err = c.doWithRetries(budgetCtx, end, payload, authHeader, true, maxQueryTries)
@@ -365,7 +365,7 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 	}
 	if raw != nil && raw.Envelope == nil {
 		effect := clierr.EffectNone
-		if !isQuery {
+		if !isQuery && raw.StatusCode != http.StatusUnauthorized && raw.StatusCode != http.StatusForbidden {
 			effect = clierr.EffectUnknown
 		}
 		return nil, httpStatusError(raw.StatusCode, effect)

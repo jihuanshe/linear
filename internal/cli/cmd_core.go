@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"slices"
@@ -593,6 +594,9 @@ func (c *APICmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	if op.Kind == graphql.OpMutation {
+		recordRawMutationEffect(rt, raw)
+	}
 	if err := emitRawGraphQL(rt, raw); err != nil {
 		return err
 	}
@@ -658,9 +662,9 @@ func readJSONObjectSpec(flagName, spec string, stdinGuard *output.StdinGuard) (m
 	if err := dec.Decode(&obj); err != nil || obj == nil {
 		return nil, clierr.Validation(fmt.Sprintf("Invalid JSON object in %s.", flagName), "")
 	}
-	// Reject trailing garbage after the first JSON object.
+	// Reject trailing tokens or syntax garbage after the first JSON object.
 	var extra any
-	if err := dec.Decode(&extra); err == nil {
+	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, clierr.Validation(fmt.Sprintf("Trailing tokens after JSON object in %s.", flagName), "")
 	}
 	return obj, nil

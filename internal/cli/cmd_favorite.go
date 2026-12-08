@@ -13,7 +13,7 @@ import (
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
-var projectURLRe = regexp.MustCompile(`(?i)^https?://linear\.app/[^/]+/project/([^/?#]+)(?:[/?#].*)?$`)
+var projectURLRe = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/project/([^/?#]+)(?:[/?#].*)?$`)
 
 // FavoriteCmd unifies v1's separate `issue favorite` and `project favorite`
 // domains into 3 leaves (`list`, `add`, `remove`).
@@ -83,15 +83,19 @@ func resolveFavoriteTarget(ctx context.Context, client *graphql.Client, raw, exp
 		if explicitType == "issue" {
 			return resolvedFavTarget{}, clierr.Validation(fmt.Sprintf("Target %q looks like a project URL, conflicting with `--type issue`.", ref), "")
 		}
-		slug := m[1]
-		if idx := strings.LastIndexByte(slug, '-'); idx >= 0 && len(slug)-idx-1 == 12 {
-			slug = slug[idx+1:]
-		}
-		pid, err := resolveProjectID(ctx, client, slug)
+		slug, urlWS := parseProjectRef(ref)
+		snap, err := fetchProjectSnapshot(ctx, client, ref, false, false)
 		if err != nil {
-			return resolvedFavTarget{}, err
+			if urlWS != "" {
+				return resolvedFavTarget{}, err
+			}
+			pid, pErr := resolveProjectID(ctx, client, slug)
+			if pErr != nil {
+				return resolvedFavTarget{}, pErr
+			}
+			return resolvedFavTarget{Kind: "project", ID: pid, Label: slug}, nil
 		}
-		return resolvedFavTarget{Kind: "project", ID: pid, Label: slug}, nil
+		return resolvedFavTarget{Kind: "project", ID: snap.ID, Label: slug}, nil
 	}
 	if explicitType == "issue" {
 		s, err := fetchIssueSnapshot(ctx, client, ref)
@@ -259,8 +263,8 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			return nil, ce.Effect, ce
 		}
 		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			reportOAuthWriteHint(rt)
-			return nil, clierr.EffectNone, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+			mErr := mutationErrorWithoutData(rt, raw)
+			return nil, clierr.As(mErr).Effect, mErr
 		}
 		var md struct {
 			FavoriteCreate *struct {
@@ -329,8 +333,8 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 			return nil, ce.Effect, ce
 		}
 		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			reportOAuthWriteHint(rt)
-			return nil, clierr.EffectNone, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+			mErr := mutationErrorWithoutData(rt, raw)
+			return nil, clierr.As(mErr).Effect, mErr
 		}
 		var md struct {
 			FavoriteDelete *struct {

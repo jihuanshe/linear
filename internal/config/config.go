@@ -20,12 +20,13 @@ const DefaultGraphQLEndpoint = "https://api.linear.app/graphql"
 
 // Config holds merged non-secret configuration values.
 type Config struct {
-	Workspace string
-	TeamKey   string
-	IssueSort string
-	Endpoint  string
-	Now       *time.Time
-	Debug     bool
+	Workspace             string
+	TeamKey               string
+	IssueSort             string
+	IssueCreateAssignSelf string
+	Endpoint              string
+	Now                   *time.Time
+	Debug                 bool
 }
 
 // EnvLookup resolves an environment variable with explicit presence tracking.
@@ -101,6 +102,17 @@ func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 			"Use one of: manual, priority, created, updated, state.",
 		)
 	}
+	assignSelf, err := pick("LINEAR_ISSUE_CREATE_ASSIGN_SELF", "issue_create_assign_self")
+	if err != nil {
+		return nil, nil, err
+	}
+	assignSelf = strings.ToLower(strings.TrimSpace(assignSelf))
+	if assignSelf != "" && assignSelf != "always" && assignSelf != "never" {
+		return nil, nil, clierr.Validation(
+			fmt.Sprintf("Invalid issue_create_assign_self value %q.", assignSelf),
+			"Use `always` or `never`.",
+		)
+	}
 
 	endpoint := DefaultGraphQLEndpoint
 	if ep, ok := lookup("LINEAR_GRAPHQL_ENDPOINT"); ok {
@@ -124,12 +136,13 @@ func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 
 	debugVal, _ := lookup("LINEAR_DEBUG")
 	return &Config{
-		Workspace: ws,
-		TeamKey:   teamKey,
-		IssueSort: issueSort,
-		Endpoint:  endpoint,
-		Now:       now,
-		Debug:     debugVal == "1" || strings.EqualFold(debugVal, "true"),
+		Workspace:             ws,
+		TeamKey:               teamKey,
+		IssueSort:             issueSort,
+		IssueCreateAssignSelf: assignSelf,
+		Endpoint:              endpoint,
+		Now:                   now,
+		Debug:                 debugVal == "1" || strings.EqualFold(debugVal, "true"),
 	}, dotEnv, nil
 }
 

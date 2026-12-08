@@ -345,6 +345,49 @@ func emitUpdateResult(
 	return err
 }
 
+func validateAllowedIfMatch(ifMatch map[string]string, allowed ...string) error {
+	for field := range ifMatch {
+		if !slices.Contains(allowed, field) {
+			return clierr.Validation(
+				fmt.Sprintf("Unsupported `--if-match` field %q.", field),
+				fmt.Sprintf("Allowed `--if-match` fields: %s.", strings.Join(allowed, ", ")),
+			)
+		}
+	}
+	return nil
+}
+
+type includedSection struct {
+	key       string
+	connField string
+	title     string
+	headers   []string
+	maxWidths []int
+	row       func(s ui.Style, n map[string]any) []string
+}
+
+func renderIncludedSections(s ui.Style, w io.Writer, entity map[string]any, inc map[string]bool, sections []includedSection) {
+	for _, sec := range sections {
+		if !inc[sec.key] {
+			continue
+		}
+		conn, _ := entity[sec.connField].(map[string]any)
+		rawNodes, _ := conn["nodes"].([]any)
+		_, _ = fmt.Fprintf(w, "\n%s (%d)\n", s.Bold(sec.title), len(rawNodes))
+		if len(rawNodes) == 0 {
+			_, _ = fmt.Fprintln(w, "  (none)")
+			continue
+		}
+		rows := make([][]string, 0, len(rawNodes))
+		for _, item := range rawNodes {
+			if m, ok := item.(map[string]any); ok {
+				rows = append(rows, sec.row(s, m))
+			}
+		}
+		s.RenderTable(w, sec.headers, rows, sec.maxWidths)
+	}
+}
+
 func omitUnselected(allowed []string, inc map[string]bool) []string {
 	var omitted []string
 	for _, k := range allowed {
@@ -525,16 +568,16 @@ type ProjectGetCmd struct {
 	Web     bool   `name:"web" help:"Open project URL in browser (skips content fetch)."`
 }
 
-func normalizeProjectRef(ref string) string {
+func parseProjectRef(ref string) (id string, workspace string) {
 	ref = strings.TrimSpace(ref)
 	if m := projectURLRe.FindStringSubmatch(ref); m != nil {
-		slug := m[1]
+		slug := m[2]
 		if idx := strings.LastIndexByte(slug, '-'); idx >= 0 && len(slug)-idx-1 == 12 {
-			return slug[idx+1:]
+			slug = slug[idx+1:]
 		}
-		return slug
+		return slug, strings.ToLower(m[1])
 	}
-	return ref
+	return ref, ""
 }
 
 func (c *ProjectGetCmd) Run(rt *Runtime) error {
@@ -549,7 +592,16 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	ref := normalizeProjectRef(c.ID)
+	ref, urlWS := parseProjectRef(c.ID)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkspaceURLMatch(c.ID, urlWS, activeWS); err != nil {
+			return err
+		}
+	}
 	if c.Web {
 		raw, err := queryExec(rt.InflightCtx, client, `query ProjectWeb($id: String!) {
   project(id: $id) { id slugId name url }
@@ -653,6 +705,54 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 			{"Summary", strField(proj, "description")},
 		}
 		s.RenderCard(w, strField(proj, "name"), strField(proj, "url"), fields, strField(proj, "content"))
+		renderIncludedSections(s, w, proj, inc, []includedSection{
+			{
+				key: "teams", connField: "teams", title: "Teams",
+				headers: []string{"KEY", "NAME", "ID"}, maxWidths: []int{10, 32, 38},
+				row: func(_ ui.Style, n map[string]any) []string {
+					return []string{strField(n, "key"), strField(n, "name"), strField(n, "id")}
+				},
+			},
+			{
+				key: "updates", connField: "projectUpdates", title: "Updates",
+				headers: []string{"CREATED", "HEALTH", "AUTHOR", "BODY"}, maxWidths: []int{24, 12, 18, 60},
+				row: func(_ ui.Style, n map[string]any) []string {
+					author := nestedStr(n, "user", "displayName")
+					if author == "" {
+						author = nestedStr(n, "user", "name")
+					}
+					return []string{strField(n, "createdAt"), strField(n, "health"), author, strField(n, "body")}
+				},
+			},
+			{
+				key: "issues", connField: "issues", title: "Issues",
+				headers: []string{"KEY", "STATE", "TITLE"}, maxWidths: []int{12, 18, 56},
+				row: func(st ui.Style, n map[string]any) []string {
+					return []string{strField(n, "identifier"), st.StatusBadge(nestedStr(n, "state", "type"), nestedStr(n, "state", "name")), strField(n, "title")}
+				},
+			},
+			{
+				key: "labels", connField: "labels", title: "Labels",
+				headers: []string{"NAME", "COLOR", "ID"}, maxWidths: []int{28, 10, 38},
+				row: func(_ ui.Style, n map[string]any) []string {
+					return []string{strField(n, "name"), strField(n, "color"), strField(n, "id")}
+				},
+			},
+			{
+				key: "milestones", connField: "projectMilestones", title: "Milestones",
+				headers: []string{"NAME", "STATUS", "TARGET", "ID"}, maxWidths: []int{30, 14, 12, 38},
+				row: func(_ ui.Style, n map[string]any) []string {
+					return []string{strField(n, "name"), strField(n, "status"), strField(n, "targetDate"), strField(n, "id")}
+				},
+			},
+			{
+				key: "documents", connField: "documents", title: "Documents",
+				headers: []string{"SLUG", "TITLE", "UPDATED"}, maxWidths: []int{14, 44, 24},
+				row: func(_ ui.Style, n map[string]any) []string {
+					return []string{strField(n, "slugId"), strField(n, "title"), strField(n, "updatedAt")}
+				},
+			},
+		})
 	})
 }
 
@@ -697,6 +797,16 @@ type projectSnapshot struct {
 }
 
 func fetchProjectSnapshot(ctx context.Context, client *graphql.Client, id string, withTeams, withLabels bool) (*projectSnapshot, error) {
+	normID, urlWS := parseProjectRef(id)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(ctx, client)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkWorkspaceURLMatch(id, urlWS, activeWS); err != nil {
+			return nil, err
+		}
+	}
 	var extra strings.Builder
 	if withTeams {
 		extra.WriteString("\n    teams(first: 100) { nodes { id } pageInfo { hasNextPage endCursor } }")
@@ -712,7 +822,7 @@ func fetchProjectSnapshot(ctx context.Context, client *graphql.Client, id string
     lead { id name email }%s
   }
 }`, extra.String())
-	raw, err := queryExec(ctx, client, q, map[string]any{"id": id})
+	raw, err := queryExec(ctx, client, q, map[string]any{"id": normID})
 	if err != nil {
 		return nil, err
 	}
@@ -918,6 +1028,20 @@ const projectUpdateMutation = `mutation UpdateProject($id: String!, $input: Proj
   }
 }`
 
+const projectAddLabelMutation = `mutation ProjectAddLabel($id: String!, $labelId: String!) {
+  projectAddLabel(id: $id, labelId: $labelId) {
+    success
+    project { id slugId name description url startDate targetDate updatedAt }
+  }
+}`
+
+const projectRemoveLabelMutation = `mutation ProjectRemoveLabel($id: String!, $labelId: String!) {
+  projectRemoveLabel(id: $id, labelId: $labelId) {
+    success
+    project { id slugId name description url startDate targetDate updatedAt }
+  }
+}`
+
 func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
@@ -997,8 +1121,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	ref := normalizeProjectRef(c.ID)
-	snap, err := fetchProjectSnapshot(rt.InflightCtx, client, ref, needTeams, needLabels)
+	snap, err := fetchProjectSnapshot(rt.InflightCtx, client, c.ID, needTeams, needLabels)
 	if err != nil {
 		return err
 	}
@@ -1126,9 +1249,17 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
+	if err := validateAllowedIfMatch(ifMatchMap, "description", "content"); err != nil {
+		return err
+	}
 	if wantDesc {
 		_, dPres := snap.Raw["description"]
 		if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, c.Unprotected); err != nil {
+			return err
+		}
+	} else if _, hasTok := ifMatchMap["description"]; hasTok && !c.Unprotected {
+		_, dPres := snap.Raw["description"]
+		if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, false); err != nil {
 			return err
 		}
 	}
@@ -1144,8 +1275,21 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected); err != nil {
 			return err
 		}
+	} else if _, hasTok := ifMatchMap["content"]; hasTok && !c.Unprotected {
+		_, cPres := snap.Raw["content"]
+		if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
+			return err
+		}
 	}
 	if hasRepOld {
+		if baseDoc != nil && !c.Unprotected {
+			if _, hasTok := ifMatchMap["content"]; !hasTok {
+				_, cPres := snap.Raw["content"]
+				if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
+					return err
+				}
+			}
+		}
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
@@ -1272,14 +1416,11 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		}
 	}
 	var wantLabels []string
-	if needLabels {
-		if hasLabel {
-			wantLabels = dedupSorted(labelSet)
-			if wantLabels == nil {
-				wantLabels = []string{}
-			}
-		} else {
-			wantLabels = applyIDSetDelta(snap.LabelIDs, addLabelIDs, remLabelIDs)
+	var labelsToAdd, labelsToRemove []string
+	if hasLabel {
+		wantLabels = dedupSorted(labelSet)
+		if wantLabels == nil {
+			wantLabels = []string{}
 		}
 		if !equalIDSet(snap.LabelIDs, wantLabels) {
 			input["labelIds"] = wantLabels
@@ -1287,41 +1428,115 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		} else {
 			addChange("labels", "unchanged")
 		}
+	} else {
+		// Use native incremental projectAddLabel / projectRemoveLabel mutations
+		// instead of rewriting full `labelIds`, preserving concurrent label edits.
+		remSet := map[string]bool{}
+		for _, id := range remLabelIDs {
+			remSet[id] = true
+		}
+		if hasAddLabel {
+			for _, id := range dedupSorted(addLabelIDs) {
+				if !remSet[id] && !slices.Contains(snap.LabelIDs, id) {
+					labelsToAdd = append(labelsToAdd, id)
+				}
+			}
+			if len(labelsToAdd) > 0 {
+				addChange("addedLabels", "write")
+			} else {
+				addChange("addedLabels", "unchanged")
+			}
+		}
+		if hasRemLabel {
+			for _, id := range dedupSorted(remLabelIDs) {
+				if slices.Contains(snap.LabelIDs, id) {
+					labelsToRemove = append(labelsToRemove, id)
+				}
+			}
+			if len(labelsToRemove) > 0 {
+				addChange("removedLabels", "write")
+			} else {
+				addChange("removedLabels", "unchanged")
+			}
+		}
 	}
 
-	if len(input) == 0 {
+	if len(input) == 0 && len(labelsToAdd) == 0 && len(labelsToRemove) == 0 {
 		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", nil, snap.ID, fmt.Sprintf("No changes for project %s.", snap.Name))
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     projectUpdateMutation,
-		Variables: map[string]any{"id": snap.ID, "input": input},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var updatedProj map[string]any
+	if len(input) > 0 {
+		raw, err := client.Do(rt.InflightCtx, graphql.Request{
+			Query:     projectUpdateMutation,
+			Variables: map[string]any{"id": snap.ID, "input": input},
+		})
+		if err != nil {
+			ce := clierr.As(err)
+			rt.recordEffect(ce.Effect)
+			return ce
+		}
+		if len(raw.Errors) > 0 && !raw.DataNonNil {
+			return mutationErrorWithoutData(rt, raw)
+		}
+		var mData struct {
+			ProjectUpdate *struct {
+				Success bool           `json:"success"`
+				Project map[string]any `json:"project"`
+			} `json:"projectUpdate"`
+		}
+		if err := raw.DecodeData(&mData); err != nil || mData.ProjectUpdate == nil || !mData.ProjectUpdate.Success {
+			rt.recordEffect(clierr.EffectUnknown)
+			return clierr.New(clierr.GraphQLError, "Project update receipt was not confirmed.", "Inspect the project before retrying.").WithEffect(clierr.EffectUnknown)
+		}
+		rt.recordEffect(clierr.EffectApplied)
+		if len(raw.Errors) > 0 || mData.ProjectUpdate.Project == nil || strField(mData.ProjectUpdate.Project, "id") == "" {
+			return clierr.New(clierr.VerificationError, "Project updated, but receipt payload was incomplete.", "").WithEffect(clierr.EffectApplied)
+		}
+		updatedProj = mData.ProjectUpdate.Project
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
-	}
-	var mData struct {
-		ProjectUpdate *struct {
+	runLabelMut := func(query, field, labelID string) error {
+		raw, err := client.Do(rt.InflightCtx, graphql.Request{
+			Query:     query,
+			Variables: map[string]any{"id": snap.ID, "labelId": labelID},
+		})
+		if err != nil {
+			ce := clierr.As(err)
+			rt.recordEffect(ce.Effect)
+			return ce
+		}
+		if len(raw.Errors) > 0 && !raw.DataNonNil {
+			return mutationErrorWithoutData(rt, raw)
+		}
+		var mMap map[string]*struct {
 			Success bool           `json:"success"`
 			Project map[string]any `json:"project"`
-		} `json:"projectUpdate"`
+		}
+		if err := raw.DecodeData(&mMap); err != nil || mMap[field] == nil || !mMap[field].Success {
+			rt.recordEffect(clierr.EffectUnknown)
+			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s receipt was not confirmed.", field), "Inspect the project before retrying.").WithEffect(clierr.EffectUnknown)
+		}
+		rt.recordEffect(clierr.EffectApplied)
+		if len(raw.Errors) > 0 || mMap[field].Project == nil || strField(mMap[field].Project, "id") == "" {
+			return clierr.New(clierr.VerificationError, fmt.Sprintf("%s succeeded, but receipt payload was incomplete.", field), "").WithEffect(clierr.EffectApplied)
+		}
+		updatedProj = mMap[field].Project
+		return nil
 	}
-	if err := raw.DecodeData(&mData); err != nil || mData.ProjectUpdate == nil || !mData.ProjectUpdate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Project update receipt was not confirmed.", "Inspect the project before retrying.").WithEffect(clierr.EffectUnknown)
+	for _, lid := range labelsToAdd {
+		if err := runLabelMut(projectAddLabelMutation, "projectAddLabel", lid); err != nil {
+			return err
+		}
 	}
-	rt.recordEffect(clierr.EffectApplied)
-	if len(raw.Errors) > 0 || mData.ProjectUpdate.Project == nil || strField(mData.ProjectUpdate.Project, "id") == "" {
-		return clierr.New(clierr.VerificationError, "Project updated, but receipt payload was incomplete.", "").WithEffect(clierr.EffectApplied)
+	for _, lid := range labelsToRemove {
+		if err := runLabelMut(projectRemoveLabelMutation, "projectRemoveLabel", lid); err != nil {
+			return err
+		}
 	}
-	// Exact read-back (no Issue Markdown normalization).
+	// Exact read-back (no Issue Markdown normalization). For incremental labels,
+	// verify target label membership so concurrent collaborators' labels stay intact.
+	checkLabelsAfter := input["labelIds"] != nil || len(labelsToAdd) > 0 || len(labelsToRemove) > 0
 	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
-		after, err := fetchProjectSnapshot(ctx, client, snap.ID, input["teamIds"] != nil, input["labelIds"] != nil)
+		after, err := fetchProjectSnapshot(ctx, client, snap.ID, input["teamIds"] != nil, checkLabelsAfter)
 		if err != nil {
 			return "unavailable", nil
 		}
@@ -1372,12 +1587,24 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		if _, exists := input["labelIds"]; exists && !equalIDSet(after.LabelIDs, wantLabels) {
 			diff = append(diff, "labels")
 		}
+		for _, lid := range labelsToAdd {
+			if !slices.Contains(after.LabelIDs, lid) {
+				diff = append(diff, "addedLabels")
+				break
+			}
+		}
+		for _, lid := range labelsToRemove {
+			if slices.Contains(after.LabelIDs, lid) {
+				diff = append(diff, "removedLabels")
+				break
+			}
+		}
 		if len(diff) > 0 {
 			return "different", diff
 		}
 		return "verified", nil
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, mData.ProjectUpdate.Project, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated project %s.", strField(mData.ProjectUpdate.Project, "name")))
+	return emitUpdateResult(rt, clierr.EffectApplied, updatedProj, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated project %s.", strField(updatedProj, "name")))
 }
 
 // ---------------------------------------------------------------------------
@@ -1600,6 +1827,33 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 			{"Summary", strField(initObj, "description")},
 		}
 		s.RenderCard(w, strField(initObj, "name"), strField(initObj, "url"), fields, strField(initObj, "content"))
+		renderIncludedSections(s, w, initObj, inc, []includedSection{
+			{
+				key: "projects", connField: "projects", title: "Projects",
+				headers: []string{"SLUG", "NAME", "STATUS"}, maxWidths: []int{14, 40, 18},
+				row: func(st ui.Style, n map[string]any) []string {
+					return []string{strField(n, "slugId"), strField(n, "name"), st.StatusBadge(nestedStr(n, "status", "type"), nestedStr(n, "status", "name"))}
+				},
+			},
+			{
+				key: "updates", connField: "initiativeUpdates", title: "Updates",
+				headers: []string{"CREATED", "HEALTH", "AUTHOR", "BODY"}, maxWidths: []int{24, 12, 18, 60},
+				row: func(_ ui.Style, n map[string]any) []string {
+					author := nestedStr(n, "user", "displayName")
+					if author == "" {
+						author = nestedStr(n, "user", "name")
+					}
+					return []string{strField(n, "createdAt"), strField(n, "health"), author, strField(n, "body")}
+				},
+			},
+			{
+				key: "documents", connField: "documents", title: "Documents",
+				headers: []string{"SLUG", "TITLE", "UPDATED"}, maxWidths: []int{14, 44, 24},
+				row: func(_ ui.Style, n map[string]any) []string {
+					return []string{strField(n, "slugId"), strField(n, "title"), strField(n, "updatedAt")}
+				},
+			},
+		})
 	})
 }
 
@@ -1830,9 +2084,17 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
+	if err := validateAllowedIfMatch(ifMatchMap, "description", "content"); err != nil {
+		return err
+	}
 	if wantDesc {
 		_, dPres := snap.Raw["description"]
 		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, c.Unprotected); err != nil {
+			return err
+		}
+	} else if _, hasTok := ifMatchMap["description"]; hasTok && !c.Unprotected {
+		_, dPres := snap.Raw["description"]
+		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, false); err != nil {
 			return err
 		}
 	}
@@ -1847,8 +2109,21 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected); err != nil {
 			return err
 		}
+	} else if _, hasTok := ifMatchMap["content"]; hasTok && !c.Unprotected {
+		_, cPres := snap.Raw["content"]
+		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
+			return err
+		}
 	}
 	if hasRepOld {
+		if baseDoc != nil && !c.Unprotected {
+			if _, hasTok := ifMatchMap["content"]; !hasTok {
+				_, cPres := snap.Raw["content"]
+				if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
+					return err
+				}
+			}
+		}
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
@@ -1934,8 +2209,7 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		InitiativeUpdate *struct {
@@ -2044,7 +2318,7 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 	}
 	filter := map[string]any{}
 	if c.Project != "" {
-		pid, err := resolveProjectID(rt.InflightCtx, client, normalizeProjectRef(c.Project))
+		pid, err := resolveProjectID(rt.InflightCtx, client, c.Project)
 		if err != nil {
 			return err
 		}
@@ -2208,6 +2482,23 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 			{"Updated", strField(docObj, "updatedAt")},
 		}
 		s.RenderCard(w, strField(docObj, "title"), strField(docObj, "url"), fields, strField(docObj, "content"))
+		renderIncludedSections(s, w, docObj, inc, []includedSection{
+			{
+				key: "comments", connField: "comments", title: "Comments",
+				headers: []string{"ID", "AUTHOR", "STATE", "CREATED", "BODY"}, maxWidths: []int{36, 16, 10, 24, 60},
+				row: func(_ ui.Style, n map[string]any) []string {
+					author := nestedStr(n, "user", "displayName")
+					if author == "" {
+						author = nestedStr(n, "user", "name")
+					}
+					state := "open"
+					if n["resolvedAt"] != nil {
+						state = "resolved"
+					}
+					return []string{strField(n, "id"), author, state, strField(n, "createdAt"), strField(n, "body")}
+				},
+			},
+		})
 	})
 }
 
@@ -2268,7 +2559,7 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 		input["icon"] = c.Icon
 	}
 	if c.Project != "" {
-		pid, err := resolveProjectID(rt.InflightCtx, client, normalizeProjectRef(c.Project))
+		pid, err := resolveProjectID(rt.InflightCtx, client, c.Project)
 		if err != nil {
 			return err
 		}
@@ -2298,8 +2589,7 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		DocumentCreate *struct {
@@ -2546,27 +2836,38 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	}
 	var projID string
 	if hasProject {
-		projID, err = resolveProjectID(rt.InflightCtx, client, normalizeProjectRef(c.Project))
+		projID, err = resolveProjectID(rt.InflightCtx, client, c.Project)
 		if err != nil {
 			return err
 		}
 		didSideStep = true
 	}
 
-	// Inline comment anchor guard: whenever content is actually changing and
-	// `--allow-anchor-loss` is absent, ALWAYS check active quoted comments —
-	// even when `--unprotected` is set!
+	// Re-read after editor or project lookup BEFORE deciding whether `content`
+	// changes, so concurrent edits made during lookup cannot skip anchor checks.
+	if didSideStep {
+		snap, err = fetchDocumentSnapshot(rt.InflightCtx, client, snap.ID)
+		if err != nil {
+			return err
+		}
+		if err := checkArchivedWritable("document", snap.ArchivedAt, snap.Trashed); err != nil {
+			return err
+		}
+	}
+
+	// Inline comment anchor guard: whenever content is actually changing on the
+	// latest snapshot and `--allow-anchor-loss` is absent, ALWAYS check active
+	// quoted comments — even when `--unprotected` is set!
 	contentWillChange := false
 	if wantCont && (snap.Content == nil || *snap.Content != newCont) {
 		contentWillChange = true
 	} else if hasRepOld {
-		rep, changed, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
+		_, changed, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
 		}
 		if changed {
 			contentWillChange = true
-			_ = rep
 		}
 	}
 	if contentWillChange && !c.AllowAnchorLoss {
@@ -2580,11 +2881,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 				"Resolve the inline comments first or re-run with `--allow-anchor-loss` (`--unprotected` does not bypass this guard).",
 			).WithDetails(map[string]any{"fields": []string{"content"}, "commentIds": blocking})
 		}
-		didSideStep = true
-	}
-
-	// Mandatory final narrow read after anchor pagination, lookup, or editor.
-	if didSideStep {
+		// Mandatory final narrow read after anchor pagination.
 		snap, err = fetchDocumentSnapshot(rt.InflightCtx, client, snap.ID)
 		if err != nil {
 			return err
@@ -2592,6 +2889,9 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		if err := checkArchivedWritable("document", snap.ArchivedAt, snap.Trashed); err != nil {
 			return err
 		}
+	}
+	if err := validateAllowedIfMatch(ifMatchMap, "content"); err != nil {
+		return err
 	}
 	if len(expectMap) > 0 {
 		err = checkExpectValues(expectMap, func(f string) (string, bool) {
@@ -2624,8 +2924,21 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected); err != nil {
 			return err
 		}
+	} else if _, hasTok := ifMatchMap["content"]; hasTok && !c.Unprotected {
+		_, cPres := snap.Raw["content"]
+		if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
+			return err
+		}
 	}
 	if hasRepOld {
+		if baseDoc != nil && !c.Unprotected {
+			if _, hasTok := ifMatchMap["content"]; !hasTok {
+				_, cPres := snap.Raw["content"]
+				if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
+					return err
+				}
+			}
+		}
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
@@ -2703,8 +3016,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		DocumentUpdate *struct {

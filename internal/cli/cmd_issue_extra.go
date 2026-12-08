@@ -178,8 +178,12 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		}
 		inp.StateID = types.Some(sid)
 	}
-	if c.Assignee != "" {
-		uid, err := resolveUserID(rt.InflightCtx, client, c.Assignee)
+	assigneeRef := c.Assignee
+	if assigneeRef == "" && cfg.IssueCreateAssignSelf == "always" {
+		assigneeRef = "self"
+	}
+	if assigneeRef != "" {
+		uid, err := resolveUserID(rt.InflightCtx, client, assigneeRef)
 		if err != nil {
 			return err
 		}
@@ -214,8 +218,7 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		IssueCreate *struct {
@@ -294,8 +297,7 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		IssueDelete *struct {
@@ -495,8 +497,7 @@ func (c *IssueLinkCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var res map[string]*struct {
 		Success    bool           `json:"success"`
@@ -561,7 +562,16 @@ func (c *CommentListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	ref := normalizeIssueRef(c.Issue)
+	ref, urlWS := parseIssueRef(c.Issue)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkspaceURLMatch(c.Issue, urlWS, activeWS); err != nil {
+			return err
+		}
+	}
 	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
 		raw, err := queryExec(ctx, client, `query IssueComments($id: String!, $first: Int, $after: String) {
   issue(id: $id) {
@@ -619,12 +629,14 @@ type commentSnap struct {
 		Name   string `json:"name"`
 		URLKey string `json:"urlKey"`
 	}
-	Raw    json.RawMessage
-	Fields types.PresenceMap
-	ID     string
-	Body   *string
-	Parent *string
-	Issue  *string
+	Raw              json.RawMessage
+	Fields           types.PresenceMap
+	ID               string
+	Body             *string
+	Parent           *string
+	Issue            *string
+	ResolvedAt       *string
+	ResolvingComment *string
 }
 
 func fetchCommentSnap(ctx context.Context, client *graphql.Client, id string) (*commentSnap, error) {
@@ -661,22 +673,29 @@ func fetchCommentSnap(ctx context.Context, client *graphql.Client, id string) (*
 		return nil, err
 	}
 	var rec struct {
-		ID     string  `json:"id"`
-		Body   *string `json:"body"`
-		Parent *struct {
+		ID         string  `json:"id"`
+		Body       *string `json:"body"`
+		ResolvedAt *string `json:"resolvedAt"`
+		Parent     *struct {
 			ID string `json:"id"`
 		} `json:"parent"`
 		Issue *struct {
 			ID string `json:"id"`
 		} `json:"issue"`
+		ResolvingComment *struct {
+			ID string `json:"id"`
+		} `json:"resolvingComment"`
 	}
 	_ = json.Unmarshal(env.Comment, &rec)
-	cs := &commentSnap{Org: env.Organization, Raw: env.Comment, Fields: pm, ID: rec.ID, Body: rec.Body}
+	cs := &commentSnap{Org: env.Organization, Raw: env.Comment, Fields: pm, ID: rec.ID, Body: rec.Body, ResolvedAt: rec.ResolvedAt}
 	if rec.Parent != nil {
 		cs.Parent = &rec.Parent.ID
 	}
 	if rec.Issue != nil {
 		cs.Issue = &rec.Issue.ID
+	}
+	if rec.ResolvingComment != nil {
+		cs.ResolvingComment = &rec.ResolvingComment.ID
 	}
 	return cs, nil
 }
@@ -790,8 +809,7 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		CommentCreate *struct {
@@ -804,8 +822,12 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 		return clierr.New(clierr.GraphQLError, "Comment creation receipt was not confirmed.", "").WithEffect(clierr.EffectUnknown)
 	}
 	rt.recordEffect(clierr.EffectApplied)
-	if mData.CommentCreate.Comment == nil || strField(mData.CommentCreate.Comment, "id") == "" {
-		return clierr.New(clierr.VerificationError, "Comment created, but receipt lacked id.", "").WithEffect(clierr.EffectApplied)
+	if mData.CommentCreate.Comment == nil || strField(mData.CommentCreate.Comment, "id") == "" || len(raw.Errors) > 0 {
+		msg := "Comment created, but receipt lacked id."
+		if len(raw.Errors) > 0 {
+			msg = raw.Errors[0].Message
+		}
+		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
 		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": mData.CommentCreate.Comment}, rt.outputOptions(false))
@@ -970,8 +992,7 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		CommentUpdate *struct {
@@ -1029,8 +1050,7 @@ func (c *CommentDeleteCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		CommentDelete *struct {
@@ -1060,6 +1080,10 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
 	}
+	hasResolving := hasFlag(rt.Args, "--resolving-comment")
+	if hasResolving && strings.TrimSpace(c.ResolvingComment) == "" {
+		return clierr.Validation("Comment ID cannot be empty.", "Pass a reply comment UUID from this thread.")
+	}
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
@@ -1071,9 +1095,56 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 	if cs.Parent != nil {
 		return clierr.Validation("Only root thread comments can be resolved.", "")
 	}
+	resolvingID := strings.TrimSpace(c.ResolvingComment)
+	if resolvingID != "" {
+		if resolvingID == cs.ID {
+			return clierr.Validation(
+				"Resolving comment must be a reply in this thread.",
+				"Pass a reply comment UUID created with `--parent <root-comment-id>`.",
+			)
+		}
+		rc, err := fetchCommentSnap(rt.InflightCtx, client, resolvingID)
+		if err != nil {
+			return err
+		}
+		if rc.Parent == nil || *rc.Parent != cs.ID || (cs.Issue != nil && rc.Issue != nil && *rc.Issue != *cs.Issue) {
+			return clierr.Validation(
+				"Resolving comment must be a reply in this thread.",
+				"Pass a reply comment UUID whose parent is this root comment.",
+			)
+		}
+		// Final narrow read after looking up the resolving reply.
+		cs, err = fetchCommentSnap(rt.InflightCtx, client, cs.ID)
+		if err != nil {
+			return err
+		}
+	}
+	if cs.ResolvedAt != nil && *cs.ResolvedAt != "" {
+		curRC := ""
+		if cs.ResolvingComment != nil {
+			curRC = *cs.ResolvingComment
+		}
+		if resolvingID == "" || resolvingID == curRC {
+			data := map[string]any{"id": cs.ID, "resolvedAt": *cs.ResolvedAt}
+			if curRC != "" {
+				data["resolvingComment"] = map[string]any{"id": curRC}
+			}
+			if rt.Root.JSON {
+				return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectNone, "data": data}, rt.outputOptions(false))
+			}
+			if !rt.Root.Quiet {
+				_, _ = fmt.Fprintf(rt.Stdout, "Comment %s already resolved\n", cs.ID)
+			}
+			return nil
+		}
+		return clierr.Validation(
+			"Thread is already resolved with a different resolving comment.",
+			"Read the current resolution before explicitly unresolving it.",
+		)
+	}
 	vars := map[string]any{"id": cs.ID}
-	if c.ResolvingComment != "" {
-		vars["resolvingCommentId"] = c.ResolvingComment
+	if resolvingID != "" {
+		vars["resolvingCommentId"] = resolvingID
 	}
 	raw, err := client.Do(rt.InflightCtx, graphql.Request{
 		Query:     `mutation ResolveComment($id: String!, $resolvingCommentId: String) { commentResolve(id: $id, resolvingCommentId: $resolvingCommentId) { success comment { id resolvedAt resolvingComment { id } } } }`,
@@ -1085,8 +1156,7 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		CommentResolve *struct {
@@ -1130,8 +1200,7 @@ func (c *CommentUnresolveCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		CommentUnresolve *struct {
@@ -1365,8 +1434,7 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		IssueRelationCreate *struct {
@@ -1453,8 +1521,7 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		IssueRelationDelete *struct {

@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	issueURLRe    = regexp.MustCompile(`(?i)^https?://linear\.app/[^/]+/issue/([A-Z0-9]+-\d+)(?:[/?#].*)?$`)
+	issueURLRe    = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/issue/([A-Z0-9]+-\d+)(?:[/?#].*)?$`)
 	uuidRe        = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	readBackWaits = []time.Duration{
 		250 * time.Millisecond,
@@ -56,12 +56,41 @@ type IssueCmd struct {
 	Relation IssueRelationCmd `cmd:"" help:"Manage issue relations."`
 }
 
-func normalizeIssueRef(ref string) string {
+func parseIssueRef(ref string) (id string, workspace string) {
 	ref = strings.TrimSpace(ref)
 	if m := issueURLRe.FindStringSubmatch(ref); m != nil {
-		return strings.ToUpper(m[1])
+		return strings.ToUpper(m[2]), strings.ToLower(m[1])
 	}
-	return ref
+	return ref, ""
+}
+
+func checkWorkspaceURLMatch(rawRef, urlWorkspace, activeOrgURLKey string) error {
+	if urlWorkspace == "" || activeOrgURLKey == "" {
+		return nil
+	}
+	if !strings.EqualFold(urlWorkspace, activeOrgURLKey) {
+		return clierr.Conflict(
+			fmt.Sprintf("URL %q belongs to workspace %q, not active workspace %q.", rawRef, urlWorkspace, activeOrgURLKey),
+			"Switch `--workspace` to match the URL or pass an identifier from the active workspace.",
+		)
+	}
+	return nil
+}
+
+func fetchActiveOrgURLKey(ctx context.Context, client *graphql.Client) (string, error) {
+	raw, err := queryExec(ctx, client, `query ActiveOrgURLKey { organization { urlKey } }`, nil)
+	if err != nil {
+		return "", err
+	}
+	var d struct {
+		Organization struct {
+			URLKey string `json:"urlKey"`
+		} `json:"organization"`
+	}
+	if err := raw.DecodeData(&d); err != nil {
+		return "", clierr.Wrap(clierr.GraphQLError, "Invalid organization response.", "", err)
+	}
+	return d.Organization.URLKey, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -231,9 +260,19 @@ func (r *issueRecord) labelIDs() []string {
 }
 
 func fetchIssueSnapshot(ctx context.Context, client *graphql.Client, idOrKey string) (*issueSnapshot, error) {
+	normID, urlWS := parseIssueRef(idOrKey)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(ctx, client)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkWorkspaceURLMatch(idOrKey, urlWS, activeWS); err != nil {
+			return nil, err
+		}
+	}
 	raw, err := client.Do(ctx, graphql.Request{
 		Query:     issueGetQuery,
-		Variables: map[string]any{"id": normalizeIssueRef(idOrKey)},
+		Variables: map[string]any{"id": normID},
 	})
 	if err != nil {
 		return nil, err
@@ -252,6 +291,9 @@ func fetchIssueSnapshot(ctx context.Context, client *graphql.Client, idOrKey str
 	if err := raw.DecodeData(&env); err != nil {
 		return nil, clierr.Wrap(clierr.GraphQLError, "Invalid issue response.", "", err)
 	}
+	if err := checkWorkspaceURLMatch(idOrKey, urlWS, env.Organization.URLKey); err != nil {
+		return nil, err
+	}
 	if len(env.Issue) == 0 || string(env.Issue) == "null" {
 		return nil, clierr.NotFound(fmt.Sprintf("Issue %q not found.", idOrKey), "")
 	}
@@ -262,6 +304,51 @@ func fetchIssueSnapshot(ctx context.Context, client *graphql.Client, idOrKey str
 	var rec issueRecord
 	if err := json.Unmarshal(env.Issue, &rec); err != nil {
 		return nil, clierr.Wrap(clierr.GraphQLError, "Failed to decode issue fields.", "", err)
+	}
+	// Paginate remaining issue labels so multi-page membership checks (e.g.
+	// --remove-label / --add-label / read-back) never miss labels beyond page 1.
+	if rec.Labels.PageInfo.HasNextPage {
+		seen := map[string]struct{}{}
+		for rec.Labels.PageInfo.HasNextPage {
+			if rec.Labels.PageInfo.EndCursor == nil || *rec.Labels.PageInfo.EndCursor == "" {
+				return nil, clierr.New(clierr.GraphQLError, "issue.labels reported hasNextPage=true with empty endCursor.", "")
+			}
+			cur := *rec.Labels.PageInfo.EndCursor
+			if _, dup := seen[cur]; dup {
+				return nil, clierr.New(clierr.GraphQLError, fmt.Sprintf("issue.labels pagination repeated cursor %q.", cur), "")
+			}
+			seen[cur] = struct{}{}
+			lRaw, lErr := queryExec(ctx, client, `query IssueLabelsPage($id: String!, $after: String) {
+  issue(id: $id) {
+    labels(first: 100, after: $after) {
+      nodes { id name }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`, map[string]any{"id": rec.ID, "after": cur})
+			if lErr != nil {
+				return nil, lErr
+			}
+			var lData struct {
+				Issue *struct {
+					Labels struct {
+						Nodes []struct {
+							ID   string `json:"id"`
+							Name string `json:"name"`
+						} `json:"nodes"`
+						PageInfo struct {
+							HasNextPage bool    `json:"hasNextPage"`
+							EndCursor   *string `json:"endCursor"`
+						} `json:"pageInfo"`
+					} `json:"labels"`
+				} `json:"issue"`
+			}
+			if err := lRaw.DecodeData(&lData); err != nil || lData.Issue == nil {
+				return nil, clierr.New(clierr.GraphQLError, "Invalid issue.labels continuation page.", "")
+			}
+			rec.Labels.Nodes = append(rec.Labels.Nodes, lData.Issue.Labels.Nodes...)
+			rec.Labels.PageInfo = lData.Issue.Labels.PageInfo
+		}
 	}
 	return &issueSnapshot{
 		Org:      env.Organization,
@@ -297,10 +384,20 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	normID, urlWS := parseIssueRef(c.ID)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkspaceURLMatch(c.ID, urlWS, activeWS); err != nil {
+			return err
+		}
+	}
 	if c.Web {
 		raw, err := queryExec(rt.InflightCtx, client,
 			`query IssueURL($id: String!) { issue(id: $id) { id identifier url } }`,
-			map[string]any{"id": normalizeIssueRef(c.ID)},
+			map[string]any{"id": normID},
 		)
 		if err != nil {
 			return err
@@ -332,7 +429,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
   organization { id name urlKey }
   issue(id: $id) { %s }
 }`, sel)
-	raw, err := queryExec(rt.InflightCtx, client, q, map[string]any{"id": normalizeIssueRef(c.ID)})
+	raw, err := queryExec(rt.InflightCtx, client, q, map[string]any{"id": normID})
 	if err != nil {
 		return err
 	}
@@ -923,6 +1020,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		resolvedParentID = parentSnap.Record.ID
 		didLookup = true
 	}
+	var milestoneSourceProjectID string
 	if hasMilestone {
 		projID := resolvedProjectID
 		if projID == "" && snap.Record.Project != nil {
@@ -931,6 +1029,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		if projID == "" {
 			return clierr.Validation("Cannot set `--milestone` on an issue with no project.", "Pass `--project` or assign the issue to a project first.")
 		}
+		milestoneSourceProjectID = projID
 		id, err := resolveMilestoneID(rt.InflightCtx, client, projID, c.Milestone)
 		if err != nil {
 			return err
@@ -979,6 +1078,26 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 		if err := checkIssueWritable(snap); err != nil {
 			return err
+		}
+		if hasMilestone && !hasProject {
+			curProjID := ""
+			if snap.Record.Project != nil {
+				curProjID = snap.Record.Project.ID
+			}
+			if curProjID != milestoneSourceProjectID {
+				return clierr.Conflict(
+					"Issue moved to a different project while resolving `--milestone`.",
+					"Re-run the update against the issue's current project.",
+				).WithDetails(map[string]any{"fields": []string{"project", "milestone"}})
+			}
+		}
+		if !hasTeam && (hasState || hasCycle || hasLabel || hasAddLabel || hasRemoveLabel) {
+			if snap.Record.Team != nil && snap.Record.Team.ID != targetTeamID {
+				return clierr.Conflict(
+					"Issue moved to a different team while resolving team-scoped references.",
+					"Re-run the update against the issue's current team.",
+				).WithDetails(map[string]any{"fields": []string{"team"}})
+			}
 		}
 	}
 
@@ -1319,10 +1438,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		return ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		if rt.principal != nil && rt.principal.OAuth != nil {
-			_, _ = fmt.Fprintln(rt.Stderr, rt.principal.OAuth.WriteFailureHint())
-		}
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		IssueUpdate *struct {
@@ -1889,6 +2005,17 @@ func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (str
 }
 
 func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
+	norm, urlWS := parseProjectRef(ref)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(ctx, client)
+		if err != nil {
+			return "", err
+		}
+		if err := checkWorkspaceURLMatch(ref, urlWS, activeWS); err != nil {
+			return "", err
+		}
+	}
+	ref = norm
 	if uuidRe.MatchString(ref) {
 		raw, err := client.Do(ctx, graphql.Request{
 			Query:     `query LookupProject($id: String!) { project(id: $id) { id } }`,

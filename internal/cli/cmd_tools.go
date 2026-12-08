@@ -764,8 +764,7 @@ func performFileUpload(
 		return nil, ce
 	}
 	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		reportOAuthWriteHint(rt)
-		return nil, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return nil, mutationErrorWithoutData(rt, raw)
 	}
 	var mData struct {
 		FileUpload *struct {

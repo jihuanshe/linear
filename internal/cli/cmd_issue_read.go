@@ -68,7 +68,7 @@ func buildIssueSelection(inc map[string]bool) string {
 	}
 	if inc["history"] {
 		b.WriteString(`
-  history(first: 50) {
+  history(first: 50, includeArchived: true) {
     nodes {
       id createdAt trashed fromTitle toTitle fromPriority toPriority
       actor { id name displayName }
@@ -133,7 +133,7 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 		specs = append(specs, subSpec{"comments", `query ($id: String!, $after: String) { issue(id: $id) { conn: comments(first: 100, after: $after) { nodes { id body quotedText createdAt updatedAt editedAt resolvedAt url parent { id } user { id name displayName } resolvingUser { id name displayName } resolvingComment { id } } pageInfo { hasNextPage endCursor } } } }`})
 	}
 	if inc["history"] {
-		specs = append(specs, subSpec{"history", `query ($id: String!, $after: String) { issue(id: $id) { conn: history(first: 100, after: $after) { nodes { id createdAt trashed fromTitle toTitle fromPriority toPriority actor { id name displayName } fromState { id name type } toState { id name type } fromAssignee { id name displayName } toAssignee { id name displayName } } pageInfo { hasNextPage endCursor } } } }`})
+		specs = append(specs, subSpec{"history", `query ($id: String!, $after: String) { issue(id: $id) { conn: history(first: 100, after: $after, includeArchived: true) { nodes { id createdAt trashed fromTitle toTitle fromPriority toPriority actor { id name displayName } fromState { id name type } toState { id name type } fromAssignee { id name displayName } toAssignee { id name displayName } } pageInfo { hasNextPage endCursor } } } }`})
 	}
 	if inc["relations"] || inc["context"] {
 		specs = append(specs,
@@ -161,7 +161,7 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 		}
 		cursorStr, _ := pi["endCursor"].(string)
 		if cursorStr == "" {
-			continue
+			return clierr.New(clierr.GraphQLError, fmt.Sprintf("issue.%s reported hasNextPage=true with empty endCursor.", sp.key), "")
 		}
 		existing, _ := conn["nodes"].([]any)
 		seen := map[string]struct{}{cursorStr: {}}
@@ -180,7 +180,7 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 				} `json:"issue"`
 			}
 			if err := raw.DecodeData(&data); err != nil || data.Issue == nil {
-				break
+				return clierr.New(clierr.GraphQLError, fmt.Sprintf("Invalid issue.%s continuation page.", sp.key), "")
 			}
 			existing = append(existing, data.Issue.Conn.Nodes...)
 			pi = data.Issue.Conn.PageInfo
@@ -189,10 +189,10 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 			}
 			next, _ := pi["endCursor"].(string)
 			if next == "" {
-				break
+				return clierr.New(clierr.GraphQLError, fmt.Sprintf("issue.%s reported hasNextPage=true with empty endCursor.", sp.key), "")
 			}
 			if _, dup := seen[next]; dup {
-				break
+				return clierr.New(clierr.GraphQLError, fmt.Sprintf("issue.%s pagination repeated cursor %q.", sp.key, next), "")
 			}
 			seen[next] = struct{}{}
 			cursor = next
@@ -314,6 +314,18 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 		return clierr.Validation("Cannot combine `--id`/`--id-file` with `--url`/`--url-file`.", "")
 	}
 
+	isBatchLookup := len(ids) > 0 || hasIDFile || len(urls) > 0 || hasURLFile
+	if isBatchLookup {
+		if hasFilter || c.Team != "" || c.AllTeams || c.Project != "" || len(c.State) > 0 || len(c.StateType) > 0 ||
+			hasPriority || c.Assignee != "" || c.Unassigned || len(c.Label) > 0 || c.Cycle != "" || c.Milestone != "" ||
+			c.UpdatedSince != "" || c.Sort != "" || c.IncludeArchived || hasLimit || c.All {
+			return clierr.Validation(
+				"Cannot combine `--id`/`--id-file`/`--url`/`--url-file` with list filter, sort, or limit flags.",
+				"Run direct ID/URL lookup on its own (with optional `--include`/`--full`), or query with filter flags instead.",
+			)
+		}
+	}
+
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
@@ -324,10 +336,10 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	}
 
 	if len(ids) > 0 || hasIDFile {
-		return runIssueBatchByID(rt, client, ids, inc)
+		return runIssueBatchByID(rt, client, ids, inc, false)
 	}
 	if len(urls) > 0 || hasURLFile {
-		return runIssueBatchByURL(rt, client, urls, inc)
+		return runIssueBatchByID(rt, client, urls, inc, true)
 	}
 
 	// Build IssueFilter combining sugar flags with optional --filter.
@@ -508,26 +520,50 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	)
 }
 
-func runIssueBatchByURL(rt *Runtime, client *graphql.Client, urls []string, inc map[string]bool) error {
-	refs := make([]string, 0, len(urls))
-	for _, u := range urls {
-		refs = append(refs, normalizeIssueRef(u))
-	}
-	return runIssueBatchByID(rt, client, refs, inc)
-}
-
-func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, inc map[string]bool) error {
+func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, inc map[string]bool, strictURLMode bool) error {
 	sel := buildIssueSelection(inc)
 	foundByUUID := map[string]map[string]any{}
 	foundByIdent := map[string]map[string]any{}
+
+	// Verify workspace slug for any Linear issue URL before stripping it.
+	hasAnyURL := false
+	for _, raw := range rawInputs {
+		if _, ws := parseIssueRef(raw); ws != "" {
+			hasAnyURL = true
+			break
+		}
+	}
+	var activeWS string
+	if hasAnyURL {
+		ws, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
+		if err != nil {
+			return err
+		}
+		activeWS = ws
+	}
 
 	// Deduplicate lookup keys while keeping original input list for reconciliation.
 	var uuids []string
 	byTeamNums := map[string][]int{}
 	seenNorm := map[string]bool{}
 	normInputs := make([]string, len(rawInputs))
+	foreignURL := make([]bool, len(rawInputs))
 	for i, raw := range rawInputs {
-		norm := normalizeIssueRef(raw)
+		norm, urlWS := parseIssueRef(raw)
+		if strictURLMode && urlWS == "" {
+			// Non-issue URLs never match by identifier fallback.
+			foreignURL[i] = true
+			normInputs[i] = strings.TrimSpace(raw)
+			continue
+		}
+		if urlWS != "" && activeWS != "" && !strings.EqualFold(urlWS, activeWS) {
+			if !strictURLMode {
+				return checkWorkspaceURLMatch(raw, urlWS, activeWS)
+			}
+			foreignURL[i] = true
+			normInputs[i] = strings.TrimSpace(raw)
+			continue
+		}
 		normInputs[i] = norm
 		key := strings.ToLower(norm)
 		if seenNorm[key] {
@@ -556,10 +592,18 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 	}
 
 	// Complexity-splitting batch query helper (NEVER splits on HTTP 429 or partial data).
-	var queryFilterChunk func(items []any, buildFilter func([]any) map[string]any) error
-	queryFilterChunk = func(items []any, buildFilter func([]any) map[string]any) error {
+	// Tightens `first` to the current batch size (and shrinks further if a single
+	// chunk still triggers query-complexity rejection).
+	var queryFilterChunk func(items []any, pageSize int, buildFilter func([]any) map[string]any) error
+	queryFilterChunk = func(items []any, pageSize int, buildFilter func([]any) map[string]any) error {
 		if len(items) == 0 {
 			return nil
+		}
+		if pageSize <= 0 {
+			pageSize = 1
+		}
+		if pageSize > len(items) {
+			pageSize = len(items)
 		}
 		q := fmt.Sprintf(`query BatchIssues($filter: IssueFilter, $first: Int, $after: String) {
   issues(filter: $filter, first: $first, after: $after, includeArchived: true) {
@@ -568,24 +612,30 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
   }
 }`, sel)
 		var cursor *string
+		seenCursors := map[string]struct{}{}
 		for {
 			raw, err := client.Do(rt.InflightCtx, graphql.Request{
 				Query: q,
 				Variables: map[string]any{
 					"filter": buildFilter(items),
-					"first":  100,
+					"first":  pageSize,
 					"after":  cursor,
 				},
 			})
 			if err != nil {
 				return err
 			}
-			if isComplexityErrorWithoutData(raw) && len(items) > 1 {
-				mid := len(items) / 2
-				if err := queryFilterChunk(items[:mid], buildFilter); err != nil {
-					return err
+			if isComplexityErrorWithoutData(raw) {
+				if len(items) > 1 {
+					mid := len(items) / 2
+					if err := queryFilterChunk(items[:mid], min(pageSize, mid), buildFilter); err != nil {
+						return err
+					}
+					return queryFilterChunk(items[mid:], min(pageSize, len(items)-mid), buildFilter)
 				}
-				return queryFilterChunk(items[mid:], buildFilter)
+				if pageSize > 1 {
+					return queryFilterChunk(items, max(1, pageSize/2), buildFilter)
+				}
 			}
 			if len(raw.Errors) > 0 {
 				return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
@@ -599,10 +649,17 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 			for _, n := range data.Issues.Nodes {
 				recordNode(n)
 			}
-			if !data.Issues.PageInfo.HasNextPage || data.Issues.PageInfo.EndCursor == nil || *data.Issues.PageInfo.EndCursor == "" {
+			if !data.Issues.PageInfo.HasNextPage {
 				break
 			}
+			if data.Issues.PageInfo.EndCursor == nil || *data.Issues.PageInfo.EndCursor == "" {
+				return clierr.New(clierr.GraphQLError, "Batch issues reported hasNextPage=true with empty endCursor.", "")
+			}
 			c := *data.Issues.PageInfo.EndCursor
+			if _, dup := seenCursors[c]; dup {
+				return clierr.New(clierr.GraphQLError, fmt.Sprintf("Batch issues pagination repeated cursor %q.", c), "")
+			}
+			seenCursors[c] = struct{}{}
 			cursor = &c
 		}
 		return nil
@@ -615,7 +672,7 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 		for i, id := range uuids[start:end] {
 			items[i] = id
 		}
-		if err := queryFilterChunk(items, func(sub []any) map[string]any {
+		if err := queryFilterChunk(items, len(items), func(sub []any) map[string]any {
 			return map[string]any{"id": map[string]any{"in": sub}}
 		}); err != nil {
 			return err
@@ -631,7 +688,7 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 				items[i] = n
 			}
 			tk := teamKey
-			if err := queryFilterChunk(items, func(sub []any) map[string]any {
+			if err := queryFilterChunk(items, len(items), func(sub []any) map[string]any {
 				return map[string]any{
 					"team":   map[string]any{"key": map[string]any{"eqIgnoreCase": tk}},
 					"number": map[string]any{"in": sub},
@@ -645,7 +702,10 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 	// 3. Fallback single/moved-identifier resolution (handles previousIdentifiers).
 	foundByRaw := map[string]map[string]any{}
 	seenLeft := map[string]bool{}
-	for _, norm := range normInputs {
+	for i, norm := range normInputs {
+		if foreignURL[i] {
+			continue
+		}
 		lk := strings.ToLower(norm)
 		if _, ok := foundByUUID[lk]; ok {
 			continue
@@ -689,6 +749,14 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 	duplicates := 0
 
 	for i, orig := range rawInputs {
+		if foreignURL[i] {
+			notFound++
+			resolutions = append(resolutions, map[string]any{
+				"input":  orig,
+				"status": "not_found",
+			})
+			continue
+		}
 		lk := strings.ToLower(normInputs[i])
 		node := foundByUUID[lk]
 		if node == nil {
@@ -796,8 +864,8 @@ type IssueSearchCmd struct {
 	All             bool   `name:"all" help:"Fetch all result pages."`
 }
 
-const issueSearchQuery = `query SearchIssues($term: String!, $teamId: String, $includeArchived: Boolean, $includeComments: Boolean, $first: Int, $after: String) {
-  searchIssues(term: $term, teamId: $teamId, includeArchived: $includeArchived, includeComments: $includeComments, first: $first, after: $after) {
+const issueSearchQuery = `query SearchIssues($term: String!, $filter: IssueFilter, $includeArchived: Boolean, $includeComments: Boolean, $first: Int, $after: String) {
+  searchIssues(term: $term, filter: $filter, includeArchived: $includeArchived, includeComments: $includeComments, first: $first, after: $after) {
     nodes {
       id identifier title priority priorityLabel url updatedAt archivedAt
       team { id key name }
@@ -824,23 +892,27 @@ func (c *IssueSearchCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	var teamID any
+	var filter map[string]any
 	if c.Team != "" {
 		id, err := resolveTeamID(rt.InflightCtx, client, c.Team)
 		if err != nil {
 			return err
 		}
-		teamID = id
+		// Linear's `searchIssues.teamId` only boosts ranking; use `filter` to strictly restrict team results.
+		filter = map[string]any{"team": map[string]any{"id": map[string]any{"eq": id}}}
 	}
 	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
-		raw, err := queryExec(ctx, client, issueSearchQuery, map[string]any{
+		vars := map[string]any{
 			"term":            c.Query,
-			"teamId":          teamID,
 			"includeArchived": c.IncludeArchived,
 			"includeComments": c.IncludeComments,
 			"first":           first,
 			"after":           after,
-		})
+		}
+		if filter != nil {
+			vars["filter"] = filter
+		}
+		raw, err := queryExec(ctx, client, issueSearchQuery, vars)
 		if err != nil {
 			return Connection[map[string]any]{}, err
 		}
@@ -874,7 +946,7 @@ const issueHistoryQuery = `query IssueHistory($id: String!, $first: Int, $after:
   issue(id: $id) {
     id
     identifier
-    history(first: $first, after: $after) {
+    history(first: $first, after: $after, includeArchived: true) {
       nodes {
         id createdAt updatedAt trashed fromTitle toTitle fromPriority toPriority fromDueDate toDueDate
         actor { id name displayName }
@@ -904,7 +976,16 @@ func (c *IssueHistoryCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	ref := normalizeIssueRef(c.ID)
+	ref, urlWS := parseIssueRef(c.ID)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkspaceURLMatch(c.ID, urlWS, activeWS); err != nil {
+			return err
+		}
+	}
 	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
 		raw, err := queryExec(ctx, client, issueHistoryQuery, map[string]any{
 			"id": ref, "first": first, "after": after,

@@ -420,6 +420,72 @@ func queryExec(ctx context.Context, client *graphql.Client, query string, vars m
 	return raw, nil
 }
 
+// hasSubfieldError reports whether any GraphQL error occurred inside a nested
+// selection (path length > 1), which means a mutation resolver already ran and
+// non-null error bubbling collapsed `data` to null.
+func hasSubfieldError(errs []graphql.GraphQLErrorItem) bool {
+	for _, e := range errs {
+		if len(e.Path) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// mutationErrorWithoutData translates a GraphQL mutation response with errors
+// and null/missing `data`, preserving `effect: unknown` (exit 7) whenever a
+// nested receipt field failed after the root mutation resolver executed.
+func mutationErrorWithoutData(rt *Runtime, raw *graphql.RawResponse) error {
+	reportOAuthWriteHint(rt)
+	code := graphql.ClassifyErrors(raw)
+	msg := raw.Errors[0].Message
+	if hasSubfieldError(raw.Errors) {
+		rt.recordEffect(clierr.EffectUnknown)
+		return clierr.New(
+			code,
+			msg,
+			"A receipt subfield failed after mutation execution; inspect Linear before retrying.",
+		).WithEffect(clierr.EffectUnknown)
+	}
+	return clierr.New(code, msg, "")
+}
+
+// recordRawMutationEffect inspects a raw `linear api` mutation envelope and
+// records confirmed (`applied`) or ambiguous subfield (`unknown`) effects
+// BEFORE attempting stdout / `--output` / `--spill` emission.
+func recordRawMutationEffect(rt *Runtime, raw *graphql.RawResponse) {
+	if raw == nil {
+		return
+	}
+	if raw.DataNonNil {
+		var dataMap map[string]json.RawMessage
+		if err := raw.DecodeData(&dataMap); err == nil {
+			for _, fieldRaw := range dataMap {
+				if len(fieldRaw) == 0 || string(bytes.TrimSpace(fieldRaw)) == "null" {
+					continue
+				}
+				var obj map[string]any
+				if json.Unmarshal(fieldRaw, &obj) == nil {
+					if ok, has := obj["success"].(bool); has {
+						if ok {
+							rt.recordEffect(clierr.EffectApplied)
+						}
+						continue
+					}
+					rt.recordEffect(clierr.EffectApplied)
+				}
+			}
+		}
+		if len(raw.Errors) > 0 && hasSubfieldError(raw.Errors) && rt.effect == clierr.EffectNone {
+			rt.recordEffect(clierr.EffectUnknown)
+		}
+		return
+	}
+	if hasSubfieldError(raw.Errors) {
+		rt.recordEffect(clierr.EffectUnknown)
+	}
+}
+
 func strField(m map[string]any, key string) string {
 	v, _ := m[key].(string)
 	return v

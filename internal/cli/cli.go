@@ -319,7 +319,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 
 	if pErr != nil {
 		var pe *kong.ParseError
-		if errors.As(pErr, &pe) && strings.HasPrefix(pErr.Error(), "expected one of ") && root.JSON {
+		if errors.As(pErr, &pe) && strings.HasPrefix(pErr.Error(), "expected one of ") {
 			groupPath := selectedGroupPath(pe.Context)
 			rt := &Runtime{
 				Build:       build,
@@ -339,14 +339,17 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 				InflightCtx: inflightCtx,
 				SignalCode:  func() int { return int(sigCode.Load()) },
 				effect:      clierr.EffectNone,
-				jsonMode:    true,
+				jsonMode:    root.JSON || root.JSONL,
 				debug:       debug,
 			}
 			if gErr := rt.validateGlobalFlags(); gErr != nil {
-				return emitError(stdout, stderr, clierr.As(gErr), true, stdoutTTY, debug)
+				return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, debug)
+			}
+			if sErr := requireSupportedOutput(rt, true, false, false); sErr != nil {
+				return emitError(stdout, stderr, clierr.As(sErr), rt.jsonMode, stdoutTTY, debug)
 			}
 			if err := emitUsageForPath(rt, groupPath); err != nil {
-				return emitError(stdout, stderr, clierr.As(err), true, stdoutTTY, debug)
+				return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, debug)
 			}
 			return 0
 		}

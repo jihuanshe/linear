@@ -103,11 +103,17 @@ func EmitBytes(stdout io.Writer, data []byte, opts Options) error {
 		return nil
 	}
 	if opts.SpillDir != "" {
-		if err := os.MkdirAll(opts.SpillDir, 0o700); err != nil {
-			return clierr.Wrap(clierr.InternalError, fmt.Sprintf("Failed to create spill directory %s.", opts.SpillDir), "", err)
-		}
-		if err := os.Chmod(opts.SpillDir, 0o700); err != nil {
-			return clierr.Wrap(clierr.InternalError, fmt.Sprintf("Failed to set permissions on %s.", opts.SpillDir), "", err)
+		_, statErr := os.Stat(opts.SpillDir)
+		createdDir := os.IsNotExist(statErr)
+		if createdDir {
+			if err := os.MkdirAll(opts.SpillDir, 0o700); err != nil {
+				return clierr.Wrap(clierr.InternalError, fmt.Sprintf("Failed to create spill directory %s.", opts.SpillDir), "", err)
+			}
+			if err := os.Chmod(opts.SpillDir, 0o700); err != nil {
+				return clierr.Wrap(clierr.InternalError, fmt.Sprintf("Failed to set permissions on %s.", opts.SpillDir), "", err)
+			}
+		} else if statErr != nil {
+			return clierr.Wrap(clierr.InternalError, fmt.Sprintf("Failed to inspect spill directory %s.", opts.SpillDir), "", statErr)
 		}
 		f, err := os.CreateTemp(opts.SpillDir, "linear-*.json")
 		if err != nil {
