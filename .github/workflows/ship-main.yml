@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Publish as a GitHub prerelease (--latest=false)"
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   group: ship-main
@@ -360,13 +367,18 @@ jobs:
         if: steps.prepare.outputs.skip != 'true'
         run: |
           main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          prerelease=false
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "${{ inputs.prerelease }}" == "true" ]]; then
+            prerelease=true
+          fi
           latest=false
-          if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
+          if [[ "$prerelease" != "true" && "$main_sha" == "$GITHUB_SHA" ]]; then
             latest=true
           fi
           gh release edit "$VERSION" \
             --repo "$GITHUB_REPOSITORY" \
             --draft=false \
+            --prerelease="$prerelease" \
             --latest="$latest"
 
       - name: Add release summary
