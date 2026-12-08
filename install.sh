@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 
-# Usage: bash install.sh [--strict] [--min-version 0.0.<timestamp>-g<commit>]
-# LINEAR_MIN_VERSION can raise the built-in minimum. Default failures warn and
-# return 0 so optional Orb tools do not interrupt the rest of setup.
+# Usage: bash install.sh [--strict] [--version 0.0.<timestamp>-g<commit>] [--min-version 0.0.<timestamp>-g<commit>]
+# LINEAR_VERSION pins an exact release tag (including prereleases and rollbacks)
+# without resolving latest. LINEAR_MIN_VERSION can raise the built-in minimum.
+# Default failures warn and return 0 so optional Orb tools do not interrupt the
+# rest of setup.
 
 export LC_ALL=C
 exec 3>&2
@@ -121,9 +123,21 @@ download() {
 install_linear() {
   local floor=0.0.1794558300-g5800a29
   local minimum="${LINEAR_MIN_VERSION-$floor}"
+  local pinned=''
+  local has_pinned=0
+  if [[ "${LINEAR_VERSION+set}" == set ]]; then
+    pinned="$LINEAR_VERSION"
+    has_pinned=1
+  fi
   while (($#)); do
     case "$1" in
       --strict) ;;
+      --version)
+        (($# >= 2)) || return 1
+        pinned="$2"
+        has_pinned=1
+        shift
+        ;;
       --min-version)
         (($# >= 2)) || return 1
         minimum="$2"
@@ -134,6 +148,9 @@ install_linear() {
     shift
   done
   valid_version "$minimum" && at_least "$minimum" "$floor" || return 1
+  if ((has_pinned)); then
+    valid_version "$pinned" || return 1
+  fi
   [[ -n "${HOME-}" && -d "$HOME" ]] || return 1
 
   stage=platform
@@ -146,13 +163,17 @@ install_linear() {
     *) return 1 ;;
   esac
 
-  stage=latest
   local base=https://github.com/jihuanshe/linear/releases url tag asset
-  download --output /dev/null "$base/latest" || return 1
-  url="$downloaded_url"
-  [[ "$url" == "$base/tag/"* ]] || return 1
-  tag="${url#"$base/tag/"}"
-  valid_version "$tag" || return 1
+  if ((has_pinned)); then
+    tag="$pinned"
+  else
+    stage=latest
+    download --output /dev/null "$base/latest" || return 1
+    url="$downloaded_url"
+    [[ "$url" == "$base/tag/"* ]] || return 1
+    tag="${url#"$base/tag/"}"
+    valid_version "$tag" || return 1
+  fi
   version="$tag"
   stage=minimum-version
   at_least "$tag" "$minimum" || return 1
