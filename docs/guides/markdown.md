@@ -2,24 +2,16 @@
 name: markdown
 description: 通过 API 编写 Linear 提及与可折叠正文，查找真实成员 URL
 commands:
+  - issue get
   - issue create
   - issue update
-  - issue export
   - issue comment add
   - issue comment update
   - document create
   - document update
-  - project create
   - project update
-  - project-update create
-  - initiative create
   - initiative update
-  - initiative-update create
-  - team members
   - user list
-  - issue url
-  - issue plan
-  - issue apply
 ---
 
 # Linear Markdown
@@ -28,23 +20,19 @@ commands:
 
 ## 提及成员与资源
 
-提及写查询返回的完整 Linear URL；命名成员链接同样会产生提及。裸 `@name` 在不同入口解析不一致，不用。
+提及成员时写入查询返回的完整 Linear 资料 URL；命名成员链接同样会触发提及。不要写裸 `@name`。
 
-已知团队时先用 `linear team members <team> --json` 缩小查找范围；需要跨团队查找时用 `linear user list --json`。结合用户已指定的身份、返回的 `id`、名字和邮箱确认目标，原样复制其 `url` 字段，不根据名字、邮箱或 UUID 拼接成员资料 URL。同名或目标仍不明确时先确认，不能任选一个成员。
-
-以下 URL 仅为示例，提交前替换为查询返回的值：
+用 `linear user list --with-teams --json`（含已停用成员加 `--include-disabled`）核对 `id`、名称与邮箱后，原样复制 `url` 字段，不手工拼接：
 
 ```text
 https://linear.app/acme/profiles/someuser 请确认这个接口的验收标准。
 ```
 
-提及 Issue 时用 `linear issue url <issue>` 获取 URL，同样直接写入正文。不要自动替换日志、代码或引文里的 `@name`。
-
-提及可能产生通知，只提及用户指定或任务明确需要的目标。
+引用 Issue 时从 `linear issue get <id> --fields url --json` 获取完整 URL 写入正文。不要自动替换日志、代码或引文里的 `@name`。
 
 ## 折叠长内容
 
-Issue 描述、评论和文档正文使用以下形式：
+Issue 描述、评论和文档正文使用 `+++` 折叠块，结论、阻塞与待办留在折叠块之外（不要用 HTML `<details>`）：
 
 ```text
 +++ 服务器日志
@@ -54,26 +42,10 @@ Issue 描述、评论和文档正文使用以下形式：
 +++
 ```
 
-将长日志或辅助证据折叠，结论、阻塞与需要回应的动作留在外面。不要用 HTML `<details>` 代替此写法。
+## 提交、编辑器与读回边界
 
-## 提交与读回
-
-多行正文优先使用目标命令的文件输入，具体参数见该命令的 `--help`。原始值比较和写入结果见 `linear guide automation`；交付清单见 `linear guide issue-delivery`。
-
-导出的 Markdown 不是富文本的无损备份。成员提及、折叠展示和服务端格式规范化可能无法由导出字符串完整保留；编辑含成员提及或行内锚点的正文时，保留原始编写稿和已确认的 URL，提交后在 Linear 中检查实际渲染，不要为了确认保存成功而重提正文。
-
-下一次受保护编辑使用 `view --json` 或 `export` 保存的服务端值作依据，不使用之前的提交稿冒充原始读取。交付比较有差异时按 `linear guide issue-delivery` 对账，不为消除差异重放评论或改写执行账本。
-
-语法依据：[Linear API 的 Markdown 提及与折叠说明](https://linear.app/developers/graphql#adding-mentions-in-markdown)。
-
-## 文本、换行与富文本边界
-
-正文的行内参数与文件参数互斥。文件必须是有效 UTF-8；不存在、不可读或编码无效时命令失败，不用空正文继续写入。支持 `-` 的文件参数可以从 stdin 读取到 EOF，见目标命令的 `--help`。未提供正文、提供空正文和读取失败是不同情况：空正文是否允许，由目标对象的校验决定；评论不接受显式空正文，但新评论可以省略正文而只传 `--attach`。
-
-文件与编辑器输入保留实际字符，包括 CRLF、段落间的空行、列表缩进、代码围栏、行尾空格、尾部换行和字面 `\n`；CLI 不把反斜杠加 n 自动解码为换行，也不重排已有 Markdown。JSON 中 `"第一行\n第二行"` 经 JSON 解析后含实际换行，`"第一行\\n第二行"` 才保留字面 `\n`。不要先手工转义再交给 JSON 序列化器。使用 `--attach` 创建或更新评论时，生成的文件片段另起段落，正文原文不变。
-
-需要编辑器时显式使用目标命令的 `--edit`，或在 `--interactive` 中选择编辑器；缺少正文不会自动启动编辑器。未配置编辑器、编辑进程失败或无法读回文件都会中止写入。更新评论、文档或 Initiative 正文时，`--edit` 在显示原文前保存原始依据，提交前再读取并比较；外部编辑文件则先保存 `view --json`，提交时带 `--base-file`。
-
-Schema 中，评论的 `body` 是原始 ProseMirror 富文本 `bodyData` 的 Markdown 表达；Issue 可读 Markdown `description`，`descriptionState` 标为 Internal YJS，写入 `descriptionData` 也标为 Internal，`documentContent` 标为 ALPHA。存在这些字段不证明可以安全往返；专用命令不把 Markdown 自动转换为内部富文本结构。
-
-Issue 和 Document 的行内评论还关联原正文位置。Document 更新已有开放锚点保护；Issue／Comment 的 Markdown 更新没有同等保护，需要保证富文本节点不变时用编辑器修改，不以 Markdown 字符串相同证明节点仍存在。
+- 行内参数 `--body`／`--description`／`--content` 一律按字面文本处理，不解析 `@file` 或 `-`；多行正文请走 `*-file <path|->`（UTF-8）或 `--edit`。
+- `--edit` 按 `git config --global core.editor` → `$EDITOR` → `$VISUAL` 解析并按 POSIX 引号拆分为 argv（支持 `code --wait`）；编辑前冻结当前令牌，编辑后经最终窄读检测并发修改。
+- 原始值保护始终字节精确比较。写后读回时，仅 Issue `description` 使用有方向 Markdown 等价比较（接受 Linear 已知改写如列表符号转 `*`、链接 URL 百分号编码与空行规范化）；Comment、Document、Project、Initiative 均做精确字符串读回。
+- 导出的 Markdown 不是富文本无损备份；涉及成员提及或行内评论锚点时，下一次受保护编辑必须使用 `get --json` 最新读回的服务端值，详细保护规则见 `linear guide automation`。
+- Document 修改 `content` 会强制检查活动行内评论锚点，仅 `--allow-anchor-loss` 可放行（`--unprotected` 不跳过）。
