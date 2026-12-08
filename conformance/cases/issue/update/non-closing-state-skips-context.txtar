@@ -9,6 +9,7 @@ Moving to a non-closing state does not print the closing context.
 -- run --
 linear issue update --unprotected ENG-123 --state "In Progress"
 -- stdout --
-Updated ENG-123: Before title
+✓ Updated issue ENG-123: Before title
+https://linear.app/kadoraba/issue/ENG-123/before-title
 -- state.json --
 {"Issue": [{"identifier": "ENG-123", "state": "0d000000-0000-4000-8000-000000000003"}, {"identifier": "ENG-124"}]}

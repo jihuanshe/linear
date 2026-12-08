@@ -255,6 +255,71 @@ func checkArchivedWritable(kind string, archivedAt *string, trashed *bool) error
 	return nil
 }
 
+func splitExpectFlags(expects []string, expectFields []string, hasBase bool) (map[string]string, []string, error) {
+	pairs := append([]string(nil), expects...)
+	var bareFields []string
+	for _, ef := range expectFields {
+		ef = strings.TrimSpace(ef)
+		if ef == "" {
+			return nil, nil, clierr.Validation("`--expect-field` cannot be empty.", "")
+		}
+		if strings.Contains(ef, "=") {
+			pairs = append(pairs, ef)
+		} else {
+			if !hasBase {
+				return nil, nil, clierr.Validation(
+					fmt.Sprintf("`--expect-field %s` requires `--base-file`.", ef),
+					"Pass `--base-file <path>` to compare against a saved snapshot, or use `--expect <field>=<value>`.",
+				)
+			}
+			bareFields = append(bareFields, ef)
+		}
+	}
+	parsed, err := basis.ParseFieldPairs("--expect", pairs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parsed, bareFields, nil
+}
+
+func checkBaseExpectFields(baseDoc *basis.BaseDocument, fields []string, lookup func(string) (string, bool)) error {
+	if baseDoc == nil || len(fields) == 0 {
+		return nil
+	}
+	for _, f := range fields {
+		got, ok := lookup(f)
+		if !ok {
+			return clierr.Validation(fmt.Sprintf("Unknown field %q in `--expect-field`.", f), "")
+		}
+		rawVal, present, err := baseDoc.Data.Decode(f)
+		if err != nil || !present {
+			return clierr.Validation(fmt.Sprintf("`--base-file` is missing field `data.%s` required by `--expect-field`.", f), "")
+		}
+		want := ""
+		switch v := rawVal.(type) {
+		case nil:
+			want = ""
+		case string:
+			want = v
+		case map[string]any:
+			if id, ok := v["id"].(string); ok {
+				want = id
+			} else {
+				return clierr.Validation(fmt.Sprintf("`--base-file` field `data.%s` is missing `id`.", f), "")
+			}
+		default:
+			want = fmt.Sprint(v)
+		}
+		if got != want {
+			return clierr.Conflict(
+				fmt.Sprintf("Field %q changed since `--base-file` (expected %q, observed %q).", f, want, got),
+				"Re-read the object with `--json` and retry.",
+			).WithDetails(map[string]any{"fields": []string{f}})
+		}
+	}
+	return nil
+}
+
 func checkExpectValues(expects map[string]string, lookup func(string) (string, bool)) error {
 	for k, want := range expects {
 		got, ok := lookup(k)
@@ -481,6 +546,7 @@ const projectListQuery = `query ListProjects($first: Int, $after: String, $inclu
       id slugId name description url startDate targetDate createdAt updatedAt archivedAt trashed
       status { id name type color }
       lead { id name displayName email }
+      teams(first: 20) { nodes { id key name } }
     }
     pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
   }
@@ -1017,7 +1083,7 @@ type ProjectUpdateCmd struct {
 	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Expected discrete field value (<field>=<value>; repeatable)."`
-	ExpectField     []string `name:"expect-field" help:"Alias for --expect."`
+	ExpectField     []string `name:"expect-field" help:"Verify field matches --base-file (<field>) or explicit value (<field>=<value>)."`
 	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (keeps domain guards)."`
 }
 
@@ -1090,7 +1156,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	expectMap, err := basis.ParseFieldPairs("--expect", allExpects)
+	expectMap, expectBaseFields, err := splitExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
 	if err != nil {
 		return err
 	}
@@ -1222,8 +1288,8 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
-	if len(expectMap) > 0 {
-		err = checkExpectValues(expectMap, func(f string) (string, bool) {
+	if len(expectMap) > 0 || len(expectBaseFields) > 0 {
+		projLookup := func(f string) (string, bool) {
 			switch f {
 			case "name":
 				return snap.Name, true
@@ -1244,8 +1310,11 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			default:
 				return "", false
 			}
-		})
-		if err != nil {
+		}
+		if err = checkExpectValues(expectMap, projLookup); err != nil {
+			return err
+		}
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, projLookup); err != nil {
 			return err
 		}
 	}
@@ -1944,7 +2013,7 @@ type InitiativeUpdateCmd struct {
 	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Expected discrete field value (<field>=<value>; repeatable)."`
-	ExpectField     []string `name:"expect-field" help:"Alias for --expect."`
+	ExpectField     []string `name:"expect-field" help:"Verify field matches --base-file (<field>) or explicit value (<field>=<value>)."`
 	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (keeps domain guards)."`
 }
 
@@ -1986,7 +2055,7 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	expectMap, err := basis.ParseFieldPairs("--expect", allExpects)
+	expectMap, expectBaseFields, err := splitExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
 	if err != nil {
 		return err
 	}
@@ -2058,8 +2127,8 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
-	if len(expectMap) > 0 {
-		err = checkExpectValues(expectMap, func(f string) (string, bool) {
+	if len(expectMap) > 0 || len(expectBaseFields) > 0 {
+		initLookup := func(f string) (string, bool) {
 			switch f {
 			case "name":
 				return snap.Name, true
@@ -2079,8 +2148,11 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 			default:
 				return "", false
 			}
-		})
-		if err != nil {
+		}
+		if err = checkExpectValues(expectMap, initLookup); err != nil {
+			return err
+		}
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, initLookup); err != nil {
 			return err
 		}
 	}
@@ -2753,7 +2825,7 @@ type DocumentUpdateCmd struct {
 	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Expected discrete field value (<field>=<value>; repeatable)."`
-	ExpectField     []string `name:"expect-field" help:"Alias for --expect."`
+	ExpectField     []string `name:"expect-field" help:"Verify field matches --base-file (<field>) or explicit value (<field>=<value>)."`
 	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (NEVER skips inline comment anchor guard)."`
 }
 
@@ -2790,7 +2862,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	expectMap, err := basis.ParseFieldPairs("--expect", allExpects)
+	expectMap, expectBaseFields, err := splitExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
 	if err != nil {
 		return err
 	}
@@ -2893,8 +2965,8 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if err := validateAllowedIfMatch(ifMatchMap, "content"); err != nil {
 		return err
 	}
-	if len(expectMap) > 0 {
-		err = checkExpectValues(expectMap, func(f string) (string, bool) {
+	if len(expectMap) > 0 || len(expectBaseFields) > 0 {
+		docLookup := func(f string) (string, bool) {
 			switch f {
 			case "title":
 				return snap.Title, true
@@ -2908,8 +2980,11 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 			default:
 				return "", false
 			}
-		})
-		if err != nil {
+		}
+		if err = checkExpectValues(expectMap, docLookup); err != nil {
+			return err
+		}
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, docLookup); err != nil {
 			return err
 		}
 	}

@@ -107,10 +107,10 @@ func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 		return nil, nil, err
 	}
 	assignSelf = strings.ToLower(strings.TrimSpace(assignSelf))
-	if assignSelf != "" && assignSelf != "always" && assignSelf != "never" {
+	if assignSelf != "" && assignSelf != "always" && assignSelf != "never" && assignSelf != "auto" {
 		return nil, nil, clierr.Validation(
 			fmt.Sprintf("Invalid issue_create_assign_self value %q.", assignSelf),
-			"Use `always` or `never`.",
+			"Use `always`, `never`, or `auto`.",
 		)
 	}
 

@@ -431,3 +431,297 @@ func TestMarkdownDoubleBacktickAutolinkAndBoldEdgeCases(t *testing.T) {
 		t.Fatalf("identical multiline double-backtick span should be Exact, got %v", got)
 	}
 }
+
+func TestIssueListExternalAttachmentURLAndPreAuthURLNumberValidation(t *testing.T) {
+	// 1. Pre-auth validation for --url and --url-file - with ENG-0 returns exit 2 without credentials.
+	t.Setenv("LINEAR_API_KEY", "")
+	_ = os.Unsetenv("LINEAR_API_KEY")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	var out, errBuf bytes.Buffer
+	if rc := Run([]string{"issue", "list", "--url", "https://linear.app/kadoraba/issue/ENG-0", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
+		t.Fatalf("unauthenticated --url ENG-0: expected rc=2, got %d stdout=%s", rc, out.String())
+	}
+	out.Reset()
+	if rc := Run([]string{"issue", "list", "--url-file", "-", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader("https://linear.app/kadoraba/issue/ENG-0\n"), &out, &errBuf, false); rc != 2 {
+		t.Fatalf("unauthenticated --url-file ENG-0: expected rc=2, got %d stdout=%s", rc, out.String())
+	}
+
+	// 2. Exact external attachment URL matching vs extra char vs foreign Linear workspace URL.
+	const exactURL = "https://example.com/cases/CASE-42"
+	var extQueries atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body.Query, "organization { urlKey }") {
+			_, _ = w.Write([]byte(`{"data":{"organization":{"urlKey":"kadoraba"}}}`))
+			return
+		}
+		if strings.Contains(body.Query, "BatchIssuesByAttachmentURL") {
+			extQueries.Add(1)
+			rawFilter, _ := json.Marshal(body.Variables["filter"])
+			if strings.Contains(string(rawFilter), `"eq":"`+exactURL+`"`) {
+				_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"iss-123","identifier":"ENG-123","title":"Case","priority":0,"url":"https://linear.app/kadoraba/issue/ENG-123","labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+			return
+		}
+		t.Fatalf("unexpected query: %s", body.Query)
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	out.Reset()
+	errBuf.Reset()
+	rc := Run([]string{
+		"issue", "list",
+		"--url", exactURL,
+		"--url", exactURL + "x",
+		"--url", "https://linear.app/other-org/issue/ENG-1",
+		"--json",
+	}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 0 {
+		t.Fatalf("expected rc=0, got %d stdout=%s stderr=%s", rc, out.String(), errBuf.String())
+	}
+	if extQueries.Load() != 2 {
+		t.Fatalf("expected 2 external URL queries (foreign Linear URL must not trigger attachment lookup), got %d", extQueries.Load())
+	}
+	var resp struct {
+		Nodes []struct {
+			Identifier string `json:"identifier"`
+		} `json:"nodes"`
+		Resolutions []struct {
+			Input      string `json:"input"`
+			Status     string `json:"status"`
+			Identifier string `json:"identifier"`
+		} `json:"resolutions"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(resp.Nodes) != 1 || resp.Nodes[0].Identifier != "ENG-123" {
+		t.Fatalf("unexpected nodes: %+v", resp.Nodes)
+	}
+	if len(resp.Resolutions) != 3 || resp.Resolutions[0].Status != "found" || resp.Resolutions[1].Status != "not_found" || resp.Resolutions[2].Status != "not_found" {
+		t.Fatalf("unexpected resolutions: %+v", resp.Resolutions)
+	}
+}
+
+func TestConfigIssueCreateAssignSelfAutoAccepted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+	t.Setenv("LINEAR_ISSUE_CREATE_ASSIGN_SELF", "auto")
+
+	var out, errBuf bytes.Buffer
+	if rc := Run([]string{"issue", "list", "--limit", "1", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 0 {
+		t.Fatalf("expected rc=0 with issue_create_assign_self=auto, got %d stdout=%s", rc, out.String())
+	}
+	t.Setenv("LINEAR_ISSUE_CREATE_ASSIGN_SELF", "invalid-val")
+	out.Reset()
+	if rc := Run([]string{"issue", "list", "--limit", "1", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
+		t.Fatalf("expected rc=2 with invalid issue_create_assign_self, got %d stdout=%s", rc, out.String())
+	}
+}
+
+func TestIssueListComplexityShrinksRepeatedlyToOneAndReusesPageSize(t *testing.T) {
+	var firsts []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		first := int(body.Variables["first"].(float64))
+		firsts = append(firsts, first)
+		if first > 1 {
+			_, _ = w.Write([]byte(`{"errors":[{"message":"Query complexity exceeds limit","extensions":{"code":"QUERY_COMPLEXITY_LIMIT"}}]}`))
+			return
+		}
+		after, _ := body.Variables["after"].(string)
+		switch after {
+		case "":
+			_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"i1","identifier":"ENG-1","title":"One","labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"relations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"inverseRelations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}`))
+		case "c1":
+			_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"i2","identifier":"ENG-2","title":"Two","labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"relations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"inverseRelations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":true,"endCursor":"c2"}}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"i3","identifier":"ENG-3","title":"Three","labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"relations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"inverseRelations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":false,"endCursor":"c3"}}}}`))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"issue", "list", "--include", "relations", "--limit", "5", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 0 {
+		t.Fatalf("expected rc=0, got %d stdout=%s stderr=%s", rc, out.String(), errBuf.String())
+	}
+	want := []int{5, 2, 1, 1, 1}
+	if len(firsts) != len(want) {
+		t.Fatalf("first sequence = %v, want %v", firsts, want)
+	}
+	for i := range want {
+		if firsts[i] != want[i] {
+			t.Fatalf("first sequence = %v, want %v", firsts, want)
+		}
+	}
+}
+
+func TestProjectTeamConcurrentDriftBothDirectionsRejected(t *testing.T) {
+	const team1 = "11111111-1111-4111-8111-111111111111"
+	const team2 = "22222222-2222-4222-8222-222222222222"
+	const proj1 = "33333333-3333-4333-8333-333333333333"
+	const proj2 = "44444444-4444-4444-8444-444444444444"
+
+	runCase := func(mode string, args []string) {
+		t.Helper()
+		var snapReads, muts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Query string `json:"query"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.Contains(body.Query, "mutation "):
+				muts.Add(1)
+				_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true}}}`))
+			case strings.Contains(body.Query, "ProjectTeamsCheck"):
+				_, _ = w.Write([]byte(`{"data":{"project":{"id":"` + proj1 + `","teams":{"nodes":[{"id":"` + team1 + `"},{"id":"` + team2 + `"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+			case strings.Contains(body.Query, "LookupProject"):
+				_, _ = w.Write([]byte(`{"data":{"project":{"id":"` + proj1 + `"}}}`))
+			case strings.Contains(body.Query, "LookupTeam") || strings.Contains(body.Query, "team(id:"):
+				_, _ = w.Write([]byte(`{"data":{"team":{"id":"` + team2 + `","key":"OPS","name":"Ops"}}}`))
+			default:
+				n := snapReads.Add(1)
+				curTeam := team1
+				curProj := proj1
+				if n >= 2 {
+					if mode == "project-drifted" {
+						curProj = proj2
+					} else {
+						curTeam = team2
+					}
+				}
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"iss-1","identifier":"ENG-1","title":"T","priority":0,"url":"https://linear.app/kadoraba/issue/ENG-1","team":{"id":"` + curTeam + `","key":"ENG","name":"Eng"},"project":{"id":"` + curProj + `","name":"P","slugId":"p"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+			}
+		}))
+		defer srv.Close()
+		t.Setenv("LINEAR_API_KEY", "test-key")
+		t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+		var out, errBuf bytes.Buffer
+		rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+		if rc != 6 || muts.Load() != 0 {
+			t.Fatalf("%s: expected exit 6 and 0 muts, got rc=%d muts=%d stdout=%s", mode, rc, muts.Load(), out.String())
+		}
+	}
+
+	runCase("project-drifted", []string{"issue", "update", "ENG-1", "--team", team2, "--json"})
+	runCase("team-drifted", []string{"issue", "update", "ENG-1", "--project", proj1, "--json"})
+}
+
+func TestFavoriteAddNDJSONReceiptIncludesNewlyCreatedFolderEffect(t *testing.T) {
+	run := func(existingFolder bool, wantEffect string, wantExit int) {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Query string `json:"query"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.Contains(body.Query, "favorites("):
+				if existingFolder {
+					_, _ = w.Write([]byte(`{"data":{"favorites":{"nodes":[{"id":"f-1","type":"folder","folderName":"Review"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+				} else {
+					_, _ = w.Write([]byte(`{"data":{"favorites":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+				}
+			case strings.Contains(body.Query, "CreateFavFolder"):
+				_, _ = w.Write([]byte(`{"data":{"favoriteCreate":{"success":true,"favorite":{"id":"f-new","folderName":"Review"}}}}`))
+			case strings.Contains(body.Query, "AddFavorite"):
+				_, _ = w.Write([]byte(`{"data":null,"errors":[{"message":"Forbidden","extensions":{"code":"FORBIDDEN"}}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"iss-1","identifier":"ENG-1","title":"T","priority":0,"url":"https://linear.app/kadoraba/issue/ENG-1","team":{"id":"t1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+			}
+		}))
+		defer srv.Close()
+		t.Setenv("LINEAR_API_KEY", "test-key")
+		t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+		var out, errBuf bytes.Buffer
+		rc := Run([]string{"favorite", "add", "ENG-1", "--folder", "Review", "--jsonl"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+		if rc != wantExit {
+			t.Fatalf("existingFolder=%v: got rc=%d want %d stdout=%s stderr=%s", existingFolder, rc, wantExit, out.String(), errBuf.String())
+		}
+		var row struct {
+			Status string `json:"status"`
+			Effect string `json:"effect"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &row); err != nil {
+			t.Fatalf("unmarshal NDJSON line %q: %v", out.String(), err)
+		}
+		if row.Status != "failed" || row.Effect != wantEffect {
+			t.Fatalf("existingFolder=%v: got status=%q effect=%q, want failed/%s", existingFolder, row.Status, row.Effect, wantEffect)
+		}
+	}
+	run(false, "applied", 8)
+	run(true, "none", 4)
+}
+
+func TestDocumentUpdateBareExpectFieldProjectAndProjectListTeams(t *testing.T) {
+	baseFile := filepath.Join(t.TempDir(), "doc-base.json")
+	if err := os.WriteFile(baseFile, []byte(`{"meta":{"organization":{"id":"org1"}},"data":{"id":"doc-1","title":"Old","content":"body","project":{"id":"proj-old","name":"Old"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var muts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(body.Query, "mutation "):
+			muts.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"documentUpdate":{"success":true}}}`))
+		case strings.Contains(body.Query, "ListProjects"):
+			if !strings.Contains(body.Query, "teams(first: 20)") {
+				t.Fatalf("project list query missing teams selection: %s", body.Query)
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"projects":{"nodes":[{"id":"p1","slugId":"s1","name":"Alpha","url":"https://linear.app/kadoraba/project/s1","teams":{"nodes":[{"id":"t1","key":"ENG","name":"Eng"}]}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"document":{"id":"doc-1","slugId":"d1","title":"Old","content":"body","project":{"id":"proj-new","name":"New"}}}}`))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	var out, errBuf bytes.Buffer
+	// Bare --expect-field without --base-file fails offline with exit 2.
+	if rc := Run([]string{"document", "update", "doc-1", "--title", "New", "--expect-field", "project", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
+		t.Fatalf("expected rc=2 without --base-file, got %d out=%s", rc, out.String())
+	}
+	// Bare --expect-field with drifted project fails with exit 6 and 0 mutations.
+	out.Reset()
+	if rc := Run([]string{"document", "update", "doc-1", "--title", "New", "--base-file", baseFile, "--expect-field", "project", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 6 || muts.Load() != 0 {
+		t.Fatalf("expected rc=6 and 0 muts on drifted project, got rc=%d muts=%d out=%s", rc, muts.Load(), out.String())
+	}
+	// project list includes teams.nodes[].key.
+	out.Reset()
+	if rc := Run([]string{"project", "list", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 0 || !strings.Contains(out.String(), `"key":"ENG"`) {
+		t.Fatalf("expected project list teams key ENG, got rc=%d out=%s", rc, out.String())
+	}
+}

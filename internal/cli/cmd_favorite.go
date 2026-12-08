@@ -222,9 +222,9 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		}
 	}
 
-	ensureFolder := func() (string, error) {
+	ensureFolder := func() (string, bool, error) {
 		if c.Folder == "" || parentFolderID != "" {
-			return parentFolderID, nil
+			return parentFolderID, false, nil
 		}
 		raw, err := client.Do(rt.InflightCtx, graphql.Request{
 			Query:     `mutation CreateFavFolder($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id folderName } } }`,
@@ -233,10 +233,10 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		if err != nil {
 			ce := clierr.As(err)
 			rt.recordEffect(ce.Effect)
-			return "", ce
+			return "", false, ce
 		}
 		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			return "", mutationErrorWithoutData(rt, raw)
+			return "", false, mutationErrorWithoutData(rt, raw)
 		}
 		var fd struct {
 			FavoriteCreate *struct {
@@ -246,12 +246,12 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		}
 		if len(raw.Errors) > 0 || raw.DecodeData(&fd) != nil || fd.FavoriteCreate == nil || !fd.FavoriteCreate.Success || strField(fd.FavoriteCreate.Favorite, "id") == "" {
 			rt.recordEffect(clierr.EffectUnknown)
-			return "", clierr.New(clierr.GraphQLError, "Failed to confirm favorite folder creation.", "").WithEffect(clierr.EffectUnknown)
+			return "", false, clierr.New(clierr.GraphQLError, "Failed to confirm favorite folder creation.", "").WithEffect(clierr.EffectUnknown)
 		}
 		parentFolderID = strField(fd.FavoriteCreate.Favorite, "id")
 		existing = append(existing, map[string]any{"id": parentFolderID, "type": "folder", "folderName": c.Folder})
 		rt.recordEffect(clierr.EffectApplied)
-		return parentFolderID, nil
+		return parentFolderID, true, nil
 	}
 
 	doOne := func(rawTarget string) (map[string]any, clierr.Effect, error) {
@@ -276,9 +276,13 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			}
 			return n, clierr.EffectNone, nil
 		}
-		folderID, err := ensureFolder()
+		folderID, createdFolder, err := ensureFolder()
 		if err != nil {
 			return nil, clierr.As(err).Effect, err
+		}
+		itemBaseEff := clierr.EffectNone
+		if createdFolder {
+			itemBaseEff = clierr.EffectApplied
 		}
 		inp := map[string]any{}
 		if target.Kind == "issue" {
@@ -295,11 +299,14 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		})
 		if err != nil {
 			ce := clierr.As(err)
-			return nil, ce.Effect, ce
+			merged := clierr.MergeEffect(ce.Effect, itemBaseEff)
+			return nil, merged, ce.WithEffect(merged)
 		}
 		if len(raw.Errors) > 0 && !raw.DataNonNil {
 			mErr := mutationErrorWithoutData(rt, raw)
-			return nil, clierr.As(mErr).Effect, mErr
+			ce := clierr.As(mErr)
+			merged := clierr.MergeEffect(ce.Effect, itemBaseEff)
+			return nil, merged, ce.WithEffect(merged)
 		}
 		var md struct {
 			FavoriteCreate *struct {
@@ -307,8 +314,9 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 				Favorite map[string]any `json:"favorite"`
 			} `json:"favoriteCreate"`
 		}
-		if err := raw.DecodeData(&md); err != nil || md.FavoriteCreate == nil || !md.FavoriteCreate.Success {
-			return nil, clierr.EffectUnknown, clierr.New(clierr.GraphQLError, "Favorite creation was not confirmed.", "").WithEffect(clierr.EffectUnknown)
+		if len(raw.Errors) > 0 || raw.DecodeData(&md) != nil || md.FavoriteCreate == nil || !md.FavoriteCreate.Success {
+			merged := clierr.MergeEffect(clierr.EffectUnknown, itemBaseEff)
+			return nil, merged, clierr.New(clierr.GraphQLError, "Favorite creation was not confirmed.", "").WithEffect(merged)
 		}
 		existing = append(existing, md.FavoriteCreate.Favorite)
 		return md.FavoriteCreate.Favorite, clierr.EffectApplied, nil

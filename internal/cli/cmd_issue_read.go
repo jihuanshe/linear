@@ -53,7 +53,7 @@ const issueBaseFields = `
 func buildIssueSelection(inc map[string]bool) string {
 	var b strings.Builder
 	b.WriteString(issueBaseFields)
-	if inc["comments"] {
+	if inc["comments"] || inc["context"] {
 		b.WriteString(`
   comments(first: 50) {
     nodes {
@@ -66,7 +66,7 @@ func buildIssueSelection(inc map[string]bool) string {
     pageInfo { hasNextPage endCursor }
   }`)
 	}
-	if inc["history"] {
+	if inc["history"] || inc["context"] {
 		b.WriteString(`
   history(first: 50, includeArchived: true) {
     nodes {
@@ -91,7 +91,7 @@ func buildIssueSelection(inc map[string]bool) string {
     pageInfo { hasNextPage endCursor }
   }`)
 	}
-	if inc["attachments"] {
+	if inc["attachments"] || inc["context"] {
 		b.WriteString(`
   attachments(first: 50) {
     nodes { id title subtitle url sourceType metadata createdAt updatedAt }
@@ -129,10 +129,10 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 	specs := []subSpec{
 		{"labels", `query ($id: String!, $after: String) { issue(id: $id) { conn: labels(first: 100, after: $after) { nodes { id name color } pageInfo { hasNextPage endCursor } } } }`},
 	}
-	if inc["comments"] {
+	if inc["comments"] || inc["context"] {
 		specs = append(specs, subSpec{"comments", `query ($id: String!, $after: String) { issue(id: $id) { conn: comments(first: 100, after: $after) { nodes { id body quotedText createdAt updatedAt editedAt resolvedAt url parent { id } user { id name displayName } resolvingUser { id name displayName } resolvingComment { id } } pageInfo { hasNextPage endCursor } } } }`})
 	}
-	if inc["history"] {
+	if inc["history"] || inc["context"] {
 		specs = append(specs, subSpec{"history", `query ($id: String!, $after: String) { issue(id: $id) { conn: history(first: 100, after: $after, includeArchived: true) { nodes { id createdAt trashed fromTitle toTitle fromPriority toPriority actor { id name displayName } fromState { id name type } toState { id name type } fromAssignee { id name displayName } toAssignee { id name displayName } } pageInfo { hasNextPage endCursor } } } }`})
 	}
 	if inc["relations"] || inc["context"] {
@@ -141,7 +141,7 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 			subSpec{"inverseRelations", `query ($id: String!, $after: String) { issue(id: $id) { conn: inverseRelations(first: 100, after: $after) { nodes { id type issue { id identifier title state { id name type } } } pageInfo { hasNextPage endCursor } } } }`},
 		)
 	}
-	if inc["attachments"] {
+	if inc["attachments"] || inc["context"] {
 		specs = append(specs, subSpec{"attachments", `query ($id: String!, $after: String) { issue(id: $id) { conn: attachments(first: 100, after: $after) { nodes { id title subtitle url sourceType metadata createdAt updatedAt } pageInfo { hasNextPage endCursor } } } }`})
 	}
 	if inc["documents"] {
@@ -210,8 +210,8 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 type IssueListCmd struct {
 	ID              []string `name:"id" help:"Read specific issue ID(s), identifier(s), or URL(s) with reconciliation."`
 	IDFile          string   `name:"id-file" help:"Read newline-separated issue IDs from file path or '-' (stdin)."`
-	URL             []string `name:"url" help:"Match Linear issue URL(s) in the active workspace."`
-	URLFile         string   `name:"url-file" help:"Read newline-separated Linear issue URLs from file path or '-' (stdin)."`
+	URL             []string `name:"url" help:"Match exact Linear issue or attachment URL(s)."`
+	URLFile         string   `name:"url-file" help:"Read newline-separated issue or attachment URLs from file path or '-' (stdin)."`
 	Include         string   `name:"include" help:"Comma-separated connections: comments,history,relations,attachments,documents,children,context."`
 	Full            bool     `name:"full" help:"Include all optional nested connections."`
 	Filter          string   `name:"filter" help:"Raw GraphQL IssueFilter as JSON, @file, or '-' (validated offline)."`
@@ -324,12 +324,14 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 				"Run direct ID/URL lookup on its own (with optional `--include`/`--full`), or query with filter flags instead.",
 			)
 		}
-		for _, raw := range ids {
-			norm, _ := parseIssueRef(raw)
-			if m := issueIdentRe.FindStringSubmatch(norm); m != nil {
-				num, err := strconv.Atoi(m[2])
-				if err != nil || num <= 0 {
-					return clierr.Validation(fmt.Sprintf("Invalid issue identifier %q: issue number must be positive.", raw), "")
+		for _, group := range [][]string{ids, urls} {
+			for _, raw := range group {
+				norm, _ := parseIssueRef(raw)
+				if m := issueIdentRe.FindStringSubmatch(norm); m != nil {
+					num, err := strconv.Atoi(m[2])
+					if err != nil || num <= 0 {
+						return clierr.Validation(fmt.Sprintf("Invalid issue identifier %q: issue number must be positive.", raw), "")
+					}
 				}
 			}
 		}
@@ -482,27 +484,30 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	if len(inc) > 0 {
 		pageSize = 25
 	}
+	activePageSize := pageSize
 	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, pageSize, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
-		vars := map[string]any{
-			"filter":          filterArg,
-			"first":           first,
-			"after":           after,
-			"includeArchived": c.IncludeArchived,
-			"orderBy":         orderBy,
-			"sort":            sortArg,
-		}
-		raw, err := client.Do(ctx, graphql.Request{Query: query, Variables: vars})
-		if err != nil {
-			return Connection[map[string]any]{}, err
-		}
-		if isComplexityErrorWithoutData(raw) && first > 1 {
-			// Split page size in half on explicit complexity error without partial data.
-			half := first / 2
-			vars["first"] = half
+		curFirst := min(first, activePageSize)
+		var raw *graphql.RawResponse
+		var err error
+		for {
+			vars := map[string]any{
+				"filter":          filterArg,
+				"first":           curFirst,
+				"after":           after,
+				"includeArchived": c.IncludeArchived,
+				"orderBy":         orderBy,
+				"sort":            sortArg,
+			}
 			raw, err = client.Do(ctx, graphql.Request{Query: query, Variables: vars})
 			if err != nil {
 				return Connection[map[string]any]{}, err
 			}
+			if isComplexityErrorWithoutData(raw) && curFirst > 1 {
+				curFirst = max(1, curFirst/2)
+				activePageSize = curFirst
+				continue
+			}
+			break
 		}
 		if len(raw.Errors) > 0 {
 			return Connection[map[string]any]{}, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
@@ -553,16 +558,24 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 
 	// Deduplicate lookup keys while keeping original input list for reconciliation.
 	var uuids []string
+	var extURLs []string
 	byTeamNums := map[string][]int{}
 	seenNorm := map[string]bool{}
+	seenExtURL := map[string]bool{}
 	normInputs := make([]string, len(rawInputs))
 	foreignURL := make([]bool, len(rawInputs))
+	isExtURL := make([]bool, len(rawInputs))
 	for i, raw := range rawInputs {
 		norm, urlWS := parseIssueRef(raw)
 		if strictURLMode && urlWS == "" {
-			// Non-issue URLs never match by identifier fallback.
-			foreignURL[i] = true
-			normInputs[i] = strings.TrimSpace(raw)
+			// External (non-Linear-issue) URL: query via exact attachment URL match.
+			trimmed := strings.TrimSpace(raw)
+			isExtURL[i] = true
+			normInputs[i] = trimmed
+			if trimmed != "" && !seenExtURL[trimmed] {
+				seenExtURL[trimmed] = true
+				extURLs = append(extURLs, trimmed)
+			}
 			continue
 		}
 		if urlWS != "" && activeWS != "" && !strings.EqualFold(urlWS, activeWS) {
@@ -710,11 +723,77 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 		}
 	}
 
+	// 2b. External attachment URL exact lookup via IssueFilter.attachments.some.url.eq.
+	foundByExtURL := map[string][]map[string]any{}
+	if len(extURLs) > 0 {
+		extQuery := fmt.Sprintf(`query BatchIssuesByAttachmentURL($filter: IssueFilter, $first: Int, $after: String) {
+  issues(filter: $filter, first: $first, after: $after, includeArchived: true) {
+    nodes { %s }
+    pageInfo { hasNextPage endCursor }
+  }
+}`, sel)
+		for _, targetURL := range extURLs {
+			var cursor *string
+			seenCursors := map[string]struct{}{}
+			curFirst := 50
+			for {
+				raw, err := client.Do(rt.InflightCtx, graphql.Request{
+					Query: extQuery,
+					Variables: map[string]any{
+						"filter": map[string]any{
+							"attachments": map[string]any{
+								"some": map[string]any{
+									"url": map[string]any{"eq": targetURL},
+								},
+							},
+						},
+						"first": curFirst,
+						"after": cursor,
+					},
+				})
+				if err != nil {
+					return err
+				}
+				if isComplexityErrorWithoutData(raw) && curFirst > 1 {
+					curFirst = max(1, curFirst/2)
+					continue
+				}
+				if len(raw.Errors) > 0 {
+					return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+				}
+				var data struct {
+					Issues struct {
+						Nodes    []map[string]any `json:"nodes"`
+						PageInfo struct {
+							HasNextPage bool    `json:"hasNextPage"`
+							EndCursor   *string `json:"endCursor"`
+						} `json:"pageInfo"`
+					} `json:"issues"`
+				}
+				if err := raw.DecodeData(&data); err != nil {
+					return clierr.Wrap(clierr.GraphQLError, "Invalid attachment URL lookup response.", "", err)
+				}
+				for _, n := range data.Issues.Nodes {
+					recordNode(n)
+					foundByExtURL[targetURL] = append(foundByExtURL[targetURL], n)
+				}
+				next, more, cErr := nextCursorStrict(data.Issues.PageInfo.HasNextPage, data.Issues.PageInfo.EndCursor, seenCursors, "issues(attachmentURL)")
+				if cErr != nil {
+					return cErr
+				}
+				if !more {
+					break
+				}
+				cursor = next
+			}
+		}
+	}
+
 	// 3. Fallback single/moved-identifier resolution (handles previousIdentifiers).
 	foundByRaw := map[string]map[string]any{}
 	seenLeft := map[string]bool{}
 	for i, norm := range normInputs {
-		if foreignURL[i] {
+		if foreignURL[i] || isExtURL[i] {
 			continue
 		}
 		lk := strings.ToLower(norm)
@@ -766,6 +845,39 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 				"input":  orig,
 				"status": "not_found",
 			})
+			continue
+		}
+		if isExtURL[i] {
+			matched := foundByExtURL[normInputs[i]]
+			if len(matched) == 0 {
+				notFound++
+				resolutions = append(resolutions, map[string]any{
+					"input":  orig,
+					"status": "not_found",
+				})
+				continue
+			}
+			for _, node := range matched {
+				uid := strField(node, "id")
+				ident := strField(node, "identifier")
+				res := map[string]any{
+					"input":      orig,
+					"status":     "found",
+					"id":         uid,
+					"identifier": ident,
+				}
+				if emittedUUID[uid] {
+					duplicates++
+					res["aliasOf"] = ident
+				} else {
+					emittedUUID[uid] = true
+					if err := hydrateIssueConnections(rt.InflightCtx, client, node, inc); err != nil {
+						return err
+					}
+					nodes = append(nodes, node)
+				}
+				resolutions = append(resolutions, res)
+			}
 			continue
 		}
 		lk := strings.ToLower(normInputs[i])
@@ -959,16 +1071,27 @@ const issueHistoryQuery = `query IssueHistory($id: String!, $first: Int, $after:
     identifier
     history(first: $first, after: $after, includeArchived: true) {
       nodes {
-        id createdAt updatedAt trashed fromTitle toTitle fromPriority toPriority fromDueDate toDueDate
+        id createdAt updatedAt trashed archived autoArchived autoClosed updatedDescription
+        fromTitle toTitle fromPriority toPriority fromDueDate toDueDate fromEstimate toEstimate
+        addedLabelIds removedLabelIds
         actor { id name displayName }
+        botActor { id name }
         fromState { id name type }
         toState { id name type }
         fromAssignee { id name displayName }
         toAssignee { id name displayName }
         fromProject { id name }
         toProject { id name }
+        fromProjectMilestone { id name }
+        toProjectMilestone { id name }
+        fromCycle { id number name }
+        toCycle { id number name }
+        fromParent { id identifier }
+        toParent { id identifier }
         fromTeam { id key }
         toTeam { id key }
+        attachment { id title url }
+        relationChanges { identifier type }
       }
       pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
     }

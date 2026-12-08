@@ -564,8 +564,11 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		renderInc[k] = v
 	}
 	if inc["context"] {
+		renderInc["comments"] = true
 		renderInc["relations"] = true
 		renderInc["children"] = true
+		renderInc["attachments"] = true
+		renderInc["history"] = true
 	}
 	renderIncludedSections(st, rt.Stdout, dataObj, renderInc, []includedSection{
 		{key: "comments", connField: "comments", title: "Comments", headers: []string{"ID", "AUTHOR", "CREATED", "BODY"}, maxWidths: []int{36, 20, 20, 60}, row: func(_ ui.Style, n map[string]any) []string {
@@ -1096,6 +1099,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		resolvedAssigneeID = id
 		didLookup = true
 	}
+	var checkedProjectID, checkedTeamID string
 	if hasProject {
 		id, err := resolveProjectID(rt.InflightCtx, client, c.Project)
 		if err != nil {
@@ -1105,11 +1109,15 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			return err
 		}
 		resolvedProjectID = id
+		checkedProjectID = id
+		checkedTeamID = targetTeamID
 		didLookup = true
 	} else if hasTeam && !c.ClearProject && snap.Record.Project != nil {
 		if err := verifyProjectTeamMembership(rt.InflightCtx, client, snap.Record.Project.ID, targetTeamID); err != nil {
 			return err
 		}
+		checkedProjectID = snap.Record.Project.ID
+		checkedTeamID = targetTeamID
 		didLookup = true
 	}
 	if hasParent {
@@ -1202,12 +1210,24 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 				).WithDetails(map[string]any{"fields": []string{"project", "milestone"}})
 			}
 		}
-		if !hasTeam && (hasState || hasCycle || hasLabel || hasAddLabel || hasRemoveLabel) {
-			if snap.Record.Team != nil && snap.Record.Team.ID != targetTeamID {
+		if !hasTeam && (hasState || hasCycle || hasLabel || hasAddLabel || hasRemoveLabel || checkedTeamID != "") {
+			if snap.Record.Team != nil && !strings.EqualFold(snap.Record.Team.ID, targetTeamID) {
 				return clierr.Conflict(
 					"Issue moved to a different team while resolving team-scoped references.",
 					"Re-run the update against the issue's current team.",
 				).WithDetails(map[string]any{"fields": []string{"team"}})
+			}
+		}
+		if hasTeam && !hasProject && !c.ClearProject {
+			curProjID := ""
+			if snap.Record.Project != nil {
+				curProjID = snap.Record.Project.ID
+			}
+			if curProjID != "" && !strings.EqualFold(curProjID, checkedProjectID) {
+				return clierr.Conflict(
+					"Issue project changed while checking target team membership.",
+					"Re-run the update against the issue's current project, or pass `--clear-project`.",
+				).WithDetails(map[string]any{"fields": []string{"project", "team"}})
 			}
 		}
 	}
