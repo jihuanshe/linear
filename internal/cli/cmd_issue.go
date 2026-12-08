@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/jihuanshe/linear/internal/markdown"
 	"github.com/jihuanshe/linear/internal/output"
 	"github.com/jihuanshe/linear/internal/types"
+	"github.com/jihuanshe/linear/internal/ui"
 )
 
 var (
@@ -41,8 +43,17 @@ var allIssueOmitted = []string{
 }
 
 type IssueCmd struct {
-	Get    IssueGetCmd    `cmd:"" aliases:"view" help:"Get a single issue by ID, identifier, or URL."`
-	Update IssueUpdateCmd `cmd:"" help:"Update an issue with v2 write-protection guards and read-back verification."`
+	List     IssueListCmd     `cmd:"" aliases:"ls" help:"List, filter, or batch-read issues by --id/--url."`
+	Get      IssueGetCmd      `cmd:"" aliases:"view" help:"Get a single issue by ID, identifier, or URL."`
+	Search   IssueSearchCmd   `cmd:"" help:"Full-text search issues (cross-team by default)."`
+	Create   IssueCreateCmd   `cmd:"" help:"Create a new issue non-interactively (or with --edit)."`
+	Update   IssueUpdateCmd   `cmd:"" help:"Update one issue (protected) or multiple issues (idempotent NDJSON batch)."`
+	Delete   IssueDeleteCmd   `cmd:"" help:"Trash or permanently delete an issue."`
+	History  IssueHistoryCmd  `cmd:"" help:"List change history for an issue."`
+	Attach   IssueAttachCmd   `cmd:"" help:"Upload a local file and attach it to an issue."`
+	Link     IssueLinkCmd     `cmd:"" help:"Link an external URL as an issue attachment."`
+	Comment  IssueCommentCmd  `cmd:"" help:"Manage issue comments."`
+	Relation IssueRelationCmd `cmd:"" help:"Manage issue relations."`
 }
 
 func normalizeIssueRef(ref string) string {
@@ -58,7 +69,9 @@ func normalizeIssueRef(ref string) string {
 
 type IssueGetCmd struct {
 	ID      string `arg:"" help:"Issue UUID, identifier (e.g. ENG-42), or Linear URL."`
-	Include string `name:"include" help:"Comma-separated optional connections to include (full pagination arrives in slice 2a)."`
+	Include string `name:"include" help:"Comma-separated connections: comments,history,relations,attachments,documents,children,context."`
+	Full    bool   `name:"full" help:"Include all optional nested connections."`
+	Web     bool   `name:"web" help:"Open the issue in the default browser without fetching body/connections."`
 }
 
 const issueGetQuery = `query GetIssue($id: String!) {
@@ -276,40 +289,146 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	if strings.TrimSpace(c.ID) == "" {
 		return clierr.Validation("Issue identifier must not be empty.", "")
 	}
+	inc, err := parseIncludeSet(c.Include, c.Full, allIssueOmitted)
+	if err != nil {
+		return err
+	}
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
 	}
-	snap, err := fetchIssueSnapshot(rt.InflightCtx, client, c.ID)
+	if c.Web {
+		raw, err := queryExec(rt.InflightCtx, client,
+			`query IssueURL($id: String!) { issue(id: $id) { id identifier url } }`,
+			map[string]any{"id": normalizeIssueRef(c.ID)},
+		)
+		if err != nil {
+			return err
+		}
+		var d struct {
+			Issue *struct {
+				ID         string `json:"id"`
+				Identifier string `json:"identifier"`
+				URL        string `json:"url"`
+			} `json:"issue"`
+		}
+		if err := raw.DecodeData(&d); err != nil || d.Issue == nil {
+			return clierr.NotFound(fmt.Sprintf("Issue %q not found.", c.ID), "")
+		}
+		if err := openBrowser(d.Issue.URL); err != nil {
+			return err
+		}
+		if rt.Root.JSON {
+			return output.EmitJSON(rt.Stdout, map[string]any{"url": d.Issue.URL, "identifier": d.Issue.Identifier}, rt.outputOptions(false))
+		}
+		if !rt.Root.Quiet {
+			_, _ = fmt.Fprintln(rt.Stdout, d.Issue.URL)
+		}
+		return nil
+	}
+
+	sel := buildIssueSelection(inc)
+	q := fmt.Sprintf(`query GetIssue($id: String!) {
+  organization { id name urlKey }
+  issue(id: $id) { %s }
+}`, sel)
+	raw, err := queryExec(rt.InflightCtx, client, q, map[string]any{"id": normalizeIssueRef(c.ID)})
 	if err != nil {
 		return err
 	}
+	var env struct {
+		Organization struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			URLKey string `json:"urlKey"`
+		} `json:"organization"`
+		Issue json.RawMessage `json:"issue"`
+	}
+	if err := raw.DecodeData(&env); err != nil {
+		return clierr.Wrap(clierr.GraphQLError, "Invalid issue response.", "", err)
+	}
+	if len(env.Issue) == 0 || string(env.Issue) == "null" {
+		return clierr.NotFound(fmt.Sprintf("Issue %q not found.", c.ID), "")
+	}
+	pm, err := types.ParsePresenceMap(env.Issue)
+	if err != nil {
+		return clierr.Wrap(clierr.GraphQLError, "Invalid issue object.", "", err)
+	}
+	var rec issueRecord
+	if err := json.Unmarshal(env.Issue, &rec); err != nil {
+		return clierr.Wrap(clierr.GraphQLError, "Failed to decode issue fields.", "", err)
+	}
+	snap := &issueSnapshot{Org: env.Organization, RawIssue: env.Issue, Fields: pm, Record: rec}
+	dataObj := decodeRawMap(env.Issue)
+	if err := hydrateIssueConnections(rt.InflightCtx, client, dataObj, inc); err != nil {
+		return err
+	}
+
+	var omitted []string
+	for _, k := range allIssueOmitted {
+		if !inc[k] {
+			omitted = append(omitted, k)
+		}
+	}
 	if rt.Root.JSON {
-		var dataObj map[string]any
-		_ = json.Unmarshal(snap.RawIssue, &dataObj)
+		meta := map[string]any{
+			"organization": snap.Org,
+			"hashes": map[string]string{
+				"description": snap.descriptionToken(),
+			},
+		}
+		if len(omitted) > 0 {
+			meta["omitted"] = omitted
+		}
 		return output.EmitJSON(rt.Stdout, map[string]any{
 			"data": dataObj,
-			"meta": map[string]any{
-				"organization": snap.Org,
-				"hashes": map[string]string{
-					"description": snap.descriptionToken(),
-				},
-				"omitted": allIssueOmitted,
-			},
+			"meta": meta,
 		}, rt.outputOptions(false))
 	}
 	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, snap.Record.Identifier)
+		_, err = fmt.Fprintln(rt.Stdout, rec.Identifier)
 		return err
 	}
-	stateName := ""
-	if snap.Record.State != nil {
-		stateName = snap.Record.State.Name
+	st := ui.NewStyle(rt.StdoutTTY)
+	stateBadge := "-"
+	if rec.State != nil {
+		stateBadge = st.StatusBadge(rec.State.Type, rec.State.Name)
 	}
-	_, _ = fmt.Fprintf(rt.Stdout, "%s  %s [%s]\n", snap.Record.Identifier, snap.Record.Title, stateName)
-	if snap.Record.Description != nil && *snap.Record.Description != "" {
-		_, _ = fmt.Fprintf(rt.Stdout, "\n%s\n", *snap.Record.Description)
+	assignee := "Unassigned"
+	if rec.Assignee != nil {
+		assignee = rec.Assignee.Name
 	}
+	project := ""
+	if rec.Project != nil {
+		project = rec.Project.Name
+	}
+	parent := ""
+	if rec.Parent != nil {
+		parent = rec.Parent.Identifier
+	}
+	var labelNames []string
+	for _, l := range rec.Labels.Nodes {
+		labelNames = append(labelNames, l.Name)
+	}
+	due := ""
+	if rec.DueDate != nil {
+		due = *rec.DueDate
+	}
+	body := ""
+	if rec.Description != nil {
+		body = *rec.Description
+	}
+	fields := [][2]string{
+		{"State", stateBadge},
+		{"Priority", strField(dataObj, "priorityLabel")},
+		{"Assignee", assignee},
+		{"Project", project},
+		{"Parent", parent},
+		{"Labels", strings.Join(labelNames, ", ")},
+		{"Due", due},
+		{"URL", rec.URL},
+	}
+	st.RenderCard(rt.Stdout, fmt.Sprintf("%s  %s", rec.Identifier, rec.Title), rec.URL, fields, body)
 	return nil
 }
 
@@ -317,14 +436,15 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 // issue update (Slice 1: single-ID protected read-modify-verify loop)
 
 type IssueUpdateCmd struct {
-	ID string `arg:"" help:"Issue UUID, identifier (e.g. ENG-42), or Linear URL."`
+	IDs []string `arg:"" name:"id" help:"One or more issue UUIDs, identifiers (e.g. ENG-42), or Linear URLs."`
 
 	Title      string `name:"title" help:"Replace issue title."`
 	Body       string `name:"body" help:"Replace issue description verbatim (never expands @file or -)."`
 	BodyFile   string `name:"body-file" help:"Read replacement issue description from file path or '-' (stdin)."`
+	Edit       bool   `name:"edit" help:"Edit issue description in configured editor (single ID, non-JSON only)."`
 	ReplaceOld string `name:"replace-old" help:"Unique literal substring to replace inside description."`
 	ReplaceNew string `name:"replace-new" help:"Replacement text paired with --replace-old."`
-	Priority   string `name:"priority" help:"Set priority (0-4 or none|urgent|high|medium|low)."`
+	Priority   string `name:"priority" short:"p" help:"Set priority (0-4 or none|urgent|high|medium|low)."`
 	Estimate   string `name:"estimate" help:"Set numeric estimate."`
 	DueDate    string `name:"due-date" help:"Set due date (YYYY-MM-DD)."`
 	State      string `name:"state" help:"Set workflow state by UUID or name."`
@@ -395,19 +515,149 @@ type changeEntry struct {
 }
 
 func (c *IssueUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
+	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	if strings.TrimSpace(c.ID) == "" {
-		return clierr.Validation("Issue identifier must not be empty.", "")
+	if len(c.IDs) == 0 {
+		return clierr.Validation("At least one issue identifier is required.", "")
 	}
+	for _, id := range c.IDs {
+		if strings.TrimSpace(id) == "" {
+			return clierr.Validation("Issue identifier must not be empty.", "")
+		}
+	}
+	if len(c.IDs) > 1 {
+		return c.runBatch(rt)
+	}
+	return c.runSingle(rt, c.IDs[0], rt.Root.JSONL)
+}
 
+func (c *IssueUpdateCmd) runBatch(rt *Runtime) error {
+	hasBody := hasFlag(rt.Args, "--body")
+	hasBodyFile := hasFlag(rt.Args, "--body-file")
+	hasReplaceOld := hasFlag(rt.Args, "--replace-old")
+	hasReplaceNew := hasFlag(rt.Args, "--replace-new")
+	hasLabel := hasFlag(rt.Args, "--label")
+	hasBaseFile := hasFlag(rt.Args, "--base-file")
+	if hasBody || hasBodyFile || c.Edit || hasReplaceOld || hasReplaceNew || hasLabel || hasBaseFile || len(c.IfMatch) > 0 || len(c.Expect) > 0 || len(c.ExpectField) > 0 {
+		return clierr.Validation(
+			"Multi-ID `issue update` only supports idempotent discrete assignments and incremental `--add-label`/`--remove-label`.",
+			"Update descriptions, full label sets, or guarded edits one issue at a time.",
+		)
+	}
+	var anyCompleted, anyFailed, anyUnknown bool
+	var firstErr *clierr.Error
+	machine := rt.Root.JSON || rt.Root.JSONL
+
+	for i, id := range c.IDs {
+		if rt.DispatchCtx.Err() != nil {
+			for _, rem := range c.IDs[i:] {
+				if machine {
+					_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
+				}
+			}
+			break
+		}
+		resData, eff, err := c.executeOne(rt, id)
+		rt.recordEffect(eff)
+		if err != nil {
+			ce := clierr.As(err)
+			ce.Effect = clierr.MergeEffect(ce.Effect, eff)
+			if firstErr == nil {
+				firstErr = ce
+			}
+			ep := ce.Envelope().Error
+			if ce.Effect == clierr.EffectUnknown {
+				anyUnknown = true
+				if machine {
+					_ = emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: "unknown", Effect: clierr.EffectUnknown, Error: &ep})
+					for _, rem := range c.IDs[i+1:] {
+						_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
+					}
+				} else {
+					_, _ = fmt.Fprintf(rt.Stderr, "%s: unknown (%s); stopping remaining %d item(s)\n", id, ce.Message, len(c.IDs)-i-1)
+				}
+				return &rawExitError{code: 7}
+			}
+			anyFailed = true
+			if machine {
+				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: "failed", Effect: ce.Effect, Error: &ep})
+			} else {
+				_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", id, ce.Message)
+			}
+			continue
+		}
+		anyCompleted = true
+		if machine {
+			// Flush receipt BEFORE dispatching the next issue's mutation.
+			if wErr := emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: "completed", Effect: eff, Data: resData}); wErr != nil {
+				return wErr
+			}
+		} else if !rt.Root.Quiet {
+			_, _ = fmt.Fprintf(rt.Stdout, "%s: %s\n", id, eff)
+		}
+	}
+	if anyUnknown {
+		return &rawExitError{code: 7}
+	}
+	if anyFailed {
+		if anyCompleted || rt.effect == clierr.EffectApplied {
+			return &rawExitError{code: 8}
+		}
+		if machine {
+			return &rawExitError{code: firstErr.ExitCode()}
+		}
+		return firstErr
+	}
+	return nil
+}
+
+func (c *IssueUpdateCmd) runSingle(rt *Runtime, id string, asJSONL bool) error {
+	if asJSONL {
+		data, eff, err := c.executeOne(rt, id)
+		rt.recordEffect(eff)
+		if err != nil {
+			ce := clierr.As(err)
+			ce.Effect = clierr.MergeEffect(ce.Effect, eff)
+			ep := ce.Envelope().Error
+			status := "failed"
+			if ce.Effect == clierr.EffectUnknown {
+				status = "unknown"
+			}
+			_ = emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: status, Effect: ce.Effect, Error: &ep})
+			return &rawExitError{code: ce.ExitCode()}
+		}
+		return emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: "completed", Effect: eff, Data: data})
+	}
+	return c.runSingleStandard(rt, id)
+}
+
+func (c *IssueUpdateCmd) executeOne(rt *Runtime, id string) (map[string]any, clierr.Effect, error) {
+	var capture bytes.Buffer
+	subRT := *rt
+	subRT.Stdout = &capture
+	subRT.Root = &Root{JSON: true, Workspace: rt.Root.Workspace, Timeout: rt.Root.Timeout}
+	subRT.effect = clierr.EffectNone
+	subRT.Fields = nil
+	err := c.runSingleStandard(&subRT, id)
+	if err != nil {
+		return nil, subRT.effect, err
+	}
+	var env struct {
+		Effect clierr.Effect  `json:"effect"`
+		Data   map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(capture.Bytes(), &env)
+	return env.Data, env.Effect, nil
+}
+
+func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	hasTitle := hasFlag(rt.Args, "--title")
 	hasBody := hasFlag(rt.Args, "--body")
 	hasBodyFile := hasFlag(rt.Args, "--body-file")
 	hasReplaceOld := hasFlag(rt.Args, "--replace-old")
 	hasReplaceNew := hasFlag(rt.Args, "--replace-new")
-	hasPriority := hasFlag(rt.Args, "--priority")
+	hasPriority := hasFlag(rt.Args, "--priority") || hasFlag(rt.Args, "-p")
 	hasEstimate := hasFlag(rt.Args, "--estimate")
 	hasDueDate := hasFlag(rt.Args, "--due-date")
 	hasState := hasFlag(rt.Args, "--state")
@@ -423,8 +673,21 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 	hasBaseFile := hasFlag(rt.Args, "--base-file")
 
 	// 1. Validate all local flag mutex rules before claiming auth or network.
-	if hasBody && hasBodyFile {
-		return clierr.Validation("Cannot combine `--body` and `--body-file`.", "")
+	bodyModes := 0
+	if hasBody {
+		bodyModes++
+	}
+	if hasBodyFile {
+		bodyModes++
+	}
+	if c.Edit {
+		bodyModes++
+	}
+	if bodyModes > 1 {
+		return clierr.Validation("Use only one of `--body`, `--body-file`, or `--edit`.", "")
+	}
+	if c.Edit && (rt.Root.JSON || rt.Root.JSONL) {
+		return clierr.Validation("`--edit` cannot be used with `--json` or `--jsonl`.", "Provide `--body` or `--body-file` instead.")
 	}
 	if hasReplaceOld != hasReplaceNew {
 		return clierr.Validation("`--replace-old` and `--replace-new` must be specified together.", "")
@@ -432,8 +695,8 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 	if hasReplaceOld && c.ReplaceOld == "" {
 		return clierr.Validation("`--replace-old` must not be empty.", "")
 	}
-	if hasReplaceOld && (hasBody || hasBodyFile) {
-		return clierr.Validation("Cannot combine `--replace-old`/`--replace-new` with `--body` or `--body-file`.", "")
+	if hasReplaceOld && bodyModes > 0 {
+		return clierr.Validation("Cannot combine `--replace-old`/`--replace-new` with `--body`, `--body-file`, or `--edit`.", "")
 	}
 	if hasLabel && (hasAddLabel || hasRemoveLabel) {
 		return clierr.Validation("Cannot combine `--label` (full replacement) with `--add-label` or `--remove-label`.", "")
@@ -523,9 +786,9 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 		}
 	}
 
-	// Full long-text or full collection replacement requires an explicit guard.
-	fullBodyChange := hasBody || hasBodyFile
-	if fullBodyChange && !c.Unprotected && !hasBaseFile && ifMatchMap["description"] == "" {
+	// Full long-text or full collection replacement requires an explicit guard (unless --edit captures the pre-edit snapshot).
+	fullBodyChange := hasBody || hasBodyFile || c.Edit
+	if (hasBody || hasBodyFile) && !c.Unprotected && !hasBaseFile && ifMatchMap["description"] == "" {
 		return clierr.Validation(
 			"Updating `description` requires `--if-match description=<token>`, `--base-file <path|->`, or `--unprotected`.",
 			"Read the issue first with `linear issue get <id> --json` and pass `meta.hashes.description` to `--if-match`.",
@@ -587,7 +850,7 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 	}
 
 	// 2. Initial narrow read.
-	snap, err := fetchIssueSnapshot(rt.InflightCtx, client, c.ID)
+	snap, err := fetchIssueSnapshot(rt.InflightCtx, client, targetID)
 	if err != nil {
 		return err
 	}
@@ -595,8 +858,23 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 		return err
 	}
 
-	// 3. Resolve named references (triggers mandatory final narrow read afterwards).
+	// 3. Resolve named references or editor session (triggers mandatory final narrow read afterwards).
 	didLookup := false
+	if c.Edit {
+		initial := ""
+		if snap.Record.Description != nil {
+			initial = *snap.Record.Description
+		}
+		if !c.Unprotected && !hasBaseFile && ifMatchMap["description"] == "" {
+			ifMatchMap["description"] = snap.descriptionToken()
+		}
+		edited, _, eErr := readTextInput(rt, "body", false, "", false, "", true, initial)
+		if eErr != nil {
+			return eErr
+		}
+		desiredBody = edited
+		didLookup = true
+	}
 	targetTeamID := ""
 	if snap.Record.Team != nil {
 		targetTeamID = snap.Record.Team.ID

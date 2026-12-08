@@ -35,7 +35,7 @@ type BuildInfo struct {
 	BuiltAt string
 }
 
-// Root defines global options and Slice 1 subcommands.
+// Root defines global options and all 53 canonical v2 leaves (52 excluding `usage`).
 type Root struct {
 	Workspace string `name:"workspace" help:"Use saved credentials for this workspace slug."`
 	JSON      bool   `name:"json" short:"j" help:"Emit machine-readable JSON."`
@@ -48,11 +48,23 @@ type Root struct {
 	NoPager   bool   `name:"no-pager" help:"Disable output paging (accepted as no-op when no pager is active)."`
 	ShowVer   bool   `name:"version" help:"Print linear version and exit."`
 
-	Version   VersionCmd   `cmd:"" help:"Show CLI version and contract metadata."`
-	RateLimit RateLimitCmd `cmd:"rate-limit" help:"Inspect current API rate-limit status (omits identifier)."`
-	Auth      AuthCmd      `cmd:"" help:"Manage credentials and inspect active identity."`
-	API       APICmd       `cmd:"" help:"Execute a raw GraphQL query or mutation."`
-	Issue     IssueCmd     `cmd:"" help:"Read and update Linear issues."`
+	Issue      IssueCmd      `cmd:"" help:"Read, search, create, update, and manage Linear issues."`
+	Favorite   FavoriteCmd   `cmd:"" help:"List, add, and remove issue and project favorites."`
+	Project    ProjectCmd    `cmd:"" help:"List, inspect, and update projects."`
+	Initiative InitiativeCmd `cmd:"" help:"List, inspect, and update initiatives."`
+	Document   DocumentCmd   `cmd:"" help:"List, inspect, create, and update documents."`
+	Team       TeamCmd       `cmd:"" help:"List teams and workflow states."`
+	User       UserCmd       `cmd:"" help:"List workspace users."`
+	Label      LabelCmd      `cmd:"" help:"List issue labels."`
+	Auth       AuthCmd       `cmd:"" help:"Manage credentials and inspect active identity."`
+	Schema     SchemaCmd     `cmd:"" help:"Inspect embedded or live Linear GraphQL schema."`
+	API        APICmd        `cmd:"" help:"Execute a raw GraphQL query or mutation."`
+	Guide      GuideCmd      `cmd:"" help:"Read embedded Linear CLI workflow guides."`
+	Usage      UsageCmd      `cmd:"" help:"Inspect live command capability metadata."`
+	Upload     UploadCmd     `cmd:"" help:"Upload a local file via presigned URL."`
+	Download   DownloadCmd   `cmd:"" help:"Download a Linear-hosted asset."`
+	Version    VersionCmd    `cmd:"" help:"Show CLI version and contract metadata."`
+	RateLimit  RateLimitCmd  `cmd:"rate-limit" help:"Inspect current API rate-limit status (omits identifier)."`
 }
 
 // Runtime holds per-invocation I/O, lifecycle contexts, and resolved clients.
@@ -68,6 +80,7 @@ type Runtime struct {
 	BaseEnv     config.EnvLookup
 	Backend     keyring.Backend
 	Root        *Root
+	KongApp     *kong.Node
 	HasWSFlag   bool
 	Timeout     time.Duration
 	Fields      []string
@@ -305,6 +318,38 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 	}
 
 	if pErr != nil {
+		var pe *kong.ParseError
+		if errors.As(pErr, &pe) && strings.HasPrefix(pErr.Error(), "expected one of ") && root.JSON {
+			groupPath := selectedGroupPath(pe.Context)
+			rt := &Runtime{
+				Build:       build,
+				Args:        args,
+				Cwd:         cwd,
+				Stdin:       stdin,
+				Stdout:      stdout,
+				Stderr:      stderr,
+				StdoutTTY:   stdoutTTY,
+				StdinGuard:  output.NewStdinGuard(stdin),
+				BaseEnv:     os.LookupEnv,
+				Root:        root,
+				KongApp:     parser.Model.Node,
+				HasWSFlag:   hasFlag(args, "--workspace"),
+				Timeout:     graphql.DefaultTimeout,
+				DispatchCtx: dispatchCtx,
+				InflightCtx: inflightCtx,
+				SignalCode:  func() int { return int(sigCode.Load()) },
+				effect:      clierr.EffectNone,
+				jsonMode:    true,
+				debug:       debug,
+			}
+			if gErr := rt.validateGlobalFlags(); gErr != nil {
+				return emitError(stdout, stderr, clierr.As(gErr), true, stdoutTTY, debug)
+			}
+			if err := emitUsageForPath(rt, groupPath); err != nil {
+				return emitError(stdout, stderr, clierr.As(err), true, stdoutTTY, debug)
+			}
+			return 0
+		}
 		ce := clierr.Validation(pErr.Error(), "Run `linear --help` or `<command> --help` to see valid usage.")
 		return emitError(stdout, stderr, ce, wantJSON, stdoutTTY, debug)
 	}
@@ -325,6 +370,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		StdinGuard:  output.NewStdinGuard(stdin),
 		BaseEnv:     os.LookupEnv,
 		Root:        root,
+		KongApp:     parser.Model.Node,
 		HasWSFlag:   hasFlag(args, "--workspace"),
 		Timeout:     graphql.DefaultTimeout,
 		DispatchCtx: dispatchCtx,
@@ -428,6 +474,19 @@ func wantsJSONFromArgs(args []string) bool {
 	return false
 }
 
+func selectedGroupPath(kctx *kong.Context) []string {
+	if kctx == nil {
+		return nil
+	}
+	var out []string
+	for _, p := range kctx.Path {
+		if p.Command != nil {
+			out = append(out, p.Command.Name)
+		}
+	}
+	return out
+}
+
 func isRawAPICommand(cmd string) bool {
 	return cmd == "api" || strings.HasPrefix(cmd, "api ")
 }
@@ -450,16 +509,39 @@ func normalizeLiteralFlagValues(args []string) []string {
 	knownFlags := map[string]bool{
 		"-h": true, "--help": true, "-j": true, "--json": true, "--jsonl": true,
 		"-q": true, "--quiet": true, "-o": true, "--output": true, "--spill": true,
+		"-p": true, "-y": true,
 		"--fields": true, "--timeout": true, "--no-pager": true, "--workspace": true,
 		"--version": true, "--unprotected": true, "--if-match": true, "--base-file": true,
 		"--expect": true, "--expect-field": true, "--include-values": true, "--yes": true,
-		"--body": true, "--body-file": true, "--title": true, "--priority": true,
-		"--estimate": true, "--due-date": true, "--state": true, "--assignee": true,
-		"--team": true, "--project": true, "--parent": true, "--milestone": true,
-		"--cycle": true, "--label": true, "--add-label": true, "--remove-label": true,
-		"--unassign": true, "--clear-estimate": true, "--clear-due-date": true,
+		"--body": true, "--body-file": true, "--title": true, "--subtitle": true,
+		"--name": true, "--description": true, "--description-file": true,
+		"--content": true, "--content-file": true, "--edit": true,
+		"--priority": true, "--estimate": true, "--due-date": true,
+		"--start-date": true, "--target-date": true, "--status": true,
+		"--lead": true, "--owner": true, "--color": true, "--icon": true,
+		"--state": true, "--state-type": true, "--assignee": true,
+		"--team": true, "--add-team": true, "--remove-team": true, "--all-teams": true,
+		"--project": true, "--issue": true, "--initiative": true,
+		"--parent": true, "--milestone": true, "--cycle": true,
+		"--label": true, "--add-label": true, "--remove-label": true,
+		"--unassign": true, "--unassigned": true, "--clear-estimate": true,
+		"--clear-due-date": true, "--clear-start-date": true, "--clear-target-date": true,
 		"--clear-project": true, "--clear-parent": true, "--clear-milestone": true,
-		"--clear-cycle": true, "--replace-old": true, "--replace-new": true,
+		"--clear-cycle": true, "--clear-lead": true, "--clear-owner": true,
+		"--clear-color": true, "--clear-icon": true,
+		"--replace-old": true, "--replace-new": true, "--quoted-text": true,
+		"--allow-anchor-loss": true, "--no-use-default-template": true,
+		"--permanent": true, "--public": true, "--content-type": true, "--filename": true,
+		"--metadata": true, "--resolving-comment": true,
+		"--id": true, "--id-file": true, "--url": true, "--url-file": true,
+		"--include": true, "--full": true, "--web": true, "--filter": true,
+		"--limit": true, "--all": true, "--sort": true, "--updated-since": true,
+		"--include-archived": true, "--include-disabled": true, "--with-teams": true,
+		"--search-comments": true, "--type": true, "--folder": true,
+		"--vars": true, "--operation-name": true, "--paginate": true,
+		"--live": true, "--unauthenticated": true,
+		"--list": true, "--toc": true, "--section": true, "--summary": true,
+		"--key-stdin": true, "--plaintext": true,
 	}
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
