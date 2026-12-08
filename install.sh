@@ -82,7 +82,7 @@ trap 'cleanup >/dev/null 2>&1' EXIT
 trap fail HUP INT TERM
 
 valid_version() {
-  [[ "$1" =~ ^0\.0\.(0|[1-9][0-9]*)-g[0-9a-f]{7}(-pre(\.[1-9][0-9]*)?)?$ ]]
+  [[ "$1" =~ ^0\.0\.(0|[1-9][0-9]*)-g[0-9a-f]{7}(-pre)?$ ]]
 }
 
 at_least() {
@@ -94,15 +94,13 @@ at_least() {
   elif [[ "$actual" != "$required" ]]; then
     [[ "$actual" > "$required" ]]
   else
-    local base_a="${1%-pre*}" base_r="${2%-pre*}"
+    local base_a="${1%-pre}" base_r="${2%-pre}"
     if [[ "$base_a" != "$base_r" ]]; then
       [[ ! "$base_a" < "$base_r" ]]
     elif [[ "$1" == "$base_a" ]]; then
       return 0
-    elif [[ "$2" == "$base_r" ]]; then
-      return 1
     else
-      [[ ! "$1" < "$2" ]]
+      [[ "$2" != "$base_r" ]]
     fi
   fi
 }

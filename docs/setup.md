@@ -48,7 +48,7 @@ if ! (
     retries=$((retries + 1))
   done
   report="$(bash "$installer" --strict 2>&1)" || :
-  if [[ "$report" =~ ^Linear\ CLI\ installed\ version=0\.0\.[0-9]+-g[0-9a-f]{7}\ retries=[0-9]+\ elapsed=[0-9]+s$ ||
+  if [[ "$report" =~ ^Linear\ CLI\ installed\ version=0\.0\.[0-9]+-g[0-9a-f]{7}(-pre)?\ retries=[0-9]+\ elapsed=[0-9]+s$ ||
         "$report" =~ ^WARN:\ Linear\ CLI\ failed\ phase=[a-z-]+\ stage=[a-z-]+\ curl_exit=(none|[0-9]+)\ retries=[0-9]+\ elapsed=[0-9]+s\;\ continuing\ setup$ ]]; then
     printf '%s bootstrap_retries=%s total_elapsed=%ss\n' "$report" "$retries" "$((SECONDS - bootstrap_started))" >&2
   else
