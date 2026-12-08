@@ -694,3 +694,132 @@ Deno.test("installer supports platform aliases, login files and raised minimum a
     })
   }
 })
+
+Deno.test("installer pins an explicit version without resolving latest and supports rollback", async () => {
+  const f = await fixture()
+  try {
+    await f.release(next)
+    assertEquals(
+      await f.run(
+        { TEST_TAG: next, FAILURE: "latest" },
+        ["--strict", "--version", next],
+      ),
+      { code: 0, stderr: success(next) },
+    )
+    assertEquals(
+      await f.run(
+        { TEST_TAG: next, LINEAR_VERSION: next, FAILURE: "latest" },
+        ["--strict"],
+      ),
+      { code: 0, stderr: success(next) },
+    )
+    await f.release(minimum)
+    assertEquals(
+      await f.run(
+        { TEST_TAG: minimum, LINEAR_VERSION: next, FAILURE: "latest" },
+        ["--strict", "--version", minimum],
+      ),
+      { code: 0, stderr: success(minimum) },
+    )
+    const version = await new Deno.Command(f.binary, { args: ["--version"] })
+      .output()
+    assertEquals(decoder.decode(version.stdout), `linear ${minimum}\n`)
+    const requests = (await Deno.readTextFile(join(f.root, "requests")))
+      .trim().split("\n")
+    assertEquals(requests.length, 6)
+    for (const line of requests) {
+      assert(!line.endsWith(`${origin}/latest`), line)
+    }
+    assert(requests[0].endsWith(`${origin}/download/${next}/${archive}`))
+    assert(
+      requests[1].endsWith(`${origin}/download/${next}/${archive}.sha256`),
+    )
+    assert(requests[4].endsWith(`${origin}/download/${minimum}/${archive}`))
+    assert(
+      requests[5].endsWith(`${origin}/download/${minimum}/${archive}.sha256`),
+    )
+  } finally {
+    await f.cleanup()
+  }
+})
+
+Deno.test("installer rejects invalid, below-minimum and missing pinned versions", async (t) => {
+  const cases: Array<{
+    name: string
+    env?: Record<string, string>
+    args: string[]
+    stage: string
+    curl?: string
+    expectedRequests?: number
+  }> = [
+    { name: "missing-arg", args: ["--version"], stage: "arguments" },
+    {
+      name: "invalid-arg",
+      args: ["--version", "v1.0.0"],
+      stage: "arguments",
+    },
+    {
+      name: "empty-env",
+      env: { LINEAR_VERSION: "" },
+      args: [],
+      stage: "arguments",
+    },
+    {
+      name: "invalid-env",
+      env: { LINEAR_VERSION: "not-a-tag" },
+      args: [],
+      stage: "arguments",
+    },
+    {
+      name: "below-floor",
+      args: ["--version", "0.0.1794558299-gfffffff"],
+      stage: "minimum-version",
+    },
+    {
+      name: "below-min-version",
+      args: ["--version", minimum, "--min-version", next],
+      stage: "minimum-version",
+    },
+    {
+      name: "missing-release-404",
+      env: { FAILURE: "http404", TEST_TAG: next },
+      args: ["--version", next],
+      stage: "archive-download",
+      curl: "22",
+      expectedRequests: 1,
+    },
+  ]
+  for (const item of cases) {
+    await t.step(item.name, async () => {
+      const f = await fixture()
+      try {
+        const profileBefore = await Deno.readTextFile(f.profile)
+        for (const strict of [false, true]) {
+          const result = await f.run(
+            item.env ?? {},
+            strict ? ["--strict", ...item.args] : item.args,
+          )
+          assertEquals(result.code, strict ? 1 : 0)
+          assertEquals(
+            result.stderr,
+            warning(item.stage, item.curl ?? "none", 0),
+          )
+          assertEquals(await Deno.readFile(f.binary), f.old)
+          assertEquals(await Deno.readTextFile(f.profile), profileBefore)
+        }
+        if (item.expectedRequests == null) {
+          assertEquals(await exists(join(f.root, "requests")), false)
+        } else {
+          const requests = (await Deno.readTextFile(join(f.root, "requests")))
+            .trim().split("\n")
+          assertEquals(requests.length, item.expectedRequests * 2)
+          for (const line of requests) {
+            assert(!line.endsWith(`${origin}/latest`), line)
+          }
+        }
+      } finally {
+        await f.cleanup()
+      }
+    })
+  }
+})
