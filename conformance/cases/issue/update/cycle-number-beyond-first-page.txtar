@@ -4,7 +4,6 @@ A cycle number is found even when the team has more cycles than one page.
 -- run --
 linear issue update --unprotected ENG-123 --cycle 1
 -- stdout --
-✓ Updated issue ENG-123: Existing issue
-https://linear.app/kadoraba/issue/ENG-123/existing-issue
+Updated ENG-123: Existing issue
 -- state.json --
 {"Issue": [{"identifier": "ENG-123", "cycle": "1d000000-0000-4000-8000-000000000001"}]}

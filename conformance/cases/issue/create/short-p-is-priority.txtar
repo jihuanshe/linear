@@ -2,10 +2,9 @@
 -- seed.json --
 {"Issue": [{"id": "1a000000-0000-4000-8000-000000000220", "identifier": "ENG-220", "title": "Parent Issue"}]}
 -- run --
-linear issue create --title "Test priority flag" --team ENG -p 2 --parent ENG-220 --no-interactive
+linear issue create --title "Test priority flag" --team ENG -p 2 --parent ENG-220
 -- stdout --
-✓ Created issue ENG-221: Test priority flag
-https://linear.app/kadoraba/issue/ENG-221/test-priority-flag
+Created ENG-221: Test priority flag
 -- mutations.json --
 {"issueCreate": 1}
 -- state.json --

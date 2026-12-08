@@ -667,6 +667,26 @@ const projectUpdate: RootField = ({ id, input }, ctx) => {
   return payload(ctx, "project", project)
 }
 
+const projectAddLabel: RootField = ({ id, labelId }, ctx) => {
+  const project = lookup(ctx, "Project", String(id), ["slugId"])
+  const label = lookup(ctx, "ProjectLabel", String(labelId))
+  const labels = new Set((project.labels as string[] | undefined) ?? [])
+  labels.add(label.id)
+  project.labels = [...labels]
+  touch(ctx, project)
+  return payload(ctx, "project", project)
+}
+
+const projectRemoveLabel: RootField = ({ id, labelId }, ctx) => {
+  const project = lookup(ctx, "Project", String(id), ["slugId"])
+  const label = lookup(ctx, "ProjectLabel", String(labelId))
+  project.labels = ((project.labels as string[] | undefined) ?? []).filter(
+    (existing) => existing !== label.id,
+  )
+  touch(ctx, project)
+  return payload(ctx, "project", project)
+}
+
 // ---------------------------------------------------------------------------
 // Initiative
 
@@ -877,6 +897,8 @@ export function rootValue(): Record<string, RootField> {
     issueUpdate,
     issueDelete,
     projectUpdate,
+    projectAddLabel,
+    projectRemoveLabel,
     initiativeUpdate,
     documentCreate,
     documentUpdate,

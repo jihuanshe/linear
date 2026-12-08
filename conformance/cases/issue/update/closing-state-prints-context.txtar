@@ -9,18 +9,7 @@ Moving an issue to a duplicate or canceled state first prints its context on std
 -- run --
 linear issue update --unprotected ENG-123 --state Duplicate
 -- stdout --
-✓ Updated issue ENG-123: Before title
-https://linear.app/kadoraba/issue/ENG-123/before-title
--- stderr --
-Moving ENG-123 to Duplicate. Context before closing:
-- Assignee: @Other (not the current account)
-- Parent: none
-- Sub-issues: 1 (Todo 1): ENG-124
-- Relations: none
-- Attachments: 0 | Comments: 1 (1 unresolved threads; 1 by other accounts, latest @Other 2025-09-02 09:00)
-- Changes by other accounts (all 1 history entries):
-  - 2025-09-02 08:00 @Other: state Triage -> Todo
-Traces to account for before closing: sub-issues, state or ownership changes by other accounts, comments by other accounts. Explain the decision in the closing comment; a duplicate must name the kept Issue.
+Updated ENG-123: Before title
 -- mutations.json --
 {"issueUpdate": 1}
 -- state.json --

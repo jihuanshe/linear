@@ -5,10 +5,9 @@ A milestone given by name is resolved within the given project.
   {"id": "1f000000-0000-4000-8000-000000000001", "name": "Phase 1", "project": "1e000000-0000-4000-8000-000000000001"},
   {"id": "1f000000-0000-4000-8000-000000000002", "name": "Phase 2", "project": "1e000000-0000-4000-8000-000000000001"}]}
 -- run --
-linear issue create --title "Test milestone feature" --team ENG --project "My Project" --milestone "Phase 1" --no-interactive
+linear issue create --title "Test milestone feature" --team ENG --project "My Project" --milestone "Phase 1"
 -- stdout --
-✓ Created issue ENG-1: Test milestone feature
-https://linear.app/kadoraba/issue/ENG-1/test-milestone-feature
+Created ENG-1: Test milestone feature
 -- mutations.json --
 {"issueCreate": 1}
 -- state.json --
