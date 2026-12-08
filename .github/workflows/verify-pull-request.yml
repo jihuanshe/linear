@@ -261,6 +261,7 @@ jobs:
             v2-slice1/issue-get-and-update
             v2-slice2/issue-list-batch-and-filter
             v2-slice2/issue-writes-comments-relations
+            v2-slice2/issue-closing-context
             favorite/unified
             project/project-crud
             initiative/initiative-crud
@@ -273,7 +274,7 @@ jobs:
           done < <(
             python3 -c 'import json; d=json.load(open("conformance/v2-triage.json")); print("\n".join(sorted(c["case"].removesuffix(".txtar") for c in d["cases"] if c.get("bucket")=="keep")))'
           )
-          echo "Running ${#suites[@]} conformance suites (13 v2 + triage keep)..."
+          echo "Running ${#suites[@]} conformance suites (14 v2 + triage keep)..."
           for suite in "${suites[@]}"; do
             deno run --allow-all conformance/runner/main.ts \
               --binary "$PWD/outputs/conformance/linear" \

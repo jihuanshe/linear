@@ -3,8 +3,8 @@
   "baselineCommit": "b1ddffa",
   "totalCases": 223,
   "summary": {
-    "keep": 21,
-    "rewrite": 138,
+    "keep": 19,
+    "rewrite": 140,
     "drop": 28,
     "fault": 36,
     "live": 18,
@@ -2311,13 +2311,16 @@
     },
     {
       "case": "issue/update/closing-state-prints-context.txtar",
-      "bucket": "keep",
+      "bucket": "rewrite",
       "targetSlice": "slice-2b",
       "live": false,
       "slow": false,
       "faults": false,
       "tty": false,
-      "reasons": []
+      "reasons": [
+        "v2-explicit-closing-context"
+      ],
+      "notes": "Contract 2 keeps `issue update` stderr clean on closing states; explicit pre-closing inspection moved to `linear issue get <id> --include context` (covered by v2-slice2/issue-closing-context.txtar)."
     },
     {
       "case": "issue/update/cycle-errors.txtar",
@@ -2455,13 +2458,16 @@
     },
     {
       "case": "issue/update/non-closing-state-skips-context.txtar",
-      "bucket": "keep",
+      "bucket": "rewrite",
       "targetSlice": "slice-2b",
       "live": false,
       "slow": false,
       "faults": false,
       "tty": false,
-      "reasons": []
+      "reasons": [
+        "v2-explicit-closing-context"
+      ],
+      "notes": "Contract 2 keeps `issue update` stderr clean on closing states; explicit pre-closing inspection moved to `linear issue get <id> --include context` (covered by v2-slice2/issue-closing-context.txtar)."
     },
     {
       "case": "issue/update/project-and-milestone.txtar",

@@ -106,10 +106,16 @@ jobs:
 
       - name: Set release version
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           timestamp="$(git show -s --format=%ct "$GITHUB_SHA")"
           built_at="$(git show -s --format=%cI "$GITHUB_SHA")"
           version="0.0.${timestamp}-g${GITHUB_SHA::7}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$INPUT_PRERELEASE" == "true" ]]; then
+            version="${version}-pre"
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "BUILT_AT=$built_at" >> "$GITHUB_ENV"
 
@@ -227,9 +233,15 @@ jobs:
 
       - name: Set release version
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           timestamp="$(git show -s --format=%ct "$GITHUB_SHA")"
           version="0.0.${timestamp}-g${GITHUB_SHA::7}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$INPUT_PRERELEASE" == "true" ]]; then
+            version="${version}-pre"
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Download release assets

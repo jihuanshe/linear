@@ -59,11 +59,19 @@ API_DELETIONS = {
 }
 
 
-def wait_for_visible_state(check: Callable[[], bool], message: str) -> None:
-    for attempt in range(5):
+def wait_for_visible_state(
+    check: Callable[[], bool], message: str, *, consecutive: int = 1
+) -> None:
+    streak = 0
+    max_attempts = 5 + (consecutive - 1) * 3
+    for attempt in range(max_attempts):
         if check():
-            return
-        if attempt < 4:
+            streak += 1
+            if streak >= consecutive:
+                return
+        else:
+            streak = 0
+        if attempt < max_attempts - 1:
             time.sleep(0.5)
     raise AssertionError(message)
 
@@ -254,16 +262,24 @@ class LiveRun:
         require(kind in data.get("data", {}), f"oracle response omitted {kind}")
         return data["data"][kind]
 
-    def verify(self, kind: str, object_id: str, expected: dict) -> dict:
+    def verify(
+        self, kind: str, object_id: str, expected: dict, *, consecutive: int = 1
+    ) -> dict:
         actual = None
-        for attempt in range(4):
+        streak = 0
+        max_attempts = 4 + (consecutive - 1) * 3
+        for attempt in range(max_attempts):
             actual = self.read(kind, object_id)
             if actual and all(
                 actual.get(key) == value for key, value in expected.items()
             ):
-                return actual
-            if attempt < 3:
-                time.sleep(0.4 * (attempt + 1))
+                streak += 1
+                if streak >= consecutive:
+                    return actual
+            else:
+                streak = 0
+            if attempt < max_attempts - 1:
+                time.sleep(0.4 * min(attempt + 1, 3))
         raise AssertionError(
             f"{kind} {object_id}: expected {expected!r}, actual {actual!r}"
         )
@@ -798,6 +814,7 @@ class LiveRun:
                     ).document()["nodes"]
                 ),
                 "favorited issue missing or lacks createdAt",
+                consecutive=2,
             )
             s.run(
                 "favorite", "add", issue["identifier"], "--json", may_write=True
@@ -1084,7 +1101,12 @@ class LiveRun:
                 "--json",
                 may_write=True,
             ).write()
-            self.verify("project", project["id"], {"content": body + "\n\nProject v2"})
+            self.verify(
+                "project",
+                project["id"],
+                {"content": body + "\n\nProject v2"},
+                consecutive=2,
+            )
             s.run(
                 "project",
                 "update",

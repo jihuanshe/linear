@@ -145,7 +145,7 @@ issue_create_assign_self = "never"
 
 - `team_key`（`LINEAR_TEAM_KEY`）：团队可读 key（如 `ENG`），不是团队 UUID。
 - `issue_sort`（`LINEAR_ISSUE_SORT`）：`manual`、`priority`、`created`、`updated`、`state`。
-- `issue_create_assign_self`（`LINEAR_ISSUE_CREATE_ASSIGN_SELF`）：`always` 或 `never`。
+- `issue_create_assign_self`（`LINEAR_ISSUE_CREATE_ASSIGN_SELF`）：`always`、`never` 或 `auto`（非交互模式下 `auto` 不强制分配给自己）。
 
 显式非法值报错，不按未设置处理。
 

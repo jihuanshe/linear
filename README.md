@@ -105,7 +105,7 @@ linear issue update ENG-123 --base-file original.json --state "In Progress"
 
 ```bash
 NO_COLOR=1 linear issue get ENG-123 --json >issue.json 2>error.log
-jq -e '.organization.id and .issue.id' issue.json >/dev/null
+jq -e '.meta.organization.id and .data.id' issue.json >/dev/null
 ```
 
 ## 按任务查入口
