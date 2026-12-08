@@ -17,9 +17,9 @@ import (
 
 func TestUTF16LEWindowsBlobInterop(t *testing.T) {
 	cases := []struct {
-		name     string
-		input    string
-		wantHex  string // NUL-free little-endian UTF-16 matching v1 src/keyring/windows.ts
+		name    string
+		input   string
+		wantHex string // NUL-free little-endian UTF-16 matching v1 src/keyring/windows.ts
 	}{
 		{
 			name:    "ascii api key",

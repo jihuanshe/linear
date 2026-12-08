@@ -1,0 +1,527 @@
+// Package cli implements the Kong command tree and shared invocation
+// lifecycle for jihuanshe/linear v2 (contract: 2).
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/alecthomas/kong"
+	"github.com/jihuanshe/linear/internal/auth"
+	"github.com/jihuanshe/linear/internal/clierr"
+	"github.com/jihuanshe/linear/internal/config"
+	"github.com/jihuanshe/linear/internal/graphql"
+	"github.com/jihuanshe/linear/internal/keyring"
+	"github.com/jihuanshe/linear/internal/output"
+)
+
+const Distribution = "jihuanshe/linear"
+const ContractVersion = 2
+
+// BuildInfo holds release metadata injected via -ldflags.
+type BuildInfo struct {
+	Version string
+	Commit  string
+	BuiltAt string
+}
+
+// Root defines global options and Slice 1 subcommands.
+type Root struct {
+	Workspace string `name:"workspace" help:"Use saved credentials for this workspace slug."`
+	JSON      bool   `name:"json" short:"j" help:"Emit machine-readable JSON."`
+	JSONL     bool   `name:"jsonl" help:"Emit streaming newline-delimited JSON (where supported)."`
+	Quiet     bool   `name:"quiet" short:"q" help:"Emit minimal output."`
+	Fields    string `name:"fields" help:"Comma-separated dot paths to project from JSON output."`
+	Output    string `name:"output" short:"o" help:"Write output directly to this file (stdout stays empty)."`
+	Spill     string `name:"spill" help:"Write output into a 0700/0600 file in this directory and print {path,bytes,sha256}."`
+	Timeout   string `name:"timeout" help:"Logical request timeout duration (e.g. 30s, 2m). Default 60s."`
+	NoPager   bool   `name:"no-pager" help:"Disable output paging (accepted as no-op when no pager is active)."`
+	ShowVer   bool   `name:"version" help:"Print linear version and exit."`
+
+	Version   VersionCmd   `cmd:"" help:"Show CLI version and contract metadata."`
+	RateLimit RateLimitCmd `cmd:"rate-limit" help:"Inspect current API rate-limit status (omits identifier)."`
+	Auth      AuthCmd      `cmd:"" help:"Manage credentials and inspect active identity."`
+	API       APICmd       `cmd:"" help:"Execute a raw GraphQL query or mutation."`
+	Issue     IssueCmd     `cmd:"" help:"Read and update Linear issues."`
+}
+
+// Runtime holds per-invocation I/O, lifecycle contexts, and resolved clients.
+type Runtime struct {
+	Build       BuildInfo
+	Args        []string
+	Cwd         string
+	Stdin       io.Reader
+	Stdout      io.Writer
+	Stderr      io.Writer
+	StdoutTTY   bool
+	StdinGuard  *output.StdinGuard
+	BaseEnv     config.EnvLookup
+	Backend     keyring.Backend
+	Root        *Root
+	HasWSFlag   bool
+	Timeout     time.Duration
+	Fields      []string
+	DispatchCtx context.Context
+	InflightCtx context.Context
+	SignalCode  func() int
+
+	cfg       *config.Config
+	dotEnv    map[string]string
+	principal *auth.Principal
+	client    *graphql.Client
+	effect    clierr.Effect
+	jsonMode  bool
+	debug     bool
+}
+
+func (rt *Runtime) recordEffect(eff clierr.Effect) {
+	rt.effect = clierr.MergeEffect(rt.effect, eff)
+}
+
+func (rt *Runtime) outputOptions(disallowDisk bool) output.Options {
+	return output.Options{
+		Pretty:       rt.StdoutTTY,
+		Fields:       rt.Fields,
+		OutputPath:   rt.Root.Output,
+		SpillDir:     rt.Root.Spill,
+		DisallowDisk: disallowDisk,
+	}
+}
+
+func (rt *Runtime) mergedEnv(key string) (string, bool) {
+	if v, ok := rt.BaseEnv(key); ok {
+		return v, true
+	}
+	if rt.dotEnv != nil {
+		if v, ok := rt.dotEnv[key]; ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func (rt *Runtime) loadConfig() (*config.Config, error) {
+	if rt.cfg != nil {
+		return rt.cfg, nil
+	}
+	cfg, dotEnv, err := config.Load(rt.Cwd, rt.BaseEnv)
+	if err != nil {
+		return nil, err
+	}
+	rt.cfg = cfg
+	rt.dotEnv = dotEnv
+	rt.debug = cfg.Debug
+	return cfg, nil
+}
+
+func (rt *Runtime) resolvePrincipal(forDisplay bool) (*auth.Principal, error) {
+	if !forDisplay && rt.principal != nil {
+		return rt.principal, nil
+	}
+	cfg, err := rt.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	p, err := auth.Resolve(rt.InflightCtx, auth.Options{
+		Env:             rt.mergedEnv,
+		CLIWorkspace:    rt.Root.Workspace,
+		HasCLIWorkspace: rt.HasWSFlag,
+		ConfigWorkspace: cfg.Workspace,
+		Endpoint:        cfg.Endpoint,
+		Backend:         rt.Backend,
+		DispatchCtx:     rt.DispatchCtx,
+		ForDisplay:      forDisplay,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !forDisplay {
+		rt.principal = p
+	}
+	return p, nil
+}
+
+func (rt *Runtime) graphqlClient() (*graphql.Client, error) {
+	if rt.client != nil {
+		return rt.client, nil
+	}
+	cfg, err := rt.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	p, err := rt.resolvePrincipal(false)
+	if err != nil {
+		return nil, err
+	}
+	ua := fmt.Sprintf("jihuanshe-linear/%s", rt.Build.Version)
+	rt.client = graphql.NewClient(cfg.Endpoint, p, rt.Timeout, ua, rt.DispatchCtx, rt.InflightCtx)
+	return rt.client, nil
+}
+
+func (rt *Runtime) credentialsPath() string {
+	return keyring.CredentialsPath(osName(), func(k string) string {
+		v, _ := rt.BaseEnv(k)
+		return v
+	})
+}
+
+func (rt *Runtime) validateGlobalFlags() error {
+	modeCount := 0
+	if rt.Root.JSON {
+		modeCount++
+	}
+	if rt.Root.JSONL {
+		modeCount++
+	}
+	if rt.Root.Quiet {
+		modeCount++
+	}
+	if modeCount > 1 {
+		return clierr.Validation(
+			"Flags `--json`, `--jsonl`, and `--quiet` are mutually exclusive.",
+			"Specify at most one output mode flag.",
+		)
+	}
+	if rt.Root.Output != "" && rt.Root.Spill != "" {
+		return clierr.Validation("Cannot combine `--output` and `--spill`.", "Choose one output target.")
+	}
+	if rt.Root.Fields != "" {
+		fields, err := output.ParseFields(rt.Root.Fields)
+		if err != nil {
+			return err
+		}
+		rt.Fields = fields
+	}
+	if rt.Root.Timeout != "" {
+		d, err := time.ParseDuration(rt.Root.Timeout)
+		if err != nil || d <= 0 {
+			return clierr.Validation(
+				fmt.Sprintf("Invalid `--timeout` duration %q.", rt.Root.Timeout),
+				"Use a positive Go duration such as `30s` or `2m`.",
+			)
+		}
+		rt.Timeout = d
+	}
+	return nil
+}
+
+// Run executes the CLI and returns the POSIX exit code. It installs dual-context
+// SIGINT/SIGTERM handling so new dispatches stop while in-flight receipts finish
+// and temporary OAuth tokens are revoked before exiting.
+func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writer, stdoutTTY bool) int {
+	if build.Version == "" {
+		build.Version = "0.0.0-dev"
+	}
+	// Fast offline path for root `--version` matching `install.sh` (`linear <tag>`).
+	if len(args) == 1 && args[0] == "--version" {
+		_, _ = fmt.Fprintf(stdout, "linear %s\n", build.Version)
+		return 0
+	}
+
+	var sigCode atomic.Int32
+	dispatchBase, cancelDispatch := context.WithCancel(context.Background())
+	defer cancelDispatch()
+	dispatchCtx := graphql.WithSignalCode(dispatchBase, func() int {
+		return int(sigCode.Load())
+	})
+	inflightCtx, cancelInflight := context.WithCancel(context.Background())
+	defer cancelInflight()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		for sig := range sigCh {
+			code := int32(130)
+			if sig == syscall.SIGTERM {
+				code = 143
+			}
+			sigCode.CompareAndSwap(0, code)
+			cancelDispatch()
+		}
+	}()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+
+	wantJSON := wantsJSONFromArgs(args)
+	debugEnv, _ := os.LookupEnv("LINEAR_DEBUG")
+	debug := debugEnv == "1" || strings.EqualFold(debugEnv, "true")
+
+	root := &Root{}
+	var helpBuf bytes.Buffer
+	var kongExited bool
+	var kongExitCode int
+
+	parser, pErr := kong.New(
+		root,
+		kong.Name("linear"),
+		kong.Description("Linear CLI v2 for humans, AI agents, and unattended automation."),
+		kong.Writers(&helpBuf, &helpBuf),
+		kong.Exit(func(code int) {
+			kongExited = true
+			kongExitCode = code
+			panic(kongExitSentinel{})
+		}),
+		kong.ConfigureHelp(kong.HelpOptions{Compact: true}),
+	)
+	if pErr != nil {
+		_, _ = fmt.Fprintf(stderr, "Error [InternalError]: %v\n", pErr)
+		return 1
+	}
+
+	normalizedArgs := normalizeLiteralFlagValues(args)
+	var kctx *kong.Context
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, ok := r.(kongExitSentinel); !ok {
+					panic(r)
+				}
+			}
+		}()
+		kctx, pErr = parser.Parse(normalizedArgs)
+	}()
+
+	if kongExited {
+		if kongExitCode == 0 {
+			_, _ = stdout.Write(helpBuf.Bytes())
+		} else {
+			_, _ = stderr.Write(helpBuf.Bytes())
+		}
+		return kongExitCode
+	}
+
+	if pErr != nil {
+		ce := clierr.Validation(pErr.Error(), "Run `linear --help` or `<command> --help` to see valid usage.")
+		return emitError(stdout, stderr, ce, wantJSON, stdoutTTY, debug)
+	}
+
+	if root.ShowVer {
+		_, _ = fmt.Fprintf(stdout, "linear %s\n", build.Version)
+		return 0
+	}
+
+	rt := &Runtime{
+		Build:       build,
+		Args:        args,
+		Cwd:         cwd,
+		Stdin:       stdin,
+		Stdout:      stdout,
+		Stderr:      stderr,
+		StdoutTTY:   stdoutTTY,
+		StdinGuard:  output.NewStdinGuard(stdin),
+		BaseEnv:     os.LookupEnv,
+		Root:        root,
+		HasWSFlag:   hasFlag(args, "--workspace"),
+		Timeout:     graphql.DefaultTimeout,
+		DispatchCtx: dispatchCtx,
+		InflightCtx: inflightCtx,
+		SignalCode:  func() int { return int(sigCode.Load()) },
+		effect:      clierr.EffectNone,
+		jsonMode:    root.JSON || root.JSONL || isRawAPICommand(kctx.Command()),
+		debug:       debug,
+	}
+
+	if gErr := rt.validateGlobalFlags(); gErr != nil {
+		return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, rt.debug)
+	}
+
+	runErr := kctx.Run(rt)
+
+	// Always revoke temporary OAuth tokens on exit (success, failure, or signal).
+	var revokeErr error
+	if rt.principal != nil {
+		revokeErr = rt.principal.Close()
+		if revokeErr != nil {
+			_, _ = fmt.Fprintln(stderr, "OAuth token revocation failed; the temporary token may still be active. Rotate the application's client secret in Linear to invalidate its tokens.")
+		}
+	}
+
+	if runErr != nil {
+		var rawExit *rawExitError
+		if errors.As(runErr, &rawExit) {
+			// Raw GraphQL envelope was already written verbatim to stdout.
+			if rt.effect == clierr.EffectUnknown {
+				return 7
+			}
+			if rt.effect == clierr.EffectApplied {
+				return 8
+			}
+			if revokeErr != nil && rawExit.code == 0 {
+				return 4
+			}
+			return rawExit.code
+		}
+		ce := clierr.As(runErr)
+		ce.Effect = clierr.MergeEffect(ce.Effect, rt.effect)
+		return emitError(stdout, stderr, ce, rt.jsonMode, stdoutTTY, rt.debug)
+	}
+
+	if revokeErr != nil {
+		if rt.effect == clierr.EffectUnknown {
+			return 7
+		}
+		if rt.effect == clierr.EffectApplied {
+			return 8
+		}
+		return 4
+	}
+	if code := int(sigCode.Load()); code != 0 {
+		if rt.effect == clierr.EffectUnknown {
+			return 7
+		}
+		if rt.effect == clierr.EffectApplied {
+			return 8
+		}
+		return code
+	}
+	return 0
+}
+
+type kongExitSentinel struct{}
+
+type rawExitError struct {
+	code int
+}
+
+func (e *rawExitError) Error() string {
+	return fmt.Sprintf("exit %d", e.code)
+}
+
+func emitError(stdout, stderr io.Writer, ce *clierr.Error, jsonMode, pretty, debug bool) int {
+	// Failure receipts never spill to disk; write exactly one JSON envelope to stdout.
+	if jsonMode {
+		if data, err := output.MarshalJSON(ce.Envelope(), pretty); err == nil {
+			_, _ = stdout.Write(data)
+		}
+	}
+	_, _ = io.WriteString(stderr, ce.FormatStderr(debug))
+	return ce.ExitCode()
+}
+
+func wantsJSONFromArgs(args []string) bool {
+	if slices.Contains(args, "--json") || slices.Contains(args, "-j") || slices.Contains(args, "--jsonl") {
+		return true
+	}
+	// `linear api ...` always emits JSON on stdout (including validation errors).
+	for _, a := range args {
+		if a == "--help" || a == "-h" {
+			return false
+		}
+		if !strings.HasPrefix(a, "-") {
+			return a == "api"
+		}
+	}
+	return false
+}
+
+func isRawAPICommand(cmd string) bool {
+	return cmd == "api" || strings.HasPrefix(cmd, "api ")
+}
+
+// normalizeLiteralFlagValues folds `<flag> <val>` into `<flag>=<val>` for prose
+// and literal text flags when `<val>` starts with `-` (e.g. Markdown bullet
+// lists `- item` or thematic breaks `---`) so Kong does not misread prose as a
+// short flag. Known CLI flags (e.g. `--json`, `-j`, `--help`) are never swallowed.
+func normalizeLiteralFlagValues(args []string) []string {
+	literalFlags := map[string]bool{
+		"--body":        true,
+		"--title":       true,
+		"--description": true,
+		"--content":     true,
+		"--replace-old": true,
+		"--replace-new": true,
+		"--quoted-text": true,
+		"--estimate":    true,
+	}
+	knownFlags := map[string]bool{
+		"-h": true, "--help": true, "-j": true, "--json": true, "--jsonl": true,
+		"-q": true, "--quiet": true, "-o": true, "--output": true, "--spill": true,
+		"--fields": true, "--timeout": true, "--no-pager": true, "--workspace": true,
+		"--version": true, "--unprotected": true, "--if-match": true, "--base-file": true,
+		"--expect": true, "--expect-field": true, "--include-values": true, "--yes": true,
+		"--body": true, "--body-file": true, "--title": true, "--priority": true,
+		"--estimate": true, "--due-date": true, "--state": true, "--assignee": true,
+		"--team": true, "--project": true, "--parent": true, "--milestone": true,
+		"--cycle": true, "--label": true, "--add-label": true, "--remove-label": true,
+		"--unassign": true, "--clear-estimate": true, "--clear-due-date": true,
+		"--clear-project": true, "--clear-parent": true, "--clear-milestone": true,
+		"--clear-cycle": true, "--replace-old": true, "--replace-new": true,
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if literalFlags[a] && i+1 < len(args) {
+			next := args[i+1]
+			if strings.HasPrefix(next, "-") && next != "-" {
+				flagPart := strings.SplitN(next, "=", 2)[0]
+				if !knownFlags[flagPart] {
+					out = append(out, a+"="+next)
+					i++
+					continue
+				}
+			}
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func hasFlag(args []string, name string) bool {
+	prefix := name + "="
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == name || strings.HasPrefix(a, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func osName() string {
+	if v := os.Getenv("LINEAR_TEST_OS"); v != "" {
+		return v
+	}
+	return runtimeGOOS()
+}
+
+func requireSupportedOutput(rt *Runtime, allowJSON, allowJSONL, allowQuiet bool) error {
+	if rt.Root.JSON && !allowJSON {
+		return clierr.Validation(
+			"This command does not support `--json`.",
+			"Omit `--json` to read this command's native output.",
+		)
+	}
+	if rt.Root.JSONL && !allowJSONL {
+		return clierr.Validation(
+			"This command does not support `--jsonl`.",
+			"Use `--json` or omit `--jsonl`.",
+		)
+	}
+	if rt.Root.Quiet && !allowQuiet {
+		return clierr.Validation(
+			"This command does not support `--quiet`.",
+			"Omit `--quiet`.",
+		)
+	}
+	return nil
+}
