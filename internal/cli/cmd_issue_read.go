@@ -324,6 +324,15 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 				"Run direct ID/URL lookup on its own (with optional `--include`/`--full`), or query with filter flags instead.",
 			)
 		}
+		for _, raw := range ids {
+			norm, _ := parseIssueRef(raw)
+			if m := issueIdentRe.FindStringSubmatch(norm); m != nil {
+				num, err := strconv.Atoi(m[2])
+				if err != nil || num <= 0 {
+					return clierr.Validation(fmt.Sprintf("Invalid issue identifier %q: issue number must be positive.", raw), "")
+				}
+			}
+		}
 	}
 
 	client, err := rt.graphqlClient()

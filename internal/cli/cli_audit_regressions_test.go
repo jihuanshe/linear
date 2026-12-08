@@ -274,6 +274,16 @@ func TestInvalidUTF8BodyFileAndEmptyFlagsRejectedOffline(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatalf("expected 0 network hits, got %d", hits.Load())
 	}
+	// Also verify ENG-0 fails with exit 2 even when no credentials are configured.
+	t.Setenv("LINEAR_API_KEY", "")
+	_ = os.Unsetenv("LINEAR_API_KEY")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	var out, errBuf bytes.Buffer
+	if rc := Run([]string{"issue", "list", "--id", "ENG-0", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
+		t.Fatalf("unauthenticated ENG-0: expected rc=2, got %d stdout=%s", rc, out.String())
+	}
 }
 
 func TestCommentUpdateValidationBackoffAndUnresolveIdempotence(t *testing.T) {
