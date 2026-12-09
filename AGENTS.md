@@ -17,7 +17,7 @@
 | GraphQL 传输、请求期限、重试与错误分类 | `internal/graphql/`、`internal/clierr/`                                                                             |
 | 原始依据比较与 Markdown 往返等价       | `internal/basis/`、`internal/markdown/`                                                                             |
 | 结构化输出、`--spill` 与终端渲染       | `internal/output/`、`internal/ui/`、`internal/editor/`                                                              |
-| 语言无关的行为用例与 fake Linear       | `conformance/`（格式与校准见 `conformance/README.md`，迁移分诊见 `conformance/v2-triage.json`）                     |
+| 语言无关的行为用例与 fake Linear       | `conformance/`（格式与校准见 `conformance/README.md`）                                                              |
 | 独立 Python 可执行文件验收             | `test/contract/`（只依赖 Python 标准库，运行方式见 `test/contract/README.md`）                                      |
 | 开发工具版本与任务                     | `go.mod`、`mise.toml`、`mise.lock`、`deno.json`、`deno.lock`                                                        |
 | 提交前检查与 Markdown 规则             | `prek.toml`、`.markdownlint-cli2.jsonc`、`.autocorrectrc`                                                           |
@@ -77,7 +77,7 @@
    git diff --check
    ```
 
-pre-commit hook 检查暂存文件的 `gofmt`、Deno 格式化、Markdown 结构、中英文排版以及 `test/contract/` 的 Python 静态检查（`ruff` 与 `ty`）。`verify-pull-request.yml` 同时执行 Go 竞态测试与五平台交叉编译、文档与 harness 测试、可执行文件验收、conformance（v2 套件 + `v2-triage.json` 中的 `keep` 用例）、Linux Secret Service 密钥环集成测试与 Windows Credential Manager（`wincred`）集成测试。
+pre-commit hook 检查暂存文件的 `gofmt`、Deno 格式化、Markdown 结构、中英文排版以及 `test/contract/` 的 Python 静态检查（`ruff` 与 `ty`）。`verify-pull-request.yml` 同时执行 Go 竞态测试与五平台交叉编译、文档与 harness 测试、可执行文件验收、conformance（`conformance/cases/` 全部用例）、Linux Secret Service 密钥环集成测试与 Windows Credential Manager（`wincred`）集成测试。
 
 本仓是 `schpet/linear-cli` 的 GitHub fork。`gh repo clone` 会把 `upstream` 记为 gh 的默认仓库（`remote.upstream.gh-resolved=base`），不带 `-R` 的 `gh pr`、`gh issue` 会读写上游仓库。gh 命令一律带 `-R jihuanshe/linear`，或者 clone 后先运行 `gh repo set-default jihuanshe/linear`。
 

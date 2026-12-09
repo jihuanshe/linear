@@ -249,37 +249,8 @@ jobs:
           mkdir -p outputs/conformance
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o outputs/conformance/linear ./cmd/linear
 
-      - name: Run v2 conformance suites and triage keep cases
-        shell: bash
-        run: |
-          set -euo pipefail
-          suites=(
-            version/contract-2
-            rate-limit/redact-identifier
-            auth/credentials-and-oauth
-            api/vars-and-paginate
-            v2-slice1/issue-get-and-update
-            v2-slice2/issue-list-batch-and-filter
-            v2-slice2/issue-writes-comments-relations
-            v2-slice2/issue-closing-context
-            favorite/unified
-            project/project-crud
-            initiative/initiative-crud
-            document/document-crud
-            v2-slice3/catalog-schema-guide-usage-assets
-            v2-slice4/editor-argv
-          )
-          while IFS= read -r keep_case; do
-            [[ -n "$keep_case" ]] && suites+=("$keep_case")
-          done < <(
-            python3 -c 'import json; d=json.load(open("conformance/v2-triage.json")); print("\n".join(sorted(c["case"].removesuffix(".txtar") for c in d["cases"] if c.get("bucket")=="keep")))'
-          )
-          echo "Running ${#suites[@]} conformance suites (14 v2 + triage keep)..."
-          for suite in "${suites[@]}"; do
-            deno run --allow-all conformance/runner/main.ts \
-              --binary "$PWD/outputs/conformance/linear" \
-              --filter "$suite"
-          done
+      - name: Run conformance cases
+        run: deno run --allow-all conformance/runner/main.ts --binary "$PWD/outputs/conformance/linear"
 
       - name: Check conformance left the checkout unchanged
         run: |
