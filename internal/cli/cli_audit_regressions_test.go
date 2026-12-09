@@ -447,9 +447,13 @@ func TestIssueListExternalAttachmentURLAndPreAuthURLNumberValidation(t *testing.
 	if rc := Run([]string{"issue", "list", "--url-file", "-", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader("https://linear.app/kadoraba/issue/ENG-0\n"), &out, &errBuf, false); rc != 2 {
 		t.Fatalf("unauthenticated --url-file ENG-0: expected rc=2, got %d stdout=%s", rc, out.String())
 	}
+	out.Reset()
+	if rc := Run([]string{"issue", "list", "--url", "https://:8443/reports", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
+		t.Fatalf("unauthenticated --url without hostname: expected rc=2, got %d stdout=%s", rc, out.String())
+	}
 
 	// 2. Exact external attachment URL matching vs extra char vs foreign Linear workspace URL.
-	const exactURL = "https://example.com/cases/CASE-42"
+	const exactURL = "https://example.com/cases/CASE-42?teams=eng,ops"
 	var extQueries atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

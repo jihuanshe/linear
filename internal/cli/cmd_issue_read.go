@@ -209,9 +209,9 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 // --url/--url-file, --include/--full, complexity-only split)
 
 type IssueListCmd struct {
-	ID              []string `name:"id" help:"Read specific issue ID(s), identifier(s), or URL(s) with reconciliation."`
+	ID              []string `name:"id" sep:"none" help:"Read specific issue ID(s), identifier(s), or URL(s) with reconciliation."`
 	IDFile          string   `name:"id-file" help:"Read newline-separated issue IDs from file path or '-' (stdin)."`
-	URL             []string `name:"url" help:"Match exact Linear issue or attachment URL(s)."`
+	URL             []string `name:"url" sep:"none" help:"Match exact Linear issue or attachment URL(s)."`
 	URLFile         string   `name:"url-file" help:"Read newline-separated issue or attachment URLs from file path or '-' (stdin)."`
 	Include         string   `name:"include" help:"Comma-separated connections: comments,history,relations,attachments,documents,children,context."`
 	Full            bool     `name:"full" help:"Include all optional nested connections."`
@@ -337,7 +337,7 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 			}
 		}
 		for _, raw := range urls {
-			if u, err := url.Parse(strings.TrimSpace(raw)); err != nil || u.Scheme == "" || u.Host == "" {
+			if u, err := url.Parse(strings.TrimSpace(raw)); err != nil || u.Scheme == "" || u.Hostname() == "" {
 				return clierr.Validation(fmt.Sprintf("Invalid URL %q.", raw), "Pass an absolute URL including its scheme, for example https://example.com/objects/123.")
 			}
 		}
