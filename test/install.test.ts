@@ -100,6 +100,11 @@ elif [[ -n "$format" ]]; then
   printf '%s' "$http"
 fi`,
   )
+  await executable(
+    join(mocks, "mktemp"),
+    `[[ "\${FAILURE-}" != tmpdir ]] || exit 1
+exec /usr/bin/mktemp "$@"`,
+  )
   for (const command of ["gh", "git", "mise"]) {
     await executable(
       join(mocks, command),
@@ -554,6 +559,7 @@ Deno.test("documented setup snippet contains download and installer failures", a
         "checksum404",
         "mismatch",
         "unpack",
+        "tmpdir",
         "",
       ]
     ) {
@@ -580,6 +586,8 @@ Deno.test("documented setup snippet contains download and installer failures", a
         result.stderr,
         failure === "bootstrap"
           ? "WARN: Linear CLI installer download failed curl_exit=28; continuing setup\ncontinued\n"
+          : failure === "tmpdir"
+          ? "WARN: Linear CLI installer temp file failed; continuing setup\ncontinued\n"
           : (failure === "timeout"
             ? warning("archive-download", "28", 2)
             : failure === "checksum404"
