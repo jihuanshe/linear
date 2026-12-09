@@ -1,4 +1,4 @@
-Issue create (--no-use-default-template), delete (--yes), --replace-old/--replace-new (0/1/2 matches), multi-ID issue update NDJSON (unknown stops with unattempted exit 7, mixed completed+failed exit 8), comment CRUD + resolve/unresolve, and relation add/list/delete idempotence.
+Issue create (--no-use-default-template), delete (--yes), --replace-old/--replace-new (0/1/2 matches), multi-ID issue update NDJSON (unknown stops with unattempted exit 7, mixed completed+failed exit 8), comment CRUD + resolve/--reopen read back via issue get --include, and relation add/delete idempotence.
 -- seed.json --
 {
   "IssueLabel": [
@@ -146,15 +146,20 @@ linear issue comment resolve {{CID}} --json
 -- stdout.json --
 {"ok": true, "effect": "applied", "...": true}
 -- run --
-linear issue comment unresolve {{CID}} --json
+linear issue comment resolve {{CID}} --reopen --json
 -- stdout.json --
 {"ok": true, "effect": "applied", "...": true}
 -- run --
-linear issue comment list ENG-1 --json
+linear issue get ENG-1 --include comments --json
 -- stdout.json --
 {
-  "nodes": [{"id": "{{CID}}", "body": "Edited comment", "...": true}],
-  "pageInfo": {"hasNextPage": false, "...": true},
+  "data": {
+    "comments": {
+      "nodes": [{"id": "{{CID}}", "body": "Edited comment", "resolvedAt": null, "...": true}],
+      "pageInfo": {"hasNextPage": false, "...": true}
+    },
+    "...": true
+  },
   "...": true
 }
 -- run --
@@ -174,11 +179,16 @@ linear issue relation add ENG-1 blocks ENG-2 --json
 -- stdout.json --
 {"ok": true, "effect": "applied", "...": true}
 -- run --
-linear issue relation list ENG-1 --json
+linear issue get ENG-1 --include relations --json
 -- stdout.json --
 {
-  "nodes": [{"type": "blocks", "...": true}],
-  "pageInfo": {"hasNextPage": false, "...": true},
+  "data": {
+    "relations": {
+      "nodes": [{"type": "blocks", "...": true}],
+      "pageInfo": {"hasNextPage": false, "...": true}
+    },
+    "...": true
+  },
   "...": true
 }
 -- run --

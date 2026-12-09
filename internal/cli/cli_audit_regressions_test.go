@@ -81,14 +81,14 @@ func TestIssueLinkRejectsEmptyHostURLAndMissingReceiptID(t *testing.T) {
 	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
 
 	var out, errBuf bytes.Buffer
-	rc := Run([]string{"issue", "link", "ENG-1", "https://", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	rc := Run([]string{"issue", "attach", "ENG-1", "https://", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
 	if rc != 2 || hits.Load() != 0 {
 		t.Fatalf("expected offline exit 2 with 0 hits, got rc=%d hits=%d", rc, hits.Load())
 	}
 
 	out.Reset()
 	errBuf.Reset()
-	rc = Run([]string{"issue", "link", "ENG-1", "https://example.com", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	rc = Run([]string{"issue", "attach", "ENG-1", "https://example.com", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
 	if rc != 7 {
 		t.Fatalf("expected exit 7 for empty attachment id, got rc=%d stdout=%s", rc, out.String())
 	}
@@ -327,7 +327,7 @@ func TestCommentUpdateValidationBackoffAndUnresolveIdempotence(t *testing.T) {
 	}
 	// Already-open comment unresolve is idempotent no-op (0 mutations).
 	out.Reset()
-	if rc := Run([]string{"issue", "comment", "unresolve", strings.ToUpper(cid), "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 0 || mutCount.Load() != 0 || !strings.Contains(out.String(), `"effect":"none"`) {
+	if rc := Run([]string{"issue", "comment", "resolve", strings.ToUpper(cid), "--reopen", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 0 || mutCount.Load() != 0 || !strings.Contains(out.String(), `"effect":"none"`) {
 		t.Fatalf("expected idempotent unresolve effect=none, got rc=%d muts=%d out=%s", rc, mutCount.Load(), out.String())
 	}
 	// Stale first read-back retries via readBackWaits and succeeds.

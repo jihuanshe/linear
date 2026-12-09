@@ -35,7 +35,7 @@ jobs:
       - name: Fetch current Linear schema
         shell: bash
         run: |
-          go run ./cmd/linear schema dump --live --unauthenticated -o graphql/schema.graphql
+          go run ./cmd/linear schema --live --unauthenticated -o graphql/schema.graphql
 
       - id: drift
         name: Detect schema drift

@@ -117,9 +117,9 @@ func (c *RateLimitCmd) Run(rt *Runtime) error {
 type AuthCmd struct {
 	Login   AuthLoginCmd   `cmd:"" help:"Save a Linear API key or OAuth token for a workspace."`
 	Logout  AuthLogoutCmd  `cmd:"" help:"Remove saved local credentials for a workspace."`
-	List    AuthListCmd    `cmd:"" aliases:"ls" help:"List locally configured workspaces without reading secrets."`
+	List    AuthListCmd    `cmd:"" help:"List locally configured workspaces without reading secrets."`
 	Default AuthDefaultCmd `cmd:"" help:"Set the default saved workspace."`
-	Whoami  AuthWhoamiCmd  `cmd:"" aliases:"status" help:"Inspect the active authenticated identity and workspace."`
+	Whoami  AuthWhoamiCmd  `cmd:"" help:"Inspect the active authenticated identity and workspace."`
 	Key     AuthKeyCmd     `cmd:"" help:"Print the active saved or environment credential verbatim."`
 }
 

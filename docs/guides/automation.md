@@ -12,9 +12,7 @@ commands:
   - issue comment add
   - issue comment update
   - issue comment get
-  - issue comment list
   - issue comment resolve
-  - issue comment unresolve
   - favorite list
   - favorite add
   - favorite remove

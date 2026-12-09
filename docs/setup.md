@@ -87,9 +87,9 @@ Client secret 和临时令牌不写入凭据文件、命令参数或诊断输出
 
 ```bash
 linear auth login --key-stdin --plaintext  # 无交互且无系统密钥环时明确选择明文存储
-linear auth list                           # 列出本地已保存工作区（别名 ls）
+linear auth list                           # 列出本地已保存工作区
 linear auth default <workspace>            # 设置默认工作区
-linear auth whoami --json                  # 联网核验当前身份与组织（别名 status）
+linear auth whoami --json                  # 联网核验当前身份与组织
 linear auth logout <workspace>             # 移除指定工作区的本地凭据
 ```
 

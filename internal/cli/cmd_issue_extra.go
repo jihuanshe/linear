@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"mime"
 	"net/url"
 	"os"
@@ -362,22 +361,35 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 
 type IssueAttachCmd struct {
 	ID          string `arg:"" help:"Issue UUID, identifier, or URL."`
-	File        string `arg:"" help:"Local file path to upload and attach."`
-	Title       string `name:"title" help:"Attachment title (defaults to filename)."`
+	Target      string `arg:"" help:"Local file to upload, or an http(s) URL to link."`
+	Title       string `name:"title" help:"Attachment title (defaults to the filename or URL)."`
 	Subtitle    string `name:"subtitle" help:"Optional attachment subtitle."`
-	ContentType string `name:"content-type" help:"Override MIME content type."`
-	Public      bool   `name:"public" help:"Upload as public asset."`
+	ContentType string `name:"content-type" help:"Override MIME content type (file only)."`
+	Public      bool   `name:"public" help:"Upload as public asset (file only)."`
+	Metadata    string `name:"metadata" help:"JSON object metadata, inline, @file, or '-' (URL only)."`
 }
 
 func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
 	}
-	fileBytes, err := os.ReadFile(c.File)
-	if err != nil {
-		return clierr.Validation(fmt.Sprintf("Failed to read file %q: %v", c.File, err), "")
+	if u, err := url.Parse(c.Target); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		if u.Host == "" {
+			return clierr.Validation(fmt.Sprintf("Invalid URL %q: missing host.", c.Target), "")
+		}
+		if hasFlag(rt.Args, "--content-type") || c.Public {
+			return clierr.Validation("`--content-type` and `--public` apply only to file uploads.", "")
+		}
+		return c.linkURL(rt)
 	}
-	filename := filepath.Base(c.File)
+	if hasFlag(rt.Args, "--metadata") {
+		return clierr.Validation("`--metadata` applies only to URL attachments.", "")
+	}
+	fileBytes, err := os.ReadFile(c.Target)
+	if err != nil {
+		return clierr.Validation(fmt.Sprintf("Failed to read file %q: %v", c.Target, err), "")
+	}
+	filename := filepath.Base(c.Target)
 	contentType := c.ContentType
 	if contentType == "" {
 		contentType = mime.TypeByExtension(filepath.Ext(filename))
@@ -437,7 +449,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	}
 	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.AttachmentCreate == nil || !mData.AttachmentCreate.Success || strField(mData.AttachmentCreate.Attachment, "id") == "" {
 		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "File uploaded, but attachment creation was not confirmed.", "Re-read issue attachments before linking the uploaded asset URL with `linear issue link`.").
+		return clierr.New(clierr.GraphQLError, "File uploaded, but attachment creation was not confirmed.", "Re-read issue attachments before linking the uploaded asset URL with `linear issue attach <id> <url>`.").
 			WithEffect(clierr.EffectUnknown).WithDetails(map[string]any{"assetUrl": uploaded.AssetURL})
 	}
 	if rt.Root.JSON {
@@ -455,22 +467,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	return err
 }
 
-type IssueLinkCmd struct {
-	ID       string `arg:"" help:"Issue UUID, identifier, or URL."`
-	URL      string `arg:"" help:"External URL to link as an attachment."`
-	Title    string `name:"title" help:"Optional attachment title."`
-	Subtitle string `name:"subtitle" help:"Optional attachment subtitle."`
-	Metadata string `name:"metadata" help:"Optional JSON object metadata (inline, @file, or '-')."`
-}
-
-func (c *IssueLinkCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
-	parsedURL, uErr := url.Parse(c.URL)
-	if uErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return clierr.Validation(fmt.Sprintf("Invalid URL %q: must be a valid http:// or https:// URL with a host.", c.URL), "")
-	}
+func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 	hasMeta := hasFlag(rt.Args, "--metadata")
 	if hasMeta && c.Metadata == "-" {
 		if err := rt.StdinGuard.Claim("`--metadata -`"); err != nil {
@@ -500,9 +497,9 @@ func (c *IssueLinkCmd) Run(rt *Runtime) error {
 	if c.Subtitle != "" || meta != nil {
 		title := c.Title
 		if title == "" {
-			title = c.URL
+			title = c.Target
 		}
-		inp := map[string]any{"issueId": snap.Record.ID, "url": c.URL, "title": title}
+		inp := map[string]any{"issueId": snap.Record.ID, "url": c.Target, "title": title}
 		if c.Subtitle != "" {
 			inp["subtitle"] = c.Subtitle
 		}
@@ -514,7 +511,7 @@ func (c *IssueLinkCmd) Run(rt *Runtime) error {
 			Variables: map[string]any{"input": inp},
 		})
 	} else {
-		vars := map[string]any{"issueId": snap.Record.ID, "url": c.URL}
+		vars := map[string]any{"issueId": snap.Record.ID, "url": c.Target}
 		if c.Title != "" {
 			vars["title"] = c.Title
 		}
@@ -559,103 +556,19 @@ func (c *IssueLinkCmd) Run(rt *Runtime) error {
 		_, err = fmt.Fprintln(rt.Stdout, strField(att, "id"))
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Linked %s on %s\n", c.URL, snap.Record.Identifier)
+	_, err = fmt.Fprintf(rt.Stdout, "Linked %s on %s\n", c.Target, snap.Record.Identifier)
 	return err
 }
 
 // ---------------------------------------------------------------------------
-// issue comment (7 leaves: list, get, add/create, update, delete, resolve, unresolve)
+// issue comment (5 leaves: get, add, update, delete, resolve)
 
 type IssueCommentCmd struct {
-	List      CommentListCmd      `cmd:"" aliases:"ls" help:"List comments on an issue."`
-	Get       CommentGetCmd       `cmd:"" aliases:"view" help:"Get a single comment with meta.hashes.body."`
-	Add       CommentAddCmd       `cmd:"" aliases:"create" help:"Add a comment or thread reply to an issue."`
-	Update    CommentUpdateCmd    `cmd:"" help:"Update a comment body with write protection."`
-	Delete    CommentDeleteCmd    `cmd:"" help:"Delete a comment."`
-	Resolve   CommentResolveCmd   `cmd:"" help:"Mark a root comment thread resolved."`
-	Unresolve CommentUnresolveCmd `cmd:"" help:"Reopen a resolved comment thread."`
-}
-
-type CommentListCmd struct {
-	Issue string `arg:"" help:"Issue UUID, identifier, or URL."`
-	Limit int    `name:"limit" default:"50" help:"Maximum comments to return."`
-	All   bool   `name:"all" help:"Fetch all comment pages."`
-}
-
-func (c *CommentListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
-	if err != nil {
-		return err
-	}
-	client, err := rt.graphqlClient()
-	if err != nil {
-		return err
-	}
-	ref, urlWS := parseIssueRef(c.Issue)
-	if urlWS != "" {
-		activeWS, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
-		if err != nil {
-			return err
-		}
-		if err := checkWorkspaceURLMatch(c.Issue, urlWS, activeWS); err != nil {
-			return err
-		}
-	}
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
-		raw, err := queryExec(ctx, client, `query IssueComments($id: String!, $first: Int, $after: String) {
-  issue(id: $id) {
-    comments(first: $first, after: $after) {
-      nodes {
-        id body quotedText url createdAt updatedAt editedAt resolvedAt
-        parent { id }
-        user { id name displayName }
-        resolvingUser { id name displayName }
-        resolvingComment { id }
-      }
-      pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
-    }
-  }
-}`, map[string]any{"id": ref, "first": first, "after": after})
-		if err != nil {
-			return Connection[map[string]any]{}, err
-		}
-		var data struct {
-			Issue *struct {
-				Comments Connection[map[string]any] `json:"comments"`
-			} `json:"issue"`
-		}
-		if err := raw.DecodeData(&data); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue comments response.", "", err)
-		}
-		if data.Issue == nil {
-			return Connection[map[string]any]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", c.Issue), "")
-		}
-		return data.Issue.Comments, nil
-	})
-	if err != nil {
-		return err
-	}
-	return emitList(rt, nodes, pi, nil,
-		func(n map[string]any) string { return strField(n, "id") },
-		func(st ui.Style, w io.Writer) {
-			rows := make([][]string, 0, len(nodes))
-			for _, n := range nodes {
-				author := nestedStr(n, "user", "displayName")
-				if author == "" {
-					author = "-"
-				}
-				state := "open"
-				if n["resolvedAt"] != nil {
-					state = "resolved"
-				}
-				rows = append(rows, []string{strField(n, "id"), author, state, strField(n, "createdAt"), strField(n, "body")})
-			}
-			st.RenderTable(w, []string{"ID", "AUTHOR", "STATE", "CREATED", "BODY"}, rows, []int{36, 16, 10, 24, 60})
-		},
-	)
+	Get     CommentGetCmd     `cmd:"" help:"Get a single comment with meta.hashes.body."`
+	Add     CommentAddCmd     `cmd:"" help:"Add a comment or thread reply to an issue."`
+	Update  CommentUpdateCmd  `cmd:"" help:"Update a comment body with write protection."`
+	Delete  CommentDeleteCmd  `cmd:"" help:"Delete a comment."`
+	Resolve CommentResolveCmd `cmd:"" help:"Resolve a root comment thread, or reopen it with --reopen."`
 }
 
 type commentSnap struct {
@@ -1149,6 +1062,7 @@ func (c *CommentDeleteCmd) Run(rt *Runtime) error {
 type CommentResolveCmd struct {
 	ID               string `arg:"" help:"Root comment UUID."`
 	ResolvingComment string `name:"resolving-comment" help:"Optional reply comment UUID explaining the resolution."`
+	Reopen           bool   `name:"reopen" help:"Reopen a resolved thread instead of resolving it."`
 }
 
 func (c *CommentResolveCmd) Run(rt *Runtime) error {
@@ -1156,6 +1070,12 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		return err
 	}
 	hasResolving := hasFlag(rt.Args, "--resolving-comment")
+	if c.Reopen {
+		if hasResolving {
+			return clierr.Validation("`--reopen` cannot be combined with `--resolving-comment`.", "")
+		}
+		return reopenComment(rt, c.ID)
+	}
 	if hasResolving && strings.TrimSpace(c.ResolvingComment) == "" {
 		return clierr.Validation("Comment ID cannot be empty.", "Pass a reply comment UUID from this thread.")
 	}
@@ -1268,19 +1188,12 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 	return nil
 }
 
-type CommentUnresolveCmd struct {
-	ID string `arg:"" help:"Root comment UUID."`
-}
-
-func (c *CommentUnresolveCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
+func reopenComment(rt *Runtime, id string) error {
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
 	}
-	cs, err := fetchCommentSnap(rt.InflightCtx, client, c.ID)
+	cs, err := fetchCommentSnap(rt.InflightCtx, client, id)
 	if err != nil {
 		return err
 	}
@@ -1329,7 +1242,7 @@ func (c *CommentUnresolveCmd) Run(rt *Runtime) error {
 		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": mData.CommentUnresolve.Comment}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Reopened comment %s\n", c.ID)
+		_, _ = fmt.Fprintf(rt.Stdout, "Reopened comment %s\n", cs.ID)
 	}
 	return nil
 }
@@ -1380,7 +1293,6 @@ func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, 
 // issue relation (3 leaves: list, add, delete)
 
 type IssueRelationCmd struct {
-	List   RelationListCmd   `cmd:"" aliases:"ls" help:"List outgoing and incoming relations on an issue."`
 	Add    RelationAddCmd    `cmd:"" help:"Add a typed relation between two issues (idempotent)."`
 	Delete RelationDeleteCmd `cmd:"" help:"Delete a typed relation between two issues (idempotent)."`
 }
@@ -1482,50 +1394,6 @@ func normalizeRelationType(raw string) (apiType string, flipped bool, err error)
 			"Use one of: blocks, blocked-by, related, duplicate, similar.",
 		)
 	}
-}
-
-type RelationListCmd struct {
-	Issue string `arg:"" help:"Issue UUID, identifier, or URL."`
-}
-
-func (c *RelationListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
-	client, err := rt.graphqlClient()
-	if err != nil {
-		return err
-	}
-	snap, err := fetchIssueSnapshot(rt.InflightCtx, client, c.Issue)
-	if err != nil {
-		return err
-	}
-	edges, err := fetchAllIssueRelations(rt.InflightCtx, client, snap.Record.ID)
-	if err != nil {
-		return err
-	}
-	pi := PageInfo{HasNextPage: false, HasPreviousPage: false}
-	meta := map[string]any{"issue": map[string]any{"id": snap.Record.ID, "identifier": snap.Record.Identifier}}
-	return emitList(rt, edges, pi, meta,
-		func(e relationEdge) string { return e.ID },
-		func(st ui.Style, w io.Writer) {
-			rows := make([][]string, 0, len(edges))
-			for _, e := range edges {
-				label := e.Type
-				other := strField(e.RelatedIssue, "identifier")
-				title := strField(e.RelatedIssue, "title")
-				if e.Direction == "incoming" {
-					if e.Type == "blocks" {
-						label = "blocked-by"
-					}
-					other = strField(e.Issue, "identifier")
-					title = strField(e.Issue, "title")
-				}
-				rows = append(rows, []string{label, other, title, e.ID})
-			}
-			st.RenderTable(w, []string{"RELATION", "ISSUE", "TITLE", "ID"}, rows, []int{12, 12, 60, 36})
-		},
-	)
 }
 
 type RelationAddCmd struct {

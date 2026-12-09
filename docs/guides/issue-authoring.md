@@ -14,13 +14,10 @@ commands:
   - issue update
   - issue get
   - issue comment add
-  - issue comment list
   - issue comment get
   - issue comment update
   - issue comment resolve
-  - issue comment unresolve
   - issue attach
-  - issue link
   - upload
   - download
 ---
@@ -44,8 +41,8 @@ commands:
 
 把复现或验收必需的材料放在接手者可访问的位置，并写明用途与验证范围：
 
-- 侧栏附件：用 `linear issue attach <issue> <file> --title <标题> --json` 上传并挂载，上传与挂载保留独立效果回执（上传成功但挂载失败时返回 `effect: "applied"` 与 `assetUrl`，可改用 `issue link` 补挂）。
-- 外部链接：用 `linear issue link <issue> <url> --title <标题> --json` 关联 PR、日志或文档。
+- 侧栏附件：用 `linear issue attach <issue> <file> --title <标题> --json` 上传并挂载，上传与挂载保留独立效果回执（上传成功但挂载失败时返回 `effect: "applied"` 与 `assetUrl`，可用 `issue attach <issue> <assetUrl>` 补挂）。
+- 外部链接：同一命令第二个参数传 http(s) URL，`linear issue attach <issue> <url> --title <标题> --json` 关联 PR、日志或文档。
 - 正文／评论内联文件：先运行 `linear upload <file> --json` 取得 `assetUrl`，再把 Markdown 链接写入 `--body-file`。`upload` 禁止 `--output`／`--spill`，预签名 `uploadUrl` 永不落盘。
 - 引用其他 Issue 时写成完整 Markdown 链接 `[ENG-123](https://linear.app/<workspace>/issue/ENG-123)`（URL 可从 `linear issue get ENG-123 --fields url --json` 获取）。
 - 下载托管附件用 `linear download <url> -o <path> --json`；CLI 仅向 HTTPS `*.linear.app` 域发送鉴权头，跨站重定向自动剥离。
@@ -65,6 +62,6 @@ REPLY_ID=$(jq -er 'select(.ok == true) | .data.id' reply.json)
 linear issue comment resolve "$ROOT_ID" --resolving-comment "$REPLY_ID" --json
 ```
 
-结论回复必须是同一根评论的直接回复；已用同一结论解决的线程再次执行会返回 `effect: "none"`。如需重新打开，运行 `issue comment unresolve <rootCommentId>`。
+结论回复必须是同一根评论的直接回复；已用同一结论解决的线程再次执行会返回 `effect: "none"`。如需重新打开，运行 `issue comment resolve <rootCommentId> --reopen`。
 
 取消、判重或改派前，先用 `linear issue get <issue> --include context,comments,history --json` 检查子任务、关系、他人评论与历史变更（`history` 包含已归档的历史记录，以及操作人、Project、Cycle、标签和关联的变更），并在关闭评论里说明原因与去向。

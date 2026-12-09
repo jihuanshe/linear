@@ -181,7 +181,7 @@ jobs:
           assert "linear recipe" not in sub_paths, sub_paths
 
           summary = run_json("usage", "--summary", "--json")
-          assert summary["leafCount"] == 51, summary
+          assert summary["leafCount"] == 44, summary
 
           guides = run_json("guide", "--json")
           guide_names = {g["name"] for g in guides}
