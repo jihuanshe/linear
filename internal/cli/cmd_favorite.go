@@ -9,7 +9,6 @@ import (
 
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/graphql"
-	"github.com/jihuanshe/linear/internal/output"
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
@@ -409,7 +408,7 @@ func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(s
 			return err
 		}
 		if rt.Root.JSON {
-			return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": eff, "data": data}, rt.outputOptions(false))
+			return emitReceipt(rt, writeReceipt{Effect: eff, Data: data})
 		}
 		if !rt.Root.Quiet {
 			_, _ = fmt.Fprintf(rt.Stdout, "%s: %s (%s)\n", verb, targets[0], eff)

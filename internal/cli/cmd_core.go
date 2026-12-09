@@ -285,11 +285,7 @@ func (c *AuthDefaultCmd) Run(rt *Runtime) error {
 		return clierr.Wrap(clierr.InternalError, "Failed to save credentials file.", "", err)
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok":     true,
-			"effect": clierr.EffectNone,
-			"data":   map[string]any{"default": cf.Default},
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"default": cf.Default}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Default workspace set to %s\n", cf.Default)
@@ -362,11 +358,7 @@ func (c *AuthLogoutCmd) Run(rt *Runtime) error {
 		newDef = cf.Default
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok":     true,
-			"effect": clierr.EffectNone,
-			"data":   map[string]any{"removed": target, "default": newDef},
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"removed": target, "default": newDef}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Removed credentials for %s\n", target)
@@ -426,11 +418,7 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 	}
 	var data struct {
-		Organization struct {
-			ID     string `json:"id"`
-			Name   string `json:"name"`
-			URLKey string `json:"urlKey"`
-		} `json:"organization"`
+		Organization orgMeta `json:"organization"`
 	}
 	if err := raw.DecodeData(&data); err != nil || data.Organization.URLKey == "" {
 		return clierr.Auth("Could not verify workspace identity for provided key.", "")
@@ -466,16 +454,12 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		storage = "plaintext"
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok":     true,
-			"effect": clierr.EffectNone,
-			"data": map[string]any{
-				"workspace":    ws,
-				"default":      cf.Default,
-				"storage":      storage,
-				"organization": data.Organization,
-			},
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{
+			"workspace":    ws,
+			"default":      cf.Default,
+			"storage":      storage,
+			"organization": data.Organization,
+		}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Logged in to %s (%s, %s)\n", data.Organization.Name, ws, storage)

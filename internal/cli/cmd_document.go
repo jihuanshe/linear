@@ -10,7 +10,6 @@ import (
 	"github.com/jihuanshe/linear/internal/basis"
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/graphql"
-	"github.com/jihuanshe/linear/internal/output"
 	"github.com/jihuanshe/linear/internal/types"
 	"github.com/jihuanshe/linear/internal/ui"
 )
@@ -102,7 +101,7 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, map[string]any{"organization": org}, func(n map[string]any) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
 		return strField(n, "id")
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
@@ -199,14 +198,12 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 		}
 	}
 	contVal, contPres := presenceString(pm, "content")
-	meta := map[string]any{
-		"organization": d.Organization,
-		"hashes": map[string]string{
+	meta := entityMeta{
+		Organization: d.Organization,
+		Hashes: map[string]string{
 			"content": basis.TextToken(d.Organization.ID, "Document", did, "content", contPres, contVal),
 		},
-	}
-	if omitted := omitUnselected(documentIncludeAllowed, inc); len(omitted) > 0 {
-		meta["omitted"] = omitted
+		Omitted: omitUnselected(documentIncludeAllowed, inc),
 	}
 	return emitSingleEntity(rt, docObj, meta, did, func(s ui.Style, w io.Writer) {
 		parent := nestedStr(docObj, "project", "name")
@@ -353,11 +350,7 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 			WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok":     true,
-			"effect": clierr.EffectApplied,
-			"data":   mData.DocumentCreate.Document,
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.DocumentCreate.Document})
 	}
 	if rt.Root.Quiet {
 		_, err = fmt.Fprintln(rt.Stdout, strField(mData.DocumentCreate.Document, "id"))
@@ -692,9 +685,9 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	}
 
 	input := map[string]any{}
-	var changes []map[string]any
+	var changes []changeEntry
 	addChange := func(field, verdict string) {
-		changes = append(changes, map[string]any{"field": field, "verdict": verdict})
+		changes = append(changes, changeEntry{Field: field, Verdict: verdict})
 	}
 	if hasTitle {
 		if c.Title != snap.Title {

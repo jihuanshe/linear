@@ -62,7 +62,7 @@ func (c *TeamListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, map[string]any{"organization": org}, func(n map[string]any) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
 		return strField(n, "key")
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
@@ -75,6 +75,15 @@ func (c *TeamListCmd) Run(rt *Runtime) error {
 		}
 		s.RenderTable(w, []string{"KEY", "NAME", "TRIAGE", "DEFAULT STATE"}, rows, []int{10, 32, 8, 18})
 	})
+}
+
+// teamMeta is `meta.team` in `team states` output.
+type teamMeta struct {
+	ID                string `json:"id"`
+	Key               string `json:"key"`
+	Name              string `json:"name"`
+	TriageEnabled     bool   `json:"triageEnabled"`
+	DefaultIssueState any    `json:"defaultIssueState"`
 }
 
 type TeamStatesCmd struct {
@@ -112,7 +121,7 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 		return err
 	}
 	var org orgMeta
-	var teamMeta map[string]any
+	var team *teamMeta
 	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
 		raw, err := queryExec(ctx, client, teamStatesQuery, map[string]any{"id": tid, "first": first, "after": after})
 		if err != nil {
@@ -121,31 +130,21 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 		var d struct {
 			Organization orgMeta `json:"organization"`
 			Team         *struct {
-				ID                string                     `json:"id"`
-				Key               string                     `json:"key"`
-				Name              string                     `json:"name"`
-				TriageEnabled     bool                       `json:"triageEnabled"`
-				DefaultIssueState any                        `json:"defaultIssueState"`
-				States            Connection[map[string]any] `json:"states"`
+				teamMeta
+				States Connection[map[string]any] `json:"states"`
 			} `json:"team"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Team == nil {
 			return Connection[map[string]any]{}, clierr.NotFound(fmt.Sprintf("Team %q not found.", c.Team), "")
 		}
 		org = d.Organization
-		teamMeta = map[string]any{
-			"id":                d.Team.ID,
-			"key":               d.Team.Key,
-			"name":              d.Team.Name,
-			"triageEnabled":     d.Team.TriageEnabled,
-			"defaultIssueState": d.Team.DefaultIssueState,
-		}
+		team = &d.Team.teamMeta
 		return d.Team.States, nil
 	})
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, map[string]any{"organization": org, "team": teamMeta}, func(n map[string]any) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org, Team: team}, func(n map[string]any) string {
 		return strField(n, "id")
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
@@ -211,7 +210,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, map[string]any{"organization": org}, func(n map[string]any) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
 		return strField(n, "id")
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
@@ -295,7 +294,7 @@ func (c *LabelListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, map[string]any{"organization": org}, func(n map[string]any) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
 		return strField(n, "id")
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))

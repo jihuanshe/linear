@@ -196,11 +196,7 @@ const issueGetQuery = `query GetIssue($id: String!) {
 }`
 
 type issueSnapshot struct {
-	Org struct {
-		ID     string `json:"id"`
-		Name   string `json:"name"`
-		URLKey string `json:"urlKey"`
-	}
+	Org      orgMeta
 	RawIssue json.RawMessage
 	Fields   types.PresenceMap
 	Record   issueRecord
@@ -293,12 +289,8 @@ func fetchIssueSnapshot(ctx context.Context, client *graphql.Client, idOrKey str
 		return nil, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 	}
 	var env struct {
-		Organization struct {
-			ID     string `json:"id"`
-			Name   string `json:"name"`
-			URLKey string `json:"urlKey"`
-		} `json:"organization"`
-		Issue json.RawMessage `json:"issue"`
+		Organization orgMeta         `json:"organization"`
+		Issue        json.RawMessage `json:"issue"`
 	}
 	if err := raw.DecodeData(&env); err != nil {
 		return nil, clierr.Wrap(clierr.GraphQLError, "Invalid issue response.", "", err)
@@ -446,12 +438,8 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		return err
 	}
 	var env struct {
-		Organization struct {
-			ID     string `json:"id"`
-			Name   string `json:"name"`
-			URLKey string `json:"urlKey"`
-		} `json:"organization"`
-		Issue json.RawMessage `json:"issue"`
+		Organization orgMeta         `json:"organization"`
+		Issue        json.RawMessage `json:"issue"`
 	}
 	if err := raw.DecodeData(&env); err != nil {
 		return clierr.Wrap(clierr.GraphQLError, "Invalid issue response.", "", err)
@@ -480,18 +468,13 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		}
 	}
 	if rt.Root.JSON {
-		meta := map[string]any{
-			"organization": snap.Org,
-			"hashes": map[string]string{
-				"description": snap.descriptionToken(),
+		return output.EmitJSON(rt.Stdout, entityEnvelope{
+			Data: dataObj,
+			Meta: entityMeta{
+				Organization: snap.Org,
+				Hashes:       map[string]string{"description": snap.descriptionToken()},
+				Omitted:      omitted,
 			},
-		}
-		if len(omitted) > 0 {
-			meta["omitted"] = omitted
-		}
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"data": dataObj,
-			"meta": meta,
 		}, rt.outputOptions(false))
 	}
 	if rt.Root.Quiet {
@@ -679,12 +662,6 @@ const issueUpdateMutation = `mutation UpdateIssue($id: String!, $input: IssueUpd
     }
   }
 }`
-
-type changeEntry struct {
-	Field   string `json:"field"`
-	Verdict string `json:"verdict"`
-	Value   any    `json:"value,omitempty"`
-}
 
 func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
@@ -1554,12 +1531,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if len(inputMap) == 0 {
 		summary := issueSummary(&snap.Record)
 		if rt.Root.JSON {
-			return output.EmitJSON(rt.Stdout, map[string]any{
-				"ok":      true,
-				"effect":  clierr.EffectNone,
-				"data":    summary,
-				"changes": changes,
-			}, rt.outputOptions(false))
+			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: summary, Changes: changes})
 		}
 		if !rt.Root.Quiet {
 			_, _ = fmt.Fprintf(rt.Stdout, "No changes for %s\n", snap.Record.Identifier)
@@ -1644,18 +1616,8 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if verifySnap != nil {
 		summary = issueSummary(&verifySnap.Record)
 	}
-	verification := map[string]any{"status": "verified"}
-	if len(normFields) > 0 {
-		verification["normalizedFields"] = normFields
-	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok":           true,
-			"effect":       clierr.EffectApplied,
-			"data":         summary,
-			"changes":      changes,
-			"verification": verification,
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: summary, Changes: changes, Verification: &verification{Status: "verified", NormalizedFields: normFields}})
 	}
 	if rt.Root.Quiet {
 		_, err = fmt.Fprintln(rt.Stdout, summary["identifier"])

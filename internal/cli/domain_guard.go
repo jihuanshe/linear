@@ -17,12 +17,6 @@ import (
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
-type orgMeta struct {
-	ID     string `json:"id"`
-	Name   string `json:"name,omitempty"`
-	URLKey string `json:"urlKey,omitempty"`
-}
-
 func loadBaseFile(rt *Runtime, path string) (*basis.BaseDocument, error) {
 	if path == "" {
 		return nil, nil
@@ -350,12 +344,9 @@ func verifyExactWithBackoff(parentCtx context.Context, checkOnce func(ctx contex
 	return status, diff
 }
 
-func emitSingleEntity(rt *Runtime, data map[string]any, meta map[string]any, quietVal string, render func(ui.Style, io.Writer)) error {
+func emitSingleEntity(rt *Runtime, data map[string]any, meta entityMeta, quietVal string, render func(ui.Style, io.Writer)) error {
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"data": data,
-			"meta": meta,
-		}, rt.outputOptions(false))
+		return output.EmitJSON(rt.Stdout, entityEnvelope{Data: data, Meta: meta}, rt.outputOptions(false))
 	}
 	if rt.Root.Quiet {
 		_, err := fmt.Fprintln(rt.Stdout, quietVal)
@@ -369,7 +360,7 @@ func emitUpdateResult(
 	rt *Runtime,
 	effect clierr.Effect,
 	data any,
-	changes []map[string]any,
+	changes []changeEntry,
 	verStatus string,
 	diffFields []string,
 	quietVal string,
@@ -385,16 +376,11 @@ func emitUpdateResult(
 			WithDetails(map[string]any{"verification": verStatus, "fields": diffFields})
 	}
 	if rt.Root.JSON {
-		env := map[string]any{
-			"ok":      true,
-			"effect":  effect,
-			"data":    data,
-			"changes": changes,
-		}
+		r := writeReceipt{Effect: effect, Data: data, Changes: changes}
 		if effect == clierr.EffectApplied {
-			env["verification"] = map[string]any{"status": verStatus}
+			r.Verification = &verification{Status: verStatus}
 		}
-		return output.EmitJSON(rt.Stdout, env, rt.outputOptions(false))
+		return emitReceipt(rt, r)
 	}
 	if rt.Root.Quiet {
 		_, err := fmt.Fprintln(rt.Stdout, quietVal)

@@ -136,7 +136,7 @@ func emitList[T any](
 	rt *Runtime,
 	nodes []T,
 	pi PageInfo,
-	meta map[string]any,
+	meta *listMeta,
 	quietLine func(T) string,
 	renderText func(style ui.Style, w io.Writer),
 ) error {
@@ -144,14 +144,7 @@ func emitList[T any](
 		nodes = []T{}
 	}
 	if rt.Root.JSON {
-		env := map[string]any{
-			"nodes":    nodes,
-			"pageInfo": pi,
-		}
-		if len(meta) > 0 {
-			env["meta"] = meta
-		}
-		return output.EmitJSON(rt.Stdout, env, rt.outputOptions(false))
+		return output.EmitJSON(rt.Stdout, listEnvelope[T]{Nodes: nodes, PageInfo: pi, Meta: meta}, rt.outputOptions(false))
 	}
 	if rt.Root.JSONL {
 		var buf bytes.Buffer
