@@ -709,3 +709,29 @@ func TestDomainGetIncludeRendersTextSectionsAndNewMutationsValidate(t *testing.T
 	checkContains([]string{"initiative", "get", "in1", "--full"}, "InitProj", "InitUpd", "InitDoc")
 	checkContains([]string{"document", "get", "d1", "--full"}, "DocComment")
 }
+
+func TestEntityMetaKeepsEmptyOrganizationName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"","urlKey":"k"},"issue":{"id":"20000000-0000-4000-8000-000000000001","identifier":"ENG-1","title":"T","priority":0,"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	var out, errBuf bytes.Buffer
+	if rc := Run([]string{"issue", "get", "ENG-1", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 0 {
+		t.Fatalf("rc=%d stderr=%s", rc, errBuf.String())
+	}
+	var env struct {
+		Meta struct {
+			Organization map[string]any `json:"organization"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if name, ok := env.Meta.Organization["name"]; !ok || name != "" {
+		t.Fatalf(`meta.organization must keep "name":"", got %s`, out.String())
+	}
+}

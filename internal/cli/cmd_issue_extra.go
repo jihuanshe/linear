@@ -263,11 +263,7 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok":     true,
-			"effect": clierr.EffectApplied,
-			"data":   mData.IssueCreate.Issue,
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.IssueCreate.Issue})
 	}
 	if rt.Root.Quiet {
 		_, err = fmt.Fprintln(rt.Stdout, strField(mData.IssueCreate.Issue, "identifier"))
@@ -344,11 +340,7 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 		"permanent":  c.Permanent,
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok":     true,
-			"effect": clierr.EffectApplied,
-			"data":   data,
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: data})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Deleted %s\n", snap.Record.Identifier)
@@ -453,11 +445,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 			WithEffect(clierr.EffectUnknown).WithDetails(map[string]any{"assetUrl": uploaded.AssetURL})
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok":     true,
-			"effect": clierr.EffectApplied,
-			"data":   mData.AttachmentCreate.Attachment,
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.AttachmentCreate.Attachment})
 	}
 	if rt.Root.Quiet {
 		_, err = fmt.Fprintln(rt.Stdout, strField(mData.AttachmentCreate.Attachment, "id"))
@@ -550,7 +538,7 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 	}
 	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": att}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att})
 	}
 	if rt.Root.Quiet {
 		_, err = fmt.Fprintln(rt.Stdout, strField(att, "id"))
@@ -572,11 +560,7 @@ type IssueCommentCmd struct {
 }
 
 type commentSnap struct {
-	Org struct {
-		ID     string `json:"id"`
-		Name   string `json:"name"`
-		URLKey string `json:"urlKey"`
-	}
+	Org              orgMeta
 	Raw              json.RawMessage
 	Fields           types.PresenceMap
 	ID               string
@@ -603,12 +587,8 @@ func fetchCommentSnap(ctx context.Context, client *graphql.Client, id string) (*
 		return nil, err
 	}
 	var env struct {
-		Organization struct {
-			ID     string `json:"id"`
-			Name   string `json:"name"`
-			URLKey string `json:"urlKey"`
-		} `json:"organization"`
-		Comment json.RawMessage `json:"comment"`
+		Organization orgMeta         `json:"organization"`
+		Comment      json.RawMessage `json:"comment"`
 	}
 	if err := raw.DecodeData(&env); err != nil {
 		return nil, clierr.Wrap(clierr.GraphQLError, "Invalid comment response.", "", err)
@@ -667,12 +647,9 @@ func (c *CommentGetCmd) Run(rt *Runtime) error {
 	tok := basis.TextToken(cs.Org.ID, "Comment", cs.ID, "body", cs.Fields.Has("body"), cs.Body)
 	dataObj := decodeRawMap(cs.Raw)
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"data": dataObj,
-			"meta": map[string]any{
-				"organization": cs.Org,
-				"hashes":       map[string]string{"body": tok},
-			},
+		return output.EmitJSON(rt.Stdout, entityEnvelope{
+			Data: dataObj,
+			Meta: entityMeta{Organization: cs.Org, Hashes: map[string]string{"body": tok}},
 		}, rt.outputOptions(false))
 	}
 	if rt.Root.Quiet {
@@ -778,7 +755,7 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": mData.CommentCreate.Comment}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentCreate.Comment})
 	}
 	if rt.Root.Quiet {
 		_, err = fmt.Fprintln(rt.Stdout, strField(mData.CommentCreate.Comment, "id"))
@@ -930,11 +907,7 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 	}
 	if cs.Body != nil && *cs.Body == desired {
 		if rt.Root.JSON {
-			return output.EmitJSON(rt.Stdout, map[string]any{
-				"ok": true, "effect": clierr.EffectNone,
-				"data":    map[string]any{"id": cs.ID},
-				"changes": []changeEntry{{Field: "body", Verdict: "unchanged"}},
-			}, rt.outputOptions(false))
+			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"id": cs.ID}, Changes: []changeEntry{{Field: "body", Verdict: "unchanged"}}})
 		}
 		return nil
 	}
@@ -997,12 +970,7 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"ok": true, "effect": clierr.EffectApplied,
-			"data":         mData.CommentUpdate.Comment,
-			"changes":      []changeEntry{{Field: "body", Verdict: "write"}},
-			"verification": map[string]any{"status": "verified"},
-		}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentUpdate.Comment, Changes: []changeEntry{{Field: "body", Verdict: "write"}}, Verification: &verification{Status: "verified"}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Updated comment %s\n", cs.ID)
@@ -1051,7 +1019,7 @@ func (c *CommentDeleteCmd) Run(rt *Runtime) error {
 	}
 	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": map[string]any{"id": c.ID}}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": c.ID}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Deleted comment %s\n", c.ID)
@@ -1126,7 +1094,7 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 				data["resolvingComment"] = map[string]any{"id": curRC}
 			}
 			if rt.Root.JSON {
-				return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectNone, "data": data}, rt.outputOptions(false))
+				return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: data})
 			}
 			if !rt.Root.Quiet {
 				_, _ = fmt.Fprintf(rt.Stdout, "Comment %s already resolved\n", cs.ID)
@@ -1180,7 +1148,7 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		return err
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": mData.CommentResolve.Comment}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentResolve.Comment})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Resolved comment %s\n", cs.ID)
@@ -1199,7 +1167,7 @@ func reopenComment(rt *Runtime, id string) error {
 	}
 	if cs.ResolvedAt == nil || *cs.ResolvedAt == "" {
 		if rt.Root.JSON {
-			return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectNone, "data": map[string]any{"id": cs.ID, "resolvedAt": nil}}, rt.outputOptions(false))
+			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"id": cs.ID, "resolvedAt": nil}})
 		}
 		if !rt.Root.Quiet {
 			_, _ = fmt.Fprintf(rt.Stdout, "Comment %s already open\n", cs.ID)
@@ -1239,7 +1207,7 @@ func reopenComment(rt *Runtime, id string) error {
 		return err
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": mData.CommentUnresolve.Comment}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentUnresolve.Comment})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Reopened comment %s\n", cs.ID)
@@ -1443,7 +1411,7 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 		same := e.Type == apiType && ((eidFrom == fromID && eidTo == toID) || apiType == "related" || apiType == "similar")
 		if same {
 			if rt.Root.JSON {
-				return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectNone, "data": e}, rt.outputOptions(false))
+				return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: e})
 			}
 			return nil
 		}
@@ -1482,7 +1450,7 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 		return clierr.New(clierr.VerificationError, "Relation was created, but returned receipt did not match.", "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": mData.IssueRelationCreate.IssueRelation}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.IssueRelationCreate.IssueRelation})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Added relation: %s %s %s\n", src.Record.Identifier, c.Type, dst.Record.Identifier)
@@ -1536,7 +1504,7 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 	}
 	if match == nil {
 		if rt.Root.JSON {
-			return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectNone, "data": map[string]any{"deleted": false}}, rt.outputOptions(false))
+			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"deleted": false}})
 		}
 		return nil
 	}
@@ -1563,7 +1531,7 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 	}
 	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{"ok": true, "effect": clierr.EffectApplied, "data": map[string]any{"id": match.ID}}, rt.outputOptions(false))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": match.ID}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Deleted relation %s\n", match.ID)

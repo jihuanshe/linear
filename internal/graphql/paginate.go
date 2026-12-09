@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 
 	"github.com/jihuanshe/linear/internal/clierr"
 )
@@ -63,9 +64,7 @@ func ValidatePagination(op *ParsedOp) (PaginationMode, error) {
 // repeated cursors, empty cursors, malformed connections, or later-page errors.
 func (c *Client) ExecutePaginated(ctx context.Context, req Request, mode PaginationMode) (map[string]any, *RawResponse, error) {
 	baseVars := make(map[string]any, len(req.Variables)+1)
-	for k, v := range req.Variables {
-		baseVars[k] = v
-	}
+	maps.Copy(baseVars, req.Variables)
 	var cursor any
 	if initial, ok := baseVars[mode.VarName]; ok {
 		if initial != nil {
@@ -93,9 +92,7 @@ func (c *Client) ExecutePaginated(ctx context.Context, req Request, mode Paginat
 
 	for page := 0; ; page++ {
 		pageVars := make(map[string]any, len(baseVars)+1)
-		for k, v := range baseVars {
-			pageVars[k] = v
-		}
+		maps.Copy(pageVars, baseVars)
 		pageVars[mode.VarName] = cursor
 
 		raw, err := c.Do(ctx, Request{

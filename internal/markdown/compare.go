@@ -135,7 +135,7 @@ func encodeNonAscii(raw string) string {
 			i++
 			continue
 		}
-		for j := 0; j < size; j++ {
+		for j := range size {
 			fmt.Fprintf(&b, "%%%02X", raw[i+j])
 		}
 		i += size

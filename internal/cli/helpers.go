@@ -136,7 +136,7 @@ func emitList[T any](
 	rt *Runtime,
 	nodes []T,
 	pi PageInfo,
-	meta map[string]any,
+	meta *listMeta,
 	quietLine func(T) string,
 	renderText func(style ui.Style, w io.Writer),
 ) error {
@@ -144,14 +144,7 @@ func emitList[T any](
 		nodes = []T{}
 	}
 	if rt.Root.JSON {
-		env := map[string]any{
-			"nodes":    nodes,
-			"pageInfo": pi,
-		}
-		if len(meta) > 0 {
-			env["meta"] = meta
-		}
-		return output.EmitJSON(rt.Stdout, env, rt.outputOptions(false))
+		return output.EmitJSON(rt.Stdout, listEnvelope[T]{Nodes: nodes, PageInfo: pi, Meta: meta}, rt.outputOptions(false))
 	}
 	if rt.Root.JSONL {
 		var buf bytes.Buffer
@@ -241,7 +234,7 @@ func readLinesSpec(flagName, spec string, guard *output.StdinGuard) ([]string, e
 		return nil, clierr.Validation(fmt.Sprintf("Failed to read %s %q: %v", flagName, spec, err), "")
 	}
 	var out []string
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 		if line != "" {
 			out = append(out, line)
@@ -413,7 +406,7 @@ func parseIncludeSet(spec string, full bool, allowed []string) (map[string]bool,
 	for _, a := range allowed {
 		allowedSet[a] = true
 	}
-	for _, part := range strings.Split(spec, ",") {
+	for part := range strings.SplitSeq(spec, ",") {
 		p := strings.ToLower(strings.TrimSpace(part))
 		if p == "" {
 			continue

@@ -310,7 +310,7 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 
 	// PR #126 invariant: renew rejected client_credentials tokens up to 3 times,
 	// sharing one exchange across concurrent requests and sharing `end`.
-	for renewal := 0; renewal < maxOAuthRenews; renewal++ {
+	for renewal := range maxOAuthRenews {
 		if c.DispatchCtx.Err() != nil {
 			return raw, nil
 		}
@@ -381,8 +381,7 @@ func (c *Client) checkDispatch() error {
 }
 
 func (c *Client) wrapAuthOrCancel(err error, effect clierr.Effect) error {
-	var ce *clierr.Error
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*clierr.Error](err); ok {
 		return ce.WithEffect(clierr.MergeEffect(ce.Effect, effect))
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -406,7 +405,7 @@ func (c *Client) doWithRetries(
 	if !isQuery {
 		effectOnAmbiguous = clierr.EffectUnknown
 	}
-	for attempt := 0; attempt < maxTries; attempt++ {
+	for attempt := range maxTries {
 		if c.DispatchCtx.Err() != nil {
 			return nil, clierr.Signal(SignalCodeFromContext(c.DispatchCtx), clierr.EffectNone)
 		}
@@ -672,10 +671,7 @@ func parseRetryAfter(val string) (time.Duration, bool) {
 		return time.Duration(secs * float64(time.Second)), true
 	}
 	if t, err := http.ParseTime(val); err == nil {
-		d := time.Until(t)
-		if d < 0 {
-			d = 0
-		}
+		d := max(time.Until(t), 0)
 		return d, true
 	}
 	return 0, false

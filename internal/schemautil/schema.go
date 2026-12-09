@@ -5,6 +5,7 @@ package schemautil
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -272,7 +273,7 @@ func Search(pattern string, limit int) ([]map[string]any, error) {
 			typeNames = append(typeNames, name)
 		}
 	}
-	sort.Strings(typeNames)
+	slices.Sort(typeNames)
 	var matches []map[string]any
 	for _, name := range typeNames {
 		def := schema.Types[name]
@@ -507,7 +508,7 @@ func RenderIntrospectionSDL(rawSchema []byte) (string, error) {
 		return "", err
 	}
 	builtins := map[string]bool{"String": true, "Int": true, "Float": true, "Boolean": true, "ID": true}
-	sort.Slice(payload.Types, func(i, j int) bool { return payload.Types[i].Name < payload.Types[j].Name })
+	sort.Slice(payload.Types, func(i, j int) bool { return payload.Types[i].Name < payload.Types[j].Name }) // anonymous element type: slices.SortFunc cannot name it
 	var b strings.Builder
 	writeDesc := func(indent string, d *string) {
 		if d == nil || *d == "" {
@@ -516,7 +517,7 @@ func RenderIntrospectionSDL(rawSchema []byte) (string, error) {
 		escaped := strings.ReplaceAll(*d, `"""`, `\"""`)
 		if strings.Contains(escaped, "\n") {
 			fmt.Fprintf(&b, "%s\"\"\"\n", indent)
-			for _, line := range strings.Split(escaped, "\n") {
+			for line := range strings.SplitSeq(escaped, "\n") {
 				fmt.Fprintf(&b, "%s%s\n", indent, line)
 			}
 			fmt.Fprintf(&b, "%s\"\"\"\n", indent)

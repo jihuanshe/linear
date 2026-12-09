@@ -400,8 +400,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 	}
 
 	if runErr != nil {
-		var rawExit *rawExitError
-		if errors.As(runErr, &rawExit) {
+		if rawExit, ok := errors.AsType[*rawExitError](runErr); ok {
 			// Raw GraphQL envelope was already written verbatim to stdout.
 			if rt.effect == clierr.EffectUnknown {
 				return 7
@@ -556,7 +555,7 @@ func normalizeLiteralFlagValues(args []string) []string {
 		if literalFlags[a] && i+1 < len(args) {
 			next := args[i+1]
 			if strings.HasPrefix(next, "-") && next != "-" {
-				flagPart := strings.SplitN(next, "=", 2)[0]
+				flagPart, _, _ := strings.Cut(next, "=")
 				if !knownFlags[flagPart] {
 					out = append(out, a+"="+next)
 					i++

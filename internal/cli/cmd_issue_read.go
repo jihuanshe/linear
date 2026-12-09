@@ -827,41 +827,30 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 	// 4. Build ordered deduplicated nodes, resolutions, and reconciliation.
 	nodes := make([]map[string]any, 0, len(rawInputs))
 	emittedUUID := map[string]bool{}
-	resolutions := make([]map[string]any, 0, len(rawInputs))
+	resolutions := make([]issueResolution, 0, len(rawInputs))
 	notFound := 0
 	duplicates := 0
 
 	for i, orig := range rawInputs {
 		if foreignURL[i] {
 			notFound++
-			resolutions = append(resolutions, map[string]any{
-				"input":  orig,
-				"status": "not_found",
-			})
+			resolutions = append(resolutions, issueResolution{Input: orig, Status: "not_found"})
 			continue
 		}
 		if isExtURL[i] {
 			matched := foundByExtURL[normInputs[i]]
 			if len(matched) == 0 {
 				notFound++
-				resolutions = append(resolutions, map[string]any{
-					"input":  orig,
-					"status": "not_found",
-				})
+				resolutions = append(resolutions, issueResolution{Input: orig, Status: "not_found"})
 				continue
 			}
 			for _, node := range matched {
 				uid := strField(node, "id")
 				ident := strField(node, "identifier")
-				res := map[string]any{
-					"input":      orig,
-					"status":     "found",
-					"id":         uid,
-					"identifier": ident,
-				}
+				res := issueResolution{Input: orig, Status: "found", ID: uid, Identifier: ident}
 				if emittedUUID[uid] {
 					duplicates++
-					res["aliasOf"] = ident
+					res.AliasOf = ident
 				} else {
 					emittedUUID[uid] = true
 					if err := hydrateIssueConnections(rt.InflightCtx, client, node, inc); err != nil {
@@ -883,27 +872,19 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 		}
 		if node == nil {
 			notFound++
-			resolutions = append(resolutions, map[string]any{
-				"input":  orig,
-				"status": "not_found",
-			})
+			resolutions = append(resolutions, issueResolution{Input: orig, Status: "not_found"})
 			continue
 		}
 		uid := strField(node, "id")
 		ident := strField(node, "identifier")
-		res := map[string]any{
-			"input":      orig,
-			"status":     "found",
-			"id":         uid,
-			"identifier": ident,
-		}
+		res := issueResolution{Input: orig, Status: "found", ID: uid, Identifier: ident}
 		if emittedUUID[uid] {
 			duplicates++
-			res["aliasOf"] = ident
+			res.AliasOf = ident
 		} else {
 			emittedUUID[uid] = true
 			if !strings.EqualFold(normInputs[i], ident) && !strings.EqualFold(normInputs[i], uid) {
-				res["aliasOf"] = ident
+				res.AliasOf = ident
 			}
 			if err := hydrateIssueConnections(rt.InflightCtx, client, node, inc); err != nil {
 				return err
@@ -926,19 +907,17 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 		StartCursor:     startC,
 		EndCursor:       endC,
 	}
-	recon := map[string]any{
-		"requested":   len(rawInputs),
-		"uniqueFound": len(nodes),
-		"notFound":    notFound,
-		"duplicates":  duplicates,
-	}
-
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, map[string]any{
-			"nodes":          nodes,
-			"pageInfo":       pi,
-			"resolutions":    resolutions,
-			"reconciliation": recon,
+		return output.EmitJSON(rt.Stdout, issueBatch{
+			Nodes:       nodes,
+			PageInfo:    pi,
+			Resolutions: resolutions,
+			Reconciliation: reconciliation{
+				Requested:   len(rawInputs),
+				UniqueFound: len(nodes),
+				NotFound:    notFound,
+				Duplicates:  duplicates,
+			},
 		}, rt.outputOptions(false))
 	}
 	return emitList(rt, nodes, pi, nil,
@@ -1075,4 +1054,27 @@ func summarizeHistory(n map[string]any) string {
 		return "updated"
 	}
 	return strings.Join(parts, "; ")
+}
+
+// issueBatch is the `--json` shape of `issue list --id` (SPEC §4.4).
+type issueBatch struct {
+	Nodes          []map[string]any  `json:"nodes"`
+	PageInfo       PageInfo          `json:"pageInfo"`
+	Resolutions    []issueResolution `json:"resolutions"`
+	Reconciliation reconciliation    `json:"reconciliation"`
+}
+
+type issueResolution struct {
+	Input      string `json:"input"`
+	Status     string `json:"status"`
+	ID         string `json:"id,omitempty"`
+	Identifier string `json:"identifier,omitempty"`
+	AliasOf    string `json:"aliasOf,omitempty"`
+}
+
+type reconciliation struct {
+	Requested   int `json:"requested"`
+	UniqueFound int `json:"uniqueFound"`
+	NotFound    int `json:"notFound"`
+	Duplicates  int `json:"duplicates"`
 }
