@@ -17,7 +17,7 @@ Linux x86_64、Linux aarch64／arm64 和 macOS arm64 可以使用 Release 资产
 # Linear CLI：https://github.com/jihuanshe/linear/blob/main/docs/setup.md#orb-setup
 linear_installer="$(mktemp)"
 if curl -q -fsSL --proto '=https' --retry 2 --retry-all-errors --connect-timeout 10 --max-time 120 \
-  -o "$linear_installer" https://github.com/jihuanshe/linear/releases/latest/download/install.sh 2>/dev/null; then
+  --output "$linear_installer" https://github.com/jihuanshe/linear/releases/latest/download/install.sh 2>/dev/null; then
   bash "$linear_installer" || :
 else
   echo "WARN: Linear CLI installer download failed curl_exit=$?; continuing setup" >&2

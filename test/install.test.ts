@@ -62,7 +62,7 @@ output=''
 format=''
 while (($#)); do
   case "$1" in
-    --output|-o) output="$2"; shift ;;
+    --output) output="$2"; shift ;;
     --write-out) format="$2"; shift ;;
     https://*) url="$1" ;;
   esac
