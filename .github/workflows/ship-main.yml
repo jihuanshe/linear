@@ -190,7 +190,7 @@ jobs:
           core = run_json("guide", "core", "--json")
           assert core["name"] == "core" and core["body"].strip(), core
 
-          issue_type = run_json("schema", "type", "Issue", "--json")
+          issue_type = run_json("schema", "Issue", "--json")
           assert issue_type["name"] == "Issue", issue_type
           PY
             )

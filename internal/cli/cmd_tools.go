@@ -29,35 +29,41 @@ import (
 // schema (1 leaf)
 
 type SchemaCmd struct {
-	Ref             string `arg:"" optional:"" help:"Type name (e.g. Issue) or Type.field (e.g. Query.issues). Omit to print the whole SDL."`
-	Search          string `name:"search" help:"Case-insensitive substring to match type or field names."`
-	Limit           int    `name:"limit" default:"50" help:"Maximum --search matches to return."`
-	Live            bool   `name:"live" help:"Print the SDL fetched via GraphQL introspection instead of the embedded snapshot."`
-	Unauthenticated bool   `name:"unauthenticated" help:"Send --live introspection without an Authorization header."`
+	Ref             *string `arg:"" optional:"" help:"Type name (e.g. Issue) or Type.field (e.g. Query.issues). Omit to print the whole SDL."`
+	Search          string  `name:"search" help:"Case-insensitive substring to match type or field names."`
+	Limit           int     `name:"limit" default:"50" help:"Maximum --search matches to return."`
+	Live            bool    `name:"live" help:"Print the SDL fetched via GraphQL introspection instead of the embedded snapshot."`
+	Unauthenticated bool    `name:"unauthenticated" help:"Send --live introspection without an Authorization header."`
 }
 
 func (c *SchemaCmd) Run(rt *Runtime) error {
-	if c.Ref != "" && c.Search != "" {
+	hasRef, hasSearch := c.Ref != nil, hasFlag(rt.Args, "--search")
+	switch {
+	case hasRef && *c.Ref == "":
+		return clierr.Validation("Type or field reference must not be empty.", "Example: `linear schema Issue` or `linear schema Query.issues`.")
+	case hasSearch && c.Search == "":
+		return clierr.Validation("`--search` must not be empty.", "")
+	case hasRef && hasSearch:
 		return clierr.Validation("Pass either a type/field reference or `--search`, not both.", "")
-	}
-	if (c.Ref != "" || c.Search != "") && c.Live {
+	case (hasRef || hasSearch) && c.Live:
 		return clierr.Validation("`--live` only prints the whole SDL; omit the reference and `--search`.", "")
-	}
-	if hasFlag(rt.Args, "--limit") && c.Search == "" {
+	case c.Unauthenticated && !c.Live:
+		return clierr.Validation("`--unauthenticated` requires `--live`.", "")
+	case hasFlag(rt.Args, "--limit") && !hasSearch:
 		return clierr.Validation("`--limit` requires `--search`.", "")
 	}
 	switch {
-	case c.Search != "":
+	case hasSearch:
 		return c.search(rt)
-	case c.Ref != "":
+	case hasRef:
 		if err := requireSupportedOutput(rt, true, false, false); err != nil {
 			return err
 		}
 		info := schemautil.TypeInfo
-		if strings.Contains(c.Ref, ".") {
+		if strings.Contains(*c.Ref, ".") {
 			info = schemautil.FieldInfo
 		}
-		doc, text, err := info(c.Ref)
+		doc, text, err := info(*c.Ref)
 		if err != nil {
 			return err
 		}
@@ -72,9 +78,6 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 func (c *SchemaCmd) dump(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, false, false, false); err != nil {
 		return err
-	}
-	if c.Unauthenticated && !c.Live {
-		return clierr.Validation("`--unauthenticated` requires `--live`.", "")
 	}
 	if !c.Live {
 		return output.EmitBytes(rt.Stdout, []byte(schemautil.RawSDL()), rt.outputOptions(false))

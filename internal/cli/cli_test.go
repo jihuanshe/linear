@@ -271,10 +271,14 @@ func TestOfflineCommandsNeverLoadConfig(t *testing.T) {
 		{"schema", "Issue", "--search", "Priority"},
 		{"schema", "Issue", "--live"},
 		{"schema", "--limit", "5"},
+		{"schema", ""},
+		{"schema", "--search", ""},
+		{"schema", "--search="},
+		{"schema", "Issue", "--unauthenticated"},
 	} {
 		var out, errBuf bytes.Buffer
 		if rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
-			t.Errorf("schema %v: want exit 2, got %d", args, rc)
+			t.Errorf("%v: want exit 2, got %d", args, rc)
 		}
 	}
 }

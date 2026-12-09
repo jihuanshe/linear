@@ -146,7 +146,7 @@ v1 最终对照发行版锁定为 `0.0.1796669537-gb1ddffa`（提交 `b1ddffa17a
 
 ## 3. 全局选项与参数互斥表
 
-全局选项：`--workspace <slug>`、`--json`（`-j`）、`--jsonl`、`--quiet`（`-q`）、`--fields <comma-paths>`、`--output <path>`（`-o` 仅用于明确写文件的命令如 `schema dump` / `download` 及全局 `--output` 同义）、`--spill <dir>`、`--timeout <duration>`、`--no-pager`、`--help`（`-h`）。
+全局选项：`--workspace <slug>`、`--json`（`-j`）、`--jsonl`、`--quiet`（`-q`）、`--fields <comma-paths>`、`--output <path>`（`-o` 仅用于明确写文件的命令如 `schema` / `download` 及全局 `--output` 同义）、`--spill <dir>`、`--timeout <duration>`、`--no-pager`、`--help`（`-h`）。
 
 正文与 JSON 输入规则：
 

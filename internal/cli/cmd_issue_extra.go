@@ -377,7 +377,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 		if u.Host == "" {
 			return clierr.Validation(fmt.Sprintf("Invalid URL %q: missing host.", c.Target), "")
 		}
-		if hasFlag(rt.Args, "--content-type") || c.Public {
+		if hasFlag(rt.Args, "--content-type") || hasFlag(rt.Args, "--public") {
 			return clierr.Validation("`--content-type` and `--public` apply only to file uploads.", "")
 		}
 		return c.linkURL(rt)
