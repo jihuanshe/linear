@@ -427,15 +427,14 @@ type cmdCapability struct {
 // between this map and the live Kong command tree.
 var canonicalCapabilities = map[string]cmdCapability{
 	// issue (9)
-	"linear issue list":    {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue get":     {false, false, []string{"text", "json", "quiet"}},
-	"linear issue search":  {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue create":  {true, false, []string{"text", "json", "quiet"}},
-	"linear issue update":  {true, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue delete":  {true, true, []string{"text", "json", "quiet"}},
-	"linear issue history": {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue attach":  {true, false, []string{"text", "json", "quiet"}},
-	"linear issue link":    {true, false, []string{"text", "json", "quiet"}},
+	"linear issue list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
+	"linear issue get":    {false, false, []string{"text", "json", "quiet"}},
+	"linear issue search": {false, false, []string{"text", "json", "jsonl", "quiet"}},
+	"linear issue create": {true, false, []string{"text", "json", "quiet"}},
+	"linear issue update": {true, false, []string{"text", "json", "jsonl", "quiet"}},
+	"linear issue delete": {true, true, []string{"text", "json", "quiet"}},
+	"linear issue attach": {true, false, []string{"text", "json", "quiet"}},
+	"linear issue link":   {true, false, []string{"text", "json", "quiet"}},
 	// issue comment (7)
 	"linear issue comment list":      {false, false, []string{"text", "json", "jsonl", "quiet"}},
 	"linear issue comment get":       {false, false, []string{"text", "json", "quiet"}},

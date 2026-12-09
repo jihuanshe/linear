@@ -40,7 +40,6 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
 		"issueGetQuery":            issueGetQuery,
 		"issueUpdateMutation":      issueUpdateMutation,
 		"issueSearchQuery":         issueSearchQuery,
-		"issueHistoryQuery":        issueHistoryQuery,
 		"issueCreateMutation":      issueCreateMutation,
 		"issueDeleteMutation":      issueDeleteMutation,
 		"projectListQuery":         projectListQuery,
@@ -167,7 +166,7 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
 }
 
 // TestCanonicalLeafCountAndMetadataParity asserts SPEC.md section 2:
-// exact 53 total leaves (52 excluding `usage`), 1:1 parity with
+// exact 52 total leaves (51 excluding `usage`), 1:1 parity with
 // canonicalCapabilities, and zero `<domain> usage` subcommands.
 func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	root := &Root{}
@@ -176,16 +175,16 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 		t.Fatalf("kong.New: %v", err)
 	}
 	allLeaves := collectAllLeaves(p.Model.Node, true)
-	if len(allLeaves) != 53 {
+	if len(allLeaves) != 52 {
 		paths := make([]string, 0, len(allLeaves))
 		for _, l := range allLeaves {
 			paths = append(paths, strField(l, "path"))
 		}
-		t.Fatalf("expected 53 total leaves (incl. usage), got %d: %v", len(allLeaves), paths)
+		t.Fatalf("expected 52 total leaves (incl. usage), got %d: %v", len(allLeaves), paths)
 	}
 	publicLeaves := collectAllLeaves(p.Model.Node, false)
-	if len(publicLeaves) != 52 {
-		t.Fatalf("expected 52 leaves excluding usage, got %d", len(publicLeaves))
+	if len(publicLeaves) != 51 {
+		t.Fatalf("expected 51 leaves excluding usage, got %d", len(publicLeaves))
 	}
 	liveSet := make(map[string]bool, len(allLeaves))
 	for _, lf := range allLeaves {
@@ -221,7 +220,7 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
 		t.Fatalf("decode summary: %v", err)
 	}
-	if sum.Contract != 2 || sum.LeafCount != 52 {
+	if sum.Contract != 2 || sum.LeafCount != 51 {
 		t.Fatalf("unexpected summary: contract=%d leafCount=%d", sum.Contract, sum.LeafCount)
 	}
 	if sum.Examples.WriteSuccess["effect"] != "applied" || sum.Examples.VerificationFailure["effect"] != "applied" {

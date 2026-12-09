@@ -99,7 +99,7 @@ linear guide core --section "授权与身份" --json
 -- run --
 linear usage --summary --json
 -- stdout.json --
-{"distribution": "jihuanshe/linear", "contract": 2, "leafCount": 52, "...": true}
+{"distribution": "jihuanshe/linear", "contract": 2, "leafCount": 51, "...": true}
 -- no-requests --
 -- run --
 linear version --json --output ver.json

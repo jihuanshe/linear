@@ -18,7 +18,7 @@ import (
 
 var issueIdentRe = regexp.MustCompile(`^([A-Za-z0-9]+)-(\d+)$`)
 
-const issueBaseFields = `
+const issueScalarFields = `
   id
   identifier
   number
@@ -45,73 +45,84 @@ const issueBaseFields = `
   projectMilestone { id name }
   cycle { id number name }
   parent { id identifier title }
-  labels {
-    nodes { id name color }
-    pageInfo { hasNextPage endCursor }
-  }
 `
 
-func buildIssueSelection(inc map[string]bool) string {
-	var b strings.Builder
-	b.WriteString(issueBaseFields)
-	if inc["comments"] {
-		b.WriteString(`
-  comments(first: 50) {
-    nodes {
-      id body quotedText createdAt updatedAt editedAt resolvedAt url
+// issueConnection is a nested Issue list. Its first page is read inline with the issue and later pages by
+// hydrateIssueConnections; both build the selection here, so the two reads always return the same fields.
+type issueConnection struct {
+	include string // --include name; empty means always read
+	field   string
+	args    string // extra connection arguments
+	nodes   string
+}
+
+var issueConnections = []issueConnection{
+	{"", "labels", "", `id name color`},
+	{"comments", "comments", "", `id body quotedText createdAt updatedAt editedAt resolvedAt url
       parent { id }
-      user { id name displayName }
+      user { id name displayName email }
       resolvingUser { id name displayName }
-      resolvingComment { id }
-    }
-    pageInfo { hasNextPage endCursor }
-  }`)
-	}
-	if inc["history"] {
-		b.WriteString(`
-  history(first: 50, includeArchived: true) {
-    nodes {
-      id createdAt trashed fromTitle toTitle fromPriority toPriority
-      actor { id name displayName }
+      resolvingComment { id }`},
+	{"history", "history", "includeArchived: true", `id createdAt updatedAt trashed archived autoArchived autoClosed updatedDescription
+      fromTitle toTitle fromPriority toPriority fromDueDate toDueDate fromEstimate toEstimate
+      addedLabelIds removedLabelIds
+      actor { id name displayName email }
+      botActor { id name }
       fromState { id name type }
       toState { id name type }
       fromAssignee { id name displayName }
       toAssignee { id name displayName }
+      fromProject { id name }
+      toProject { id name }
+      fromProjectMilestone { id name }
+      toProjectMilestone { id name }
+      fromCycle { id number name }
+      toCycle { id number name }
+      fromParent { id identifier }
+      toParent { id identifier }
+      fromTeam { id key }
+      toTeam { id key }
+      attachment { id title url }
+      relationChanges { identifier type }`},
+	{"relations", "relations", "", `id type relatedIssue { id identifier title state { id name type } }`},
+	{"relations", "inverseRelations", "", `id type issue { id identifier title state { id name type } }`},
+	{"attachments", "attachments", "", `id title subtitle url sourceType metadata createdAt updatedAt`},
+	{"documents", "documents", "", `id slugId title url updatedAt`},
+	{"children", "children", "", `id identifier title priority state { id name type }`},
+}
+
+func (c issueConnection) wanted(inc map[string]bool) bool { return c.include == "" || inc[c.include] }
+
+// selection renders the connection with `first` items after `after` (a GraphQL value or variable, or empty).
+func (c issueConnection) selection(first int, after string) string {
+	args := fmt.Sprintf("first: %d", first)
+	if after != "" {
+		args += ", after: " + after
+	}
+	if c.args != "" {
+		args += ", " + c.args
+	}
+	return fmt.Sprintf(`
+  %s(%s) {
+    nodes {
+      %s
     }
     pageInfo { hasNextPage endCursor }
-  }`)
-	}
-	if inc["relations"] {
-		b.WriteString(`
-  relations(first: 50) {
-    nodes { id type relatedIssue { id identifier title state { id name type } } }
-    pageInfo { hasNextPage endCursor }
-  }
-  inverseRelations(first: 50) {
-    nodes { id type issue { id identifier title state { id name type } } }
-    pageInfo { hasNextPage endCursor }
-  }`)
-	}
-	if inc["attachments"] {
-		b.WriteString(`
-  attachments(first: 50) {
-    nodes { id title subtitle url sourceType metadata createdAt updatedAt }
-    pageInfo { hasNextPage endCursor }
-  }`)
-	}
-	if inc["documents"] {
-		b.WriteString(`
-  documents(first: 50) {
-    nodes { id slugId title url updatedAt }
-    pageInfo { hasNextPage endCursor }
-  }`)
-	}
-	if inc["children"] {
-		b.WriteString(`
-  children(first: 50) {
-    nodes { id identifier title priority state { id name type } }
-    pageInfo { hasNextPage endCursor }
-  }`)
+  }`, c.field, args, c.nodes)
+}
+
+// continuationQuery reads one later page of the connection for the issue in `$id`.
+func (c issueConnection) continuationQuery() string {
+	return fmt.Sprintf(`query ($id: String!, $after: String) { issue(id: $id) { conn: %s } }`, strings.TrimSpace(c.selection(100, "$after")))
+}
+
+func buildIssueSelection(inc map[string]bool) string {
+	var b strings.Builder
+	b.WriteString(issueScalarFields)
+	for _, c := range issueConnections {
+		if c.wanted(inc) {
+			b.WriteString(c.selection(50, ""))
+		}
 	}
 	return b.String()
 }
@@ -123,35 +134,11 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 	if issueID == "" {
 		return nil
 	}
-	type subSpec struct {
-		key   string
-		query string
-	}
-	specs := []subSpec{
-		{"labels", `query ($id: String!, $after: String) { issue(id: $id) { conn: labels(first: 100, after: $after) { nodes { id name color } pageInfo { hasNextPage endCursor } } } }`},
-	}
-	if inc["comments"] {
-		specs = append(specs, subSpec{"comments", `query ($id: String!, $after: String) { issue(id: $id) { conn: comments(first: 100, after: $after) { nodes { id body quotedText createdAt updatedAt editedAt resolvedAt url parent { id } user { id name displayName } resolvingUser { id name displayName } resolvingComment { id } } pageInfo { hasNextPage endCursor } } } }`})
-	}
-	if inc["history"] {
-		specs = append(specs, subSpec{"history", `query ($id: String!, $after: String) { issue(id: $id) { conn: history(first: 100, after: $after, includeArchived: true) { nodes { id createdAt trashed fromTitle toTitle fromPriority toPriority actor { id name displayName } fromState { id name type } toState { id name type } fromAssignee { id name displayName } toAssignee { id name displayName } } pageInfo { hasNextPage endCursor } } } }`})
-	}
-	if inc["relations"] {
-		specs = append(specs,
-			subSpec{"relations", `query ($id: String!, $after: String) { issue(id: $id) { conn: relations(first: 100, after: $after) { nodes { id type relatedIssue { id identifier title state { id name type } } } pageInfo { hasNextPage endCursor } } } }`},
-			subSpec{"inverseRelations", `query ($id: String!, $after: String) { issue(id: $id) { conn: inverseRelations(first: 100, after: $after) { nodes { id type issue { id identifier title state { id name type } } } pageInfo { hasNextPage endCursor } } } }`},
-		)
-	}
-	if inc["attachments"] {
-		specs = append(specs, subSpec{"attachments", `query ($id: String!, $after: String) { issue(id: $id) { conn: attachments(first: 100, after: $after) { nodes { id title subtitle url sourceType metadata createdAt updatedAt } pageInfo { hasNextPage endCursor } } } }`})
-	}
-	if inc["documents"] {
-		specs = append(specs, subSpec{"documents", `query ($id: String!, $after: String) { issue(id: $id) { conn: documents(first: 100, after: $after) { nodes { id slugId title url updatedAt } pageInfo { hasNextPage endCursor } } } }`})
-	}
-	if inc["children"] {
-		specs = append(specs, subSpec{"children", `query ($id: String!, $after: String) { issue(id: $id) { conn: children(first: 100, after: $after) { nodes { id identifier title priority state { id name type } } pageInfo { hasNextPage endCursor } } } }`})
-	}
-	for _, sp := range specs {
+	for _, c := range issueConnections {
+		if !c.wanted(inc) {
+			continue
+		}
+		sp := struct{ key, query string }{c.field, c.continuationQuery()}
 		conn, _ := node[sp.key].(map[string]any)
 		if conn == nil {
 			continue
@@ -1062,110 +1049,6 @@ func (c *IssueSearchCmd) Run(rt *Runtime) error {
 	)
 }
 
-// ---------------------------------------------------------------------------
-// issue history
-
-type IssueHistoryCmd struct {
-	ID    string `arg:"" help:"Issue UUID, identifier, or URL."`
-	Limit int    `name:"limit" default:"50" help:"Maximum history entries to return."`
-	All   bool   `name:"all" help:"Fetch all history pages."`
-}
-
-const issueHistoryQuery = `query IssueHistory($id: String!, $first: Int, $after: String) {
-  issue(id: $id) {
-    id
-    identifier
-    history(first: $first, after: $after, includeArchived: true) {
-      nodes {
-        id createdAt updatedAt trashed archived autoArchived autoClosed updatedDescription
-        fromTitle toTitle fromPriority toPriority fromDueDate toDueDate fromEstimate toEstimate
-        addedLabelIds removedLabelIds
-        actor { id name displayName }
-        botActor { id name }
-        fromState { id name type }
-        toState { id name type }
-        fromAssignee { id name displayName }
-        toAssignee { id name displayName }
-        fromProject { id name }
-        toProject { id name }
-        fromProjectMilestone { id name }
-        toProjectMilestone { id name }
-        fromCycle { id number name }
-        toCycle { id number name }
-        fromParent { id identifier }
-        toParent { id identifier }
-        fromTeam { id key }
-        toTeam { id key }
-        attachment { id title url }
-        relationChanges { identifier type }
-      }
-      pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
-    }
-  }
-}`
-
-func (c *IssueHistoryCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
-	if err != nil {
-		return err
-	}
-	client, err := rt.graphqlClient()
-	if err != nil {
-		return err
-	}
-	ref, urlWS := parseIssueRef(c.ID)
-	if urlWS != "" {
-		activeWS, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
-		if err != nil {
-			return err
-		}
-		if err := checkWorkspaceURLMatch(c.ID, urlWS, activeWS); err != nil {
-			return err
-		}
-	}
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
-		raw, err := queryExec(ctx, client, issueHistoryQuery, map[string]any{
-			"id": ref, "first": first, "after": after,
-		})
-		if err != nil {
-			return Connection[map[string]any]{}, err
-		}
-		var data struct {
-			Issue *struct {
-				History Connection[map[string]any] `json:"history"`
-			} `json:"issue"`
-		}
-		if err := raw.DecodeData(&data); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue history response.", "", err)
-		}
-		if data.Issue == nil {
-			return Connection[map[string]any]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", c.ID), "")
-		}
-		return data.Issue.History, nil
-	})
-	if err != nil {
-		return err
-	}
-	return emitList(rt, nodes, pi, nil,
-		func(n map[string]any) string { return strField(n, "id") },
-		func(st ui.Style, w io.Writer) {
-			rows := make([][]string, 0, len(nodes))
-			for _, n := range nodes {
-				actor := nestedStr(n, "actor", "displayName")
-				if actor == "" {
-					actor = "system"
-				}
-				summary := summarizeHistory(n)
-				rows = append(rows, []string{strField(n, "createdAt"), actor, summary})
-			}
-			st.RenderTable(w, []string{"TIME", "ACTOR", "CHANGE"}, rows, []int{24, 18, 70})
-		},
-	)
-}
-
 func summarizeHistory(n map[string]any) string {
 	var parts []string
 	if t, _ := n["trashed"].(bool); t {
@@ -1182,6 +1065,11 @@ func summarizeHistory(n map[string]any) string {
 	}
 	if a := nestedStr(n, "toAssignee", "displayName"); a != "" {
 		parts = append(parts, fmt.Sprintf("assignee -> %s", a))
+	}
+	if pr := nestedStr(n, "toProject", "name"); pr != "" {
+		parts = append(parts, fmt.Sprintf("project -> %s", pr))
+	} else if pr := nestedStr(n, "fromProject", "name"); pr != "" {
+		parts = append(parts, fmt.Sprintf("project removed: %s", pr))
 	}
 	if len(parts) == 0 {
 		return "updated"

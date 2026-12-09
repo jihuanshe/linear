@@ -642,8 +642,9 @@ func TestSearchFilterBatchRejectComplexityFirstAndCursors(t *testing.T) {
 	// 5. Repeated cursor in `issue get --include comments` fails instead of silently succeeding.
 	out.Reset()
 	errBuf.Reset()
-	if rc = Run([]string{"issue", "get", "ENG-1", "--include", "comments", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc == 0 {
-		t.Fatalf("expected non-zero exit on repeated issue.comments cursor")
+	rc = Run([]string{"issue", "get", "ENG-1", "--include", "comments", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc == 0 || !strings.Contains(out.String()+errBuf.String(), `issue.comments pagination repeated cursor \"c1\"`) {
+		t.Fatalf("expected repeated issue.comments cursor error, rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
 	}
 }
 
@@ -651,6 +652,11 @@ func TestDomainGetIncludeRendersTextSectionsAndNewMutationsValidate(t *testing.T
 	schema, err := schemautil.Load()
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, c := range issueConnections {
+		if _, errs := gqlparser.LoadQuery(schema, c.continuationQuery()); len(errs) > 0 {
+			t.Errorf("issue.%s continuation query failed schema validation: %v", c.field, errs)
+		}
 	}
 	for name, q := range map[string]string{
 		"projectAddLabel":    projectAddLabelMutation,
@@ -660,8 +666,8 @@ func TestDomainGetIncludeRendersTextSectionsAndNewMutationsValidate(t *testing.T
 			t.Errorf("%s failed schema validation: %v", name, errs)
 		}
 	}
-	if !strings.Contains(issueHistoryQuery, "includeArchived: true") || !strings.Contains(buildIssueSelection(map[string]bool{"history": true}), "includeArchived: true") {
-		t.Fatal("history queries must pass includeArchived: true")
+	if !strings.Contains(buildIssueSelection(map[string]bool{"history": true}), "includeArchived: true") {
+		t.Fatal("history query must pass includeArchived: true")
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

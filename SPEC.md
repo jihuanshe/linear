@@ -22,14 +22,14 @@ v1 最终对照发行版锁定为 `0.0.1796669537-gb1ddffa`（提交 `b1ddffa17a
 
 `sha256.sum` 本身（1,133 字节）的 SHA-256 为 `9f96d10bc677ecfdb91dec3aa712e2eae8ece55ba91e28af2e02a44efd02294c`。
 
-## 2. Canonical 命令表（53 个叶子）
+## 2. Canonical 命令表（52 个叶子）
 
 帮助、指南与 `usage` 仅展示唯一正式名称；静默别名从同一命令模型生成，不作为独立叶子计数。v2 不向各域注入 `<domain> usage` 子命令，统一通过 `linear <domain> [--json]` 或 `linear usage [domain]` 发现。
 
-- 含顶层 `usage` 共 **53** 个叶子（`usage --json` 过滤 `usage` 自身，共 **52** 个）。
+- 含顶层 `usage` 共 **52** 个叶子（`usage --json` 过滤 `usage` 自身，共 **51** 个）。
 - `outputModes` 取值：`text`、`json`、`jsonl`、`raw`、`quiet`。不支持的输出模式必须在认证、读文件或任何远端请求之前以退出码 `2` 拒绝。
 
-### 2.1 `issue`（9）
+### 2.1 `issue`（8）
 
 | 正式路径                          | 静默别名 | writes | interactive | outputModes             | 关键参数与语义                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------------- | -------- | ------ | ----------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -39,7 +39,6 @@ v1 最终对照发行版锁定为 `0.0.1796669537-gb1ddffa`（提交 `b1ddffa17a
 | `linear issue create`             | —        | true   | false       | `text,json,quiet`       | 非交互创建；支持 `--team`、`--title`、`--body` / `--body-file <path\|->`、`--edit`、`--priority`、`--estimate`、`--due-date`、`--state`、`--assignee`、`--project`、`--parent`、`--milestone`、`--cycle`、`--label`、`--no-use-default-template`                                                                                                                                          |
 | `linear issue update <id...>`     | —        | true   | false       | `text,json,jsonl,quiet` | 单 ID 返回写回执对象；多 ID 仅开放幂等赋值与增删标签并流式输出 NDJSON（见第 4.5 节）；保护规则见第 6 节                                                                                                                                                                                                                                                                                   |
 | `linear issue delete <id>`        | —        | true   | true        | `text,json,quiet`       | 软删除（`--permanent` 永久删除）；非 TTY 需 `--yes` 跳过确认                                                                                                                                                                                                                                                                                                                              |
-| `linear issue history <id>`       | —        | false  | false       | `text,json,jsonl,quiet` | 分页拉取 Issue 历史                                                                                                                                                                                                                                                                                                                                                                       |
 | `linear issue attach <id> <file>` | —        | true   | false       | `text,json,quiet`       | 上传本地文件并创建 Issue 附件（保留独立上传回执与可见性检查）                                                                                                                                                                                                                                                                                                                             |
 | `linear issue link <id> <url>`    | —        | true   | false       | `text,json,quiet`       | 关联外部 URL 为 Issue 附件，支持 `--title`、`--subtitle`、`--metadata`                                                                                                                                                                                                                                                                                                                    |
 

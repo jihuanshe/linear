@@ -63,7 +63,6 @@ type IssueCmd struct {
 	Create   IssueCreateCmd   `cmd:"" help:"Create a new issue non-interactively (or with --edit)."`
 	Update   IssueUpdateCmd   `cmd:"" help:"Update one issue (protected) or multiple issues (idempotent NDJSON batch)."`
 	Delete   IssueDeleteCmd   `cmd:"" help:"Trash or permanently delete an issue."`
-	History  IssueHistoryCmd  `cmd:"" help:"List change history for an issue."`
 	Attach   IssueAttachCmd   `cmd:"" help:"Upload a local file and attach it to an issue."`
 	Link     IssueLinkCmd     `cmd:"" help:"Link an external URL as an issue attachment."`
 	Comment  IssueCommentCmd  `cmd:"" help:"Manage issue comments."`
@@ -595,8 +594,12 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		{key: "documents", connField: "documents", title: "Documents", headers: []string{"SLUG", "TITLE", "URL"}, maxWidths: []int{16, 36, 50}, row: func(_ ui.Style, n map[string]any) []string {
 			return []string{strField(n, "slugId"), strField(n, "title"), strField(n, "url")}
 		}},
-		{key: "history", connField: "history", title: "History", headers: []string{"CREATED", "ACTOR", "FROM STATE", "TO STATE"}, maxWidths: []int{20, 20, 18, 18}, row: func(_ ui.Style, n map[string]any) []string {
-			return []string{strField(n, "createdAt"), nestedStr(n, "actor", "name"), nestedStr(n, "fromState", "name"), nestedStr(n, "toState", "name")}
+		{key: "history", connField: "history", title: "History", headers: []string{"CREATED", "ACTOR", "CHANGE"}, maxWidths: []int{20, 20, 70}, row: func(_ ui.Style, n map[string]any) []string {
+			actor := nestedStr(n, "actor", "name")
+			if actor == "" {
+				actor = nestedStr(n, "botActor", "name")
+			}
+			return []string{strField(n, "createdAt"), actor, summarizeHistory(n)}
 		}},
 	})
 	return nil

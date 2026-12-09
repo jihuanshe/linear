@@ -13,7 +13,6 @@ commands:
   - issue create
   - issue update
   - issue get
-  - issue history
   - issue comment add
   - issue comment list
   - issue comment get
@@ -68,4 +67,4 @@ linear issue comment resolve "$ROOT_ID" --resolving-comment "$REPLY_ID" --json
 
 结论回复必须是同一根评论的直接回复；已用同一结论解决的线程再次执行会返回 `effect: "none"`。如需重新打开，运行 `issue comment unresolve <rootCommentId>`。
 
-取消、判重或改派前，先用 `linear issue get <issue> --include context,comments,history --json` 检查子任务、关系、他人评论与历史变更（`issue history` 默认包含已归档历史记录），并在关闭评论里说明原因与去向。
+取消、判重或改派前，先用 `linear issue get <issue> --include context,comments,history --json` 检查子任务、关系、他人评论与历史变更（`history` 包含已归档的历史记录，以及操作人、Project、Cycle、标签和关联的变更），并在关闭评论里说明原因与去向。
