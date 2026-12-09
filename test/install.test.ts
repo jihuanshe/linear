@@ -100,11 +100,6 @@ elif [[ -n "$format" ]]; then
   printf '%s' "$http"
 fi`,
   )
-  await executable(
-    join(mocks, "mktemp"),
-    `[[ "\${FAILURE-}" != tmpdir ]] || exit 1
-exec /usr/bin/mktemp "$@"`,
-  )
   for (const command of ["gh", "git", "mise"]) {
     await executable(
       join(mocks, command),
@@ -547,6 +542,11 @@ Deno.test("documented setup snippet contains download and installer failures", a
       /```bash\n([\s\S]*?)\n```/,
     )?.[1]
     assert(source)
+    await Deno.writeTextFile(
+      join(f.mocks, "mktemp"),
+      `#!/bin/bash\n[[ "\${FAILURE-}" != tmpdir ]] || exit 1\nexec /usr/bin/mktemp "$@"\n`,
+      { mode: 0o755 },
+    )
     const wrapper = join(f.root, "wrapper.sh")
     await Deno.writeTextFile(
       wrapper,
