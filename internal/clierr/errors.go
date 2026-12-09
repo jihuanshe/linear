@@ -223,8 +223,7 @@ func As(err error) *Error {
 	if err == nil {
 		return nil
 	}
-	var ce *Error
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*Error](err); ok {
 		return ce
 	}
 	return Wrap(InternalError, err.Error(), "", err)

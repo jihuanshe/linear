@@ -235,11 +235,7 @@ func TestOfflineCommandsNeverLoadConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".linear.toml"), []byte("broken = [unterminated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	origDir, _ := os.Getwd()
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origDir) })
+	t.Chdir(dir)
 
 	cmds := [][]string{
 		{"--version"},

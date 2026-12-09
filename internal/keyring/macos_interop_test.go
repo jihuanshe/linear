@@ -3,7 +3,6 @@
 package keyring_test
 
 import (
-	"context"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -43,7 +42,7 @@ func TestMacOSKeychainBidirectionalInterop(t *testing.T) {
 		Service:  keyring.Service,
 		Keychain: kc,
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 1. v1 write -> v2 read
 	v1Secret := "lin_api_v1_origin_0123456789"

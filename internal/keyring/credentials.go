@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 
 	"github.com/BurntSushi/toml"
 )
@@ -131,7 +130,7 @@ func LoadCredentialsFile(path string) (*CredentialsFile, error) {
 		cf.InlineKeys[key] = s
 	}
 	if len(keys) > 0 {
-		sort.Strings(keys)
+		slices.Sort(keys)
 		cf.Inline = true
 		cf.Workspaces = keys
 		if hasDefault {
@@ -158,7 +157,7 @@ func (cf *CredentialsFile) Save() error {
 	}
 	var buf bytes.Buffer
 	sorted := append([]string(nil), cf.Workspaces...)
-	sort.Strings(sorted)
+	slices.Sort(sorted)
 
 	if cf.Inline {
 		if cf.Default != "" {

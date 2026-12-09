@@ -13,7 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/alecthomas/kong"
@@ -233,7 +233,7 @@ func loadBundledGuides() ([]bundledGuide, error) {
 		g := parseGuideMarkdown(strings.TrimSuffix(e.Name(), ".md"), string(raw))
 		out = append(out, g)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b bundledGuide) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
@@ -246,7 +246,7 @@ func parseGuideMarkdown(fallbackName, raw string) bundledGuide {
 			fm := text[4 : 4+end]
 			body = strings.TrimLeft(text[4+end+5:], "\n")
 			inCommands := false
-			for _, line := range strings.Split(fm, "\n") {
+			for line := range strings.SplitSeq(fm, "\n") {
 				trimmed := strings.TrimSpace(line)
 				if strings.HasPrefix(trimmed, "name:") {
 					inCommands = false
@@ -275,7 +275,7 @@ func parseGuideMarkdown(fallbackName, raw string) bundledGuide {
 func extractMarkdownHeadings(body string) []string {
 	var headings []string
 	inFence := false
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "```") {
 			inFence = !inFence
 			continue

@@ -75,23 +75,21 @@ func TestOAuthSharedRenewalAcrossConcurrentQueries(t *testing.T) {
 		Scope:        "read",
 	})
 	principal := &auth.Principal{Source: auth.SourceClientCredentials, OAuth: session}
-	client := graphql.NewClient(srv.URL+"/graphql", principal, 5*time.Second, "test", context.Background(), context.Background())
+	client := graphql.NewClient(srv.URL+"/graphql", principal, 5*time.Second, "test", t.Context(), t.Context())
 
 	var wg sync.WaitGroup
 	errs := make([]error, 4)
 	for i := range 4 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			resp, err := client.Do(context.Background(), graphql.Request{Query: "query { viewer { id } }"})
+		wg.Go(func() {
+			resp, err := client.Do(t.Context(), graphql.Request{Query: "query { viewer { id } }"})
 			if err != nil {
-				errs[idx] = err
+				errs[i] = err
 				return
 			}
 			if !resp.DataNonNil {
-				errs[idx] = fmt.Errorf("missing data: %s", resp.RawBody)
+				errs[i] = fmt.Errorf("missing data: %s", resp.RawBody)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 	for i, err := range errs {
@@ -162,10 +160,10 @@ func TestOAuthViewerProbeDistinguishesMissingUserFromStaleToken(t *testing.T) {
 			session := auth.NewOAuthSession(auth.OAuthConfig{
 				BaseURL: srv.URL, ClientID: "c", ClientSecret: "s", Scope: "read",
 			})
-			client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceClientCredentials, OAuth: session}, 5*time.Second, "test", context.Background(), context.Background())
+			client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceClientCredentials, OAuth: session}, 5*time.Second, "test", t.Context(), t.Context())
 			defer func() { _ = session.Close() }()
 
-			resp, err := client.Do(context.Background(), graphql.Request{Query: `query { user(id: "missing") { id } }`})
+			resp, err := client.Do(t.Context(), graphql.Request{Query: `query { user(id: "missing") { id } }`})
 			if err != nil {
 				t.Fatalf("unexpected err: %v", err)
 			}
@@ -189,8 +187,8 @@ func TestNoRedirectReplayAndDualContextShutdown(t *testing.T) {
 			w.Header().Set("Location", srv.URL+"/graphql")
 			w.WriteHeader(code)
 		}))
-		client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceEnv, Authorization: "k"}, 5*time.Second, "test", context.Background(), context.Background())
-		_, err := client.Do(context.Background(), graphql.Request{Query: `mutation { issueDelete(id: "x") { success } }`})
+		client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceEnv, Authorization: "k"}, 5*time.Second, "test", t.Context(), t.Context())
+		_, err := client.Do(t.Context(), graphql.Request{Query: `mutation { issueDelete(id: "x") { success } }`})
 		srv.Close()
 		if err == nil {
 			t.Fatalf("HTTP %d should fail", code)
@@ -212,13 +210,13 @@ func TestNoRedirectReplayAndDualContextShutdown(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dispatchBase, cancelDispatch := context.WithCancel(context.Background())
+	dispatchBase, cancelDispatch := context.WithCancel(t.Context())
 	dispatchCtx := graphql.WithSignalCode(dispatchBase, func() int { return 143 })
-	client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceEnv, Authorization: "k"}, 5*time.Second, "test", dispatchCtx, context.Background())
+	client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceEnv, Authorization: "k"}, 5*time.Second, "test", dispatchCtx, t.Context())
 
 	done := make(chan error, 1)
 	go func() {
-		resp, err := client.Do(context.Background(), graphql.Request{Query: `mutation { issueDelete(id: "x") { success } }`})
+		resp, err := client.Do(t.Context(), graphql.Request{Query: `mutation { issueDelete(id: "x") { success } }`})
 		if err != nil {
 			done <- err
 			return
@@ -235,7 +233,7 @@ func TestNoRedirectReplayAndDualContextShutdown(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("in-flight receipt was aborted by dispatch cancellation: %v", err)
 	}
-	_, err := client.Do(context.Background(), graphql.Request{Query: `query { viewer { id } }`})
+	_, err := client.Do(t.Context(), graphql.Request{Query: `query { viewer { id } }`})
 	ce := clierr.As(err)
 	if ce == nil || ce.ExitCode() != 143 {
 		t.Fatalf("expected SIGTERM exit 143 for new dispatch, got %v", err)

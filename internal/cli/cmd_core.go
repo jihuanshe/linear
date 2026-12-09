@@ -8,7 +8,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/jihuanshe/linear/internal/auth"
@@ -230,7 +229,7 @@ func (c *AuthListCmd) Run(rt *Runtime) error {
 		_, _ = fmt.Fprintf(rt.Stderr, "Warning: %s\n", w)
 	}
 	ws := append([]string(nil), cf.Workspaces...)
-	sort.Strings(ws)
+	slices.Sort(ws)
 	if ws == nil {
 		ws = []string{}
 	}
@@ -346,7 +345,7 @@ func (c *AuthLogoutCmd) Run(rt *Runtime) error {
 	cf.Workspaces = filtered
 	if cf.Default == target {
 		if len(cf.Workspaces) > 0 {
-			sort.Strings(cf.Workspaces)
+			slices.Sort(cf.Workspaces)
 			cf.Default = cf.Workspaces[0]
 		} else {
 			cf.Default = ""

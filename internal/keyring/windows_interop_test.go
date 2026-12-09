@@ -18,7 +18,7 @@ func TestWindowsWincredInterop(t *testing.T) {
 	if os.Getenv("LINEAR_KEYRING_INTEGRATION") != "1" {
 		t.Skip("set LINEAR_KEYRING_INTEGRATION=1 to run live Windows Credential Manager test")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	b := NewWindowsBackend()

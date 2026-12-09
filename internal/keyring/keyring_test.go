@@ -74,7 +74,7 @@ func TestMacOSBackendCommandContract(t *testing.T) {
 			return reply, nil
 		},
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Set sends secret via -X <hex> on stdin, never in argv, and never uses -v.
 	secret := `Bearer tok_"1"\2`
@@ -127,7 +127,7 @@ func TestLinuxBackendCommandContract(t *testing.T) {
 			return reply, nil
 		},
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Set matches v1 secret-tool attribute schema and writes verbatim stdin.
 	if err := b.Set(ctx, "acme", "lin_api_secret"); err != nil {
@@ -226,7 +226,7 @@ func TestCredentialsFileFormatsAndGuards(t *testing.T) {
 			return keyring.CommandResult{ExitCode: 1, Stderr: "collection is locked"}, nil
 		},
 	}
-	if _, _, err := reloaded.ResolveSecret(context.Background(), lockedBackend, ""); err == nil {
+	if _, _, err := reloaded.ResolveSecret(t.Context(), lockedBackend, ""); err == nil {
 		t.Fatal("expected locked keyring to return error")
 	}
 
@@ -239,7 +239,7 @@ func TestCredentialsFileFormatsAndGuards(t *testing.T) {
 	if err != nil || !icf.Inline || icf.Default != "acme" {
 		t.Fatalf("inline load = %+v err=%v", icf, err)
 	}
-	sec, ws, err := icf.ResolveSecret(context.Background(), nil, "")
+	sec, ws, err := icf.ResolveSecret(t.Context(), nil, "")
 	if err != nil || ws != "acme" || sec != "lin_api_abc" {
 		t.Fatalf("inline resolve = (%q, %q, %v)", sec, ws, err)
 	}

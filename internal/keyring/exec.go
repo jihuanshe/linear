@@ -23,8 +23,7 @@ func execRunner(ctx context.Context, name string, args []string, stdin string) (
 	if err == nil {
 		return res, nil
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		res.ExitCode = exitErr.ExitCode()
 		return res, nil
 	}

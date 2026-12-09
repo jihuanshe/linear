@@ -241,7 +241,7 @@ func readLinesSpec(flagName, spec string, guard *output.StdinGuard) ([]string, e
 		return nil, clierr.Validation(fmt.Sprintf("Failed to read %s %q: %v", flagName, spec, err), "")
 	}
 	var out []string
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 		if line != "" {
 			out = append(out, line)
@@ -413,7 +413,7 @@ func parseIncludeSet(spec string, full bool, allowed []string) (map[string]bool,
 	for _, a := range allowed {
 		allowedSet[a] = true
 	}
-	for _, part := range strings.Split(spec, ",") {
+	for part := range strings.SplitSeq(spec, ",") {
 		p := strings.ToLower(strings.TrimSpace(part))
 		if p == "" {
 			continue

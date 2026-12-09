@@ -81,7 +81,7 @@ func MarshalInput(input any) ([]byte, error) {
 		if tag == "-" {
 			continue
 		}
-		name := strings.Split(tag, ",")[0]
+		name, _, _ := strings.Cut(tag, ",")
 		if name == "" {
 			name = sf.Name
 		}
