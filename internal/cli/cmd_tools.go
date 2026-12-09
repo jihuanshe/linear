@@ -26,26 +26,58 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// schema (4 leaves: dump, type, search, field)
+// schema (1 leaf)
 
 type SchemaCmd struct {
-	Dump   SchemaDumpCmd   `cmd:"" help:"Print the embedded GraphQL schema SDL (or fetch --live)."`
-	Type   SchemaTypeCmd   `cmd:"" help:"Inspect a GraphQL type definition offline."`
-	Search SchemaSearchCmd `cmd:"" help:"Search GraphQL type and field names offline."`
-	Field  SchemaFieldCmd  `cmd:"" help:"Inspect a single Type.field signature offline."`
+	Ref             *string `arg:"" optional:"" help:"Type name (e.g. Issue) or Type.field (e.g. Query.issues). Omit to print the whole SDL."`
+	Search          string  `name:"search" help:"Case-insensitive substring to match type or field names."`
+	Limit           int     `name:"limit" default:"50" help:"Maximum --search matches to return."`
+	Live            bool    `name:"live" help:"Print the SDL fetched via GraphQL introspection instead of the embedded snapshot."`
+	Unauthenticated bool    `name:"unauthenticated" help:"Send --live introspection without an Authorization header."`
 }
 
-type SchemaDumpCmd struct {
-	Live            bool `name:"live" help:"Fetch schema via GraphQL introspection instead of the embedded snapshot."`
-	Unauthenticated bool `name:"unauthenticated" help:"Send --live introspection without an Authorization header."`
+func (c *SchemaCmd) Run(rt *Runtime) error {
+	hasRef, hasSearch := c.Ref != nil, hasFlag(rt.Args, "--search")
+	switch {
+	case hasRef && *c.Ref == "":
+		return clierr.Validation("Type or field reference must not be empty.", "Example: `linear schema Issue` or `linear schema Query.issues`.")
+	case hasSearch && c.Search == "":
+		return clierr.Validation("`--search` must not be empty.", "")
+	case hasRef && hasSearch:
+		return clierr.Validation("Pass either a type/field reference or `--search`, not both.", "")
+	case (hasRef || hasSearch) && c.Live:
+		return clierr.Validation("`--live` only prints the whole SDL; omit the reference and `--search`.", "")
+	case c.Unauthenticated && !c.Live:
+		return clierr.Validation("`--unauthenticated` requires `--live`.", "")
+	case hasFlag(rt.Args, "--limit") && !hasSearch:
+		return clierr.Validation("`--limit` requires `--search`.", "")
+	}
+	switch {
+	case hasSearch:
+		return c.search(rt)
+	case hasRef:
+		if err := requireSupportedOutput(rt, true, false, false); err != nil {
+			return err
+		}
+		info := schemautil.TypeInfo
+		if strings.Contains(*c.Ref, ".") {
+			info = schemautil.FieldInfo
+		}
+		doc, text, err := info(*c.Ref)
+		if err != nil {
+			return err
+		}
+		if rt.Root.JSON {
+			return output.EmitJSON(rt.Stdout, doc, rt.outputOptions(false))
+		}
+		return output.EmitBytes(rt.Stdout, []byte(text), rt.outputOptions(false))
+	}
+	return c.dump(rt)
 }
 
-func (c *SchemaDumpCmd) Run(rt *Runtime) error {
+func (c *SchemaCmd) dump(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, false, false, false); err != nil {
 		return err
-	}
-	if c.Unauthenticated && !c.Live {
-		return clierr.Validation("`--unauthenticated` requires `--live`.", "")
 	}
 	if !c.Live {
 		return output.EmitBytes(rt.Stdout, []byte(schemautil.RawSDL()), rt.outputOptions(false))
@@ -136,43 +168,20 @@ func (c *SchemaDumpCmd) Run(rt *Runtime) error {
 	return output.EmitBytes(rt.Stdout, []byte(sdl), rt.outputOptions(false))
 }
 
-type SchemaTypeCmd struct {
-	Name string `arg:"" help:"GraphQL type name (e.g. Issue, IssueFilter)."`
-}
-
-func (c *SchemaTypeCmd) Run(rt *Runtime) error {
+func (c *SchemaCmd) search(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, false); err != nil {
 		return err
 	}
-	doc, text, err := schemautil.TypeInfo(c.Name)
-	if err != nil {
-		return err
-	}
-	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, doc, rt.outputOptions(false))
-	}
-	return output.EmitBytes(rt.Stdout, []byte(text), rt.outputOptions(false))
-}
-
-type SchemaSearchCmd struct {
-	Pattern string `arg:"" help:"Case-insensitive substring to match type or field names."`
-	Limit   int    `name:"limit" default:"50" help:"Maximum matches to return."`
-}
-
-func (c *SchemaSearchCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
-	if hasFlag(rt.Args, "--limit") && c.Limit <= 0 {
+	if c.Limit <= 0 {
 		return clierr.Validation("`--limit` must be a positive integer.", "")
 	}
-	matches, err := schemautil.Search(c.Pattern, c.Limit)
+	matches, err := schemautil.Search(c.Search, c.Limit)
 	if err != nil {
 		return err
 	}
 	if rt.Root.JSON {
 		return output.EmitJSON(rt.Stdout, map[string]any{
-			"pattern": c.Pattern,
+			"pattern": c.Search,
 			"matches": matches,
 		}, rt.outputOptions(false))
 	}
@@ -187,24 +196,6 @@ func (c *SchemaSearchCmd) Run(rt *Runtime) error {
 	}
 	s.RenderTable(rt.Stdout, []string{"MATCH", "NAME", "TYPE / KIND"}, rows, []int{8, 44, 32})
 	return nil
-}
-
-type SchemaFieldCmd struct {
-	Ref string `arg:"" help:"Type.field reference (e.g. Query.issues)."`
-}
-
-func (c *SchemaFieldCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
-	doc, text, err := schemautil.FieldInfo(c.Ref)
-	if err != nil {
-		return err
-	}
-	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, doc, rt.outputOptions(false))
-	}
-	return output.EmitBytes(rt.Stdout, []byte(text), rt.outputOptions(false))
 }
 
 // ---------------------------------------------------------------------------
@@ -426,7 +417,7 @@ type cmdCapability struct {
 // 53 canonical leaves in SPEC.md section 2. cli_test.go asserts 1:1 parity
 // between this map and the live Kong command tree.
 var canonicalCapabilities = map[string]cmdCapability{
-	// issue (9)
+	// issue (7)
 	"linear issue list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
 	"linear issue get":    {false, false, []string{"text", "json", "quiet"}},
 	"linear issue search": {false, false, []string{"text", "json", "jsonl", "quiet"}},
@@ -434,17 +425,13 @@ var canonicalCapabilities = map[string]cmdCapability{
 	"linear issue update": {true, false, []string{"text", "json", "jsonl", "quiet"}},
 	"linear issue delete": {true, true, []string{"text", "json", "quiet"}},
 	"linear issue attach": {true, false, []string{"text", "json", "quiet"}},
-	"linear issue link":   {true, false, []string{"text", "json", "quiet"}},
-	// issue comment (7)
-	"linear issue comment list":      {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue comment get":       {false, false, []string{"text", "json", "quiet"}},
-	"linear issue comment add":       {true, false, []string{"text", "json", "quiet"}},
-	"linear issue comment update":    {true, false, []string{"text", "json", "quiet"}},
-	"linear issue comment delete":    {true, true, []string{"text", "json", "quiet"}},
-	"linear issue comment resolve":   {true, false, []string{"text", "json", "quiet"}},
-	"linear issue comment unresolve": {true, false, []string{"text", "json", "quiet"}},
-	// issue relation (3)
-	"linear issue relation list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
+	// issue comment (5)
+	"linear issue comment get":     {false, false, []string{"text", "json", "quiet"}},
+	"linear issue comment add":     {true, false, []string{"text", "json", "quiet"}},
+	"linear issue comment update":  {true, false, []string{"text", "json", "quiet"}},
+	"linear issue comment delete":  {true, true, []string{"text", "json", "quiet"}},
+	"linear issue comment resolve": {true, false, []string{"text", "json", "quiet"}},
+	// issue relation (2)
 	"linear issue relation add":    {true, false, []string{"text", "json", "quiet"}},
 	"linear issue relation delete": {true, false, []string{"text", "json", "quiet"}},
 	// favorite (3)
@@ -476,11 +463,8 @@ var canonicalCapabilities = map[string]cmdCapability{
 	"linear auth default": {false, false, []string{"text", "json", "quiet"}},
 	"linear auth whoami":  {false, false, []string{"text", "json"}},
 	"linear auth key":     {false, false, []string{"raw", "quiet"}},
-	// schema (4)
-	"linear schema dump":   {false, false, []string{"raw"}},
-	"linear schema type":   {false, false, []string{"text", "json"}},
-	"linear schema search": {false, false, []string{"text", "json"}},
-	"linear schema field":  {false, false, []string{"text", "json"}},
+	// schema (1)
+	"linear schema": {false, false, []string{"raw", "text", "json"}},
 	// top-level tools (7)
 	"linear api":        {false, false, []string{"json"}},
 	"linear guide":      {false, false, []string{"text", "json"}},
@@ -568,15 +552,6 @@ func buildUsageDoc(app *kong.Node, pathParts []string, includeSelfUsage bool) (m
 		for _, ch := range visibleSubcommands(cur) {
 			if ch.Name == part {
 				next = ch
-				break
-			}
-			for _, a := range ch.Aliases {
-				if a == part {
-					next = ch
-					break
-				}
-			}
-			if next != nil {
 				break
 			}
 		}

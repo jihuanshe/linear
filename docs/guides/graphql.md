@@ -3,10 +3,7 @@ name: graphql
 description: 查询 GraphQL schema、传递变量、完整分页与拆分复杂查询
 commands:
   - api
-  - schema dump
-  - schema type
-  - schema search
-  - schema field
+  - schema
   - auth key
 ---
 
@@ -19,13 +16,13 @@ commands:
 内嵌 `graphql/schema.graphql` 随二进制分发，无需联网即可查询：
 
 ```bash
-linear schema type Issue --json
-linear schema field Query.issues --json
-linear schema search projectAddLabel --json
-linear schema dump -o linear-schema.graphql
+linear schema Issue --json
+linear schema Query.issues --json
+linear schema --search projectAddLabel --json
+linear schema -o linear-schema.graphql
 ```
 
-需要核对远端最新 schema 时运行 `linear schema dump --live`（可加 `--unauthenticated` 跳过鉴权头）。
+需要核对远端最新 schema 时运行 `linear schema --live`（可加 `--unauthenticated` 跳过鉴权头）。
 
 ## 执行查询与传入变量
 

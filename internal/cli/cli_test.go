@@ -166,7 +166,7 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
 }
 
 // TestCanonicalLeafCountAndMetadataParity asserts SPEC.md section 2:
-// exact 52 total leaves (51 excluding `usage`), 1:1 parity with
+// exact 45 total leaves (44 excluding `usage`), 1:1 parity with
 // canonicalCapabilities, and zero `<domain> usage` subcommands.
 func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	root := &Root{}
@@ -175,16 +175,16 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 		t.Fatalf("kong.New: %v", err)
 	}
 	allLeaves := collectAllLeaves(p.Model.Node, true)
-	if len(allLeaves) != 52 {
+	if len(allLeaves) != 45 {
 		paths := make([]string, 0, len(allLeaves))
 		for _, l := range allLeaves {
 			paths = append(paths, strField(l, "path"))
 		}
-		t.Fatalf("expected 52 total leaves (incl. usage), got %d: %v", len(allLeaves), paths)
+		t.Fatalf("expected 45 total leaves (incl. usage), got %d: %v", len(allLeaves), paths)
 	}
 	publicLeaves := collectAllLeaves(p.Model.Node, false)
-	if len(publicLeaves) != 51 {
-		t.Fatalf("expected 51 leaves excluding usage, got %d", len(publicLeaves))
+	if len(publicLeaves) != 44 {
+		t.Fatalf("expected 44 leaves excluding usage, got %d", len(publicLeaves))
 	}
 	liveSet := make(map[string]bool, len(allLeaves))
 	for _, lf := range allLeaves {
@@ -203,7 +203,7 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 		}
 	}
 
-	// Verify `linear usage --summary --json` reports 52 leaves and examples.
+	// Verify `linear usage --summary --json` reports 44 leaves and examples.
 	var out, errBuf bytes.Buffer
 	rc := Run([]string{"usage", "--summary", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
 	if rc != 0 {
@@ -220,7 +220,7 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
 		t.Fatalf("decode summary: %v", err)
 	}
-	if sum.Contract != 2 || sum.LeafCount != 51 {
+	if sum.Contract != 2 || sum.LeafCount != 44 {
 		t.Fatalf("unexpected summary: contract=%d leafCount=%d", sum.Contract, sum.LeafCount)
 	}
 	if sum.Examples.WriteSuccess["effect"] != "applied" || sum.Examples.VerificationFailure["effect"] != "applied" {
@@ -249,10 +249,10 @@ func TestOfflineCommandsNeverLoadConfig(t *testing.T) {
 		{"guide", "core", "--toc", "--json"},
 		{"usage", "--json"},
 		{"usage", "--summary", "--json"},
-		{"schema", "dump"},
-		{"schema", "type", "Issue", "--json"},
-		{"schema", "search", "Priority", "--json"},
-		{"schema", "field", "Query.issues", "--json"},
+		{"schema"},
+		{"schema", "Issue", "--json"},
+		{"schema", "--search", "Priority", "--json"},
+		{"schema", "Query.issues", "--json"},
 		{"-j"},
 		{"issue", "-j"},
 		{"favorite", "-j"},
@@ -265,6 +265,20 @@ func TestOfflineCommandsNeverLoadConfig(t *testing.T) {
 		}
 		if out.Len() == 0 {
 			t.Errorf("offline command %v produced empty stdout", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"schema", "Issue", "--search", "Priority"},
+		{"schema", "Issue", "--live"},
+		{"schema", "--limit", "5"},
+		{"schema", ""},
+		{"schema", "--search", ""},
+		{"schema", "--search="},
+		{"schema", "Issue", "--unauthenticated"},
+	} {
+		var out, errBuf bytes.Buffer
+		if rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
+			t.Errorf("%v: want exit 2, got %d", args, rc)
 		}
 	}
 }

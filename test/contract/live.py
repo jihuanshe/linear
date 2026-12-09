@@ -900,8 +900,8 @@ class LiveRun:
                 may_write=True,
             ).write(effect="none", success=False)
             listing = s.run(
-                "issue", "comment", "list", issue["id"], "--all", "--json"
-            ).document()
+                "issue", "get", issue["id"], "--include", "comments", "--json"
+            ).document()["data"]["comments"]
             require(
                 comment["id"] in [node["id"] for node in listing["nodes"]],
                 "created comment missing from list",
@@ -910,7 +910,7 @@ class LiveRun:
 
         self.step(
             "comment-protection-and-list",
-            ["issue comment get", "issue comment update", "issue comment list"],
+            ["issue comment get", "issue comment update", "issue get"],
             comment_update,
         )
 
@@ -958,13 +958,19 @@ class LiveRun:
                 f"thread was not resolved: {resolved_actual!r}",
             )
             s.run(
-                "issue", "comment", "unresolve", comment["id"], "--json", may_write=True
+                "issue",
+                "comment",
+                "resolve",
+                comment["id"],
+                "--reopen",
+                "--json",
+                may_write=True,
             ).write()
             self.verify("comment", comment["id"], {"resolvedAt": None})
 
         self.step(
             "comment-reply-resolve-and-reopen",
-            ["issue comment add", "issue comment resolve", "issue comment unresolve"],
+            ["issue comment add", "issue comment resolve"],
             comment_resolution,
         )
 
@@ -983,8 +989,8 @@ class LiveRun:
 
             def relation_visible() -> bool:
                 displayed = s.run(
-                    "issue", "relation", "list", issue["id"], "--json"
-                ).document()
+                    "issue", "get", issue["id"], "--include", "relations", "--json"
+                ).document()["data"]["relations"]
                 require("pageInfo" in displayed, "bad relation list shape")
                 return any(node["id"] == relation_id for node in displayed["nodes"])
 
@@ -1041,7 +1047,7 @@ class LiveRun:
 
         self.step(
             "relations-identity-idempotence-and-conflict",
-            ["issue relation add", "issue relation list", "issue relation delete"],
+            ["issue relation add", "issue get", "issue relation delete"],
             relations,
         )
 
@@ -1214,12 +1220,12 @@ class LiveRun:
 
         def schema_dump() -> None:
             path = s.cwd / "schema.graphql"
-            r = s.run("schema", "dump", "--output", str(path), timeout=30)
+            r = s.run("schema", "--output", str(path), timeout=30)
             equal(r.code, 0)
             equal(r.stdout, "")
             require("type Query" in path.read_text(), "empty schema dump")
 
-        self.step("schema-file-has-no-stdout-noise", ["schema dump"], schema_dump)
+        self.step("schema-file-has-no-stdout-noise", ["schema"], schema_dump)
 
 
 def run_live(binary: Path, *, progress: Path | None = None) -> dict:

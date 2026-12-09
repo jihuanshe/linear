@@ -525,8 +525,8 @@ func paginateSubConnection(
 // project (3 leaves: list, get, update)
 
 type ProjectCmd struct {
-	List   ProjectListCmd   `cmd:"" aliases:"ls" help:"List projects."`
-	Get    ProjectGetCmd    `cmd:"" aliases:"view" help:"Get a single project by ID, slug, or URL."`
+	List   ProjectListCmd   `cmd:"" help:"List projects."`
+	Get    ProjectGetCmd    `cmd:"" help:"Get a single project by ID, slug, or URL."`
 	Update ProjectUpdateCmd `cmd:"" help:"Update a project with observed-value protection."`
 }
 
@@ -1688,8 +1688,8 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 // initiative (3 leaves: list, get, update)
 
 type InitiativeCmd struct {
-	List   InitiativeListCmd   `cmd:"" aliases:"ls" help:"List initiatives."`
-	Get    InitiativeGetCmd    `cmd:"" aliases:"view" help:"Get a single initiative by ID or slug."`
+	List   InitiativeListCmd   `cmd:"" help:"List initiatives."`
+	Get    InitiativeGetCmd    `cmd:"" help:"Get a single initiative by ID or slug."`
 	Update InitiativeUpdateCmd `cmd:"" help:"Update an initiative with observed-value protection."`
 }
 
@@ -2355,8 +2355,8 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 // document (4 leaves: list, get, create, update)
 
 type DocumentCmd struct {
-	List   DocumentListCmd   `cmd:"" aliases:"ls" help:"List documents."`
-	Get    DocumentGetCmd    `cmd:"" aliases:"view" help:"Get a single document by ID or slug."`
+	List   DocumentListCmd   `cmd:"" help:"List documents."`
+	Get    DocumentGetCmd    `cmd:"" help:"Get a single document by ID or slug."`
 	Create DocumentCreateCmd `cmd:"" help:"Create a document."`
 	Update DocumentUpdateCmd `cmd:"" help:"Update a document with inline-comment anchor guard."`
 }
@@ -3158,7 +3158,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 // team (2), user (1), label (1)
 
 type TeamCmd struct {
-	List   TeamListCmd   `cmd:"" aliases:"ls" help:"List teams."`
+	List   TeamListCmd   `cmd:"" help:"List teams."`
 	States TeamStatesCmd `cmd:"" help:"List workflow states for a team."`
 }
 
@@ -3305,7 +3305,7 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 }
 
 type UserCmd struct {
-	List UserListCmd `cmd:"" aliases:"ls" help:"List workspace users."`
+	List UserListCmd `cmd:"" help:"List workspace users."`
 }
 
 type UserListCmd struct {
@@ -3378,7 +3378,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 }
 
 type LabelCmd struct {
-	List LabelListCmd `cmd:"" aliases:"ls" help:"List issue labels."`
+	List LabelListCmd `cmd:"" help:"List issue labels."`
 }
 
 type LabelListCmd struct {

@@ -42,7 +42,7 @@ linear issue get ENG-1 --json > base.json
   }
 }
 -- run --
-linear issue view ENG-1 --fields id,title --json > projected.json
+linear issue get ENG-1 --fields id,title --json > projected.json
 -- file-after.json projected.json --
 {
   "data": {

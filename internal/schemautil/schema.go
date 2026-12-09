@@ -91,7 +91,7 @@ func validateValue(schema *ast.Schema, typ *ast.Type, val any, path string) erro
 			if f == nil {
 				return clierr.Validation(
 					fmt.Sprintf("Unknown filter field %q on %s at %s.%s.", k, def.Name, path, k),
-					fmt.Sprintf("Inspect valid fields with `linear schema type %s`.", def.Name),
+					fmt.Sprintf("Inspect valid fields with `linear schema %s`.", def.Name),
 				)
 			}
 			if err := validateValue(schema, f.Type, v, path+"."+k); err != nil {
@@ -103,7 +103,7 @@ func validateValue(schema *ast.Schema, typ *ast.Type, val any, path string) erro
 				if _, exists := obj[f.Name]; !exists {
 					return clierr.Validation(
 						fmt.Sprintf("Missing required field %q on %s at %s.", f.Name, def.Name, path),
-						fmt.Sprintf("Inspect valid fields with `linear schema type %s`.", def.Name),
+						fmt.Sprintf("Inspect valid fields with `linear schema %s`.", def.Name),
 					)
 				}
 			}
@@ -167,7 +167,7 @@ func validateValue(schema *ast.Schema, typ *ast.Type, val any, path string) erro
 	return nil
 }
 
-// TypeInfo serializes a GraphQL type definition for `linear schema type`.
+// TypeInfo serializes a GraphQL type definition for `linear schema <Type>`.
 func TypeInfo(name string) (map[string]any, string, error) {
 	schema, err := Load()
 	if err != nil {
@@ -177,7 +177,7 @@ func TypeInfo(name string) (map[string]any, string, error) {
 	if def == nil {
 		return nil, "", clierr.NotFound(
 			fmt.Sprintf("GraphQL type %q not found.", name),
-			fmt.Sprintf("Search with `linear schema search %s`.", name),
+			fmt.Sprintf("Search with `linear schema --search %s`.", name),
 		)
 	}
 	var fields []map[string]any
@@ -216,13 +216,13 @@ func TypeInfo(name string) (map[string]any, string, error) {
 	return doc, formatTypeText(def), nil
 }
 
-// FieldInfo returns a single `Type.field` definition for `linear schema field`.
+// FieldInfo returns a single `Type.field` definition for `linear schema <Type.field>`.
 func FieldInfo(spec string) (map[string]any, string, error) {
 	parts := strings.Split(spec, ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return nil, "", clierr.Validation(
 			fmt.Sprintf("Invalid field reference %q: expected `Type.field`.", spec),
-			"Example: `linear schema field Query.issues`.",
+			"Example: `linear schema Query.issues`.",
 		)
 	}
 	schema, err := Load()
@@ -367,7 +367,7 @@ func formatTypeText(def *ast.Definition) string {
 	return b.String()
 }
 
-// IntrospectionQuery fetches the full GraphQL schema for `schema dump --live`.
+// IntrospectionQuery fetches the full GraphQL schema for `schema --live`.
 const IntrospectionQuery = `query IntrospectionQuery {
   __schema {
     queryType { name }

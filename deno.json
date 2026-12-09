@@ -9,7 +9,7 @@
   "tasks": {
     "dev": "go run ./cmd/linear",
     "install": "CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o \"$HOME/.local/bin/linear\" ./cmd/linear",
-    "sync-graphql-schema": "go run ./cmd/linear schema dump --live --unauthenticated -o graphql/schema.graphql",
+    "sync-graphql-schema": "go run ./cmd/linear schema --live --unauthenticated -o graphql/schema.graphql",
     "check-types": "deno check conformance/runner/main.ts conformance/fake-linear/server_test.ts test/conformance/*.test.ts test/install.test.ts test/toolchain-version.test.ts",
     "conformance:build": "mkdir -p outputs/conformance && CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o outputs/conformance/linear ./cmd/linear",
     "conformance": "deno run --allow-all conformance/runner/main.ts",

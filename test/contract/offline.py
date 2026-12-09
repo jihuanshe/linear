@@ -100,7 +100,6 @@ def cases(*, include_slow: bool = False) -> list[Case]:
             ("project",),
             ("initiative",),
             ("document",),
-            ("schema",),
             ("issue", "comment"),
         ):
             doc = s.run(*path, "-j").document()

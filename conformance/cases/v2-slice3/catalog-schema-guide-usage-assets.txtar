@@ -67,17 +67,17 @@ linear label list --team ENG --json
   "...": true
 }
 -- run --
-linear schema type Issue --json
+linear schema Issue --json
 -- stdout.json --
 {"name": "Issue", "kind": "OBJECT", "...": true}
 -- no-requests --
 -- run --
-linear schema field Query.issues --json
+linear schema Query.issues --json
 -- stdout.json --
 {"parentType": "Query", "name": "issues", "...": true}
 -- no-requests --
 -- run --
-linear schema search RateLimitStatus --limit 1 --json
+linear schema --search RateLimitStatus --limit 1 --json
 -- stdout.json --
 {"pattern": "RateLimitStatus", "matches": [{"match": "field", "parentType": "Query", "name": "rateLimitStatus", "...": true}]}
 -- no-requests --
@@ -99,7 +99,7 @@ linear guide core --section "授权与身份" --json
 -- run --
 linear usage --summary --json
 -- stdout.json --
-{"distribution": "jihuanshe/linear", "contract": 2, "leafCount": 51, "...": true}
+{"distribution": "jihuanshe/linear", "contract": 2, "leafCount": 44, "...": true}
 -- no-requests --
 -- run --
 linear version --json --output ver.json

@@ -57,14 +57,13 @@ func parseIssueIncludeSet(spec string, full bool) (map[string]bool, error) {
 }
 
 type IssueCmd struct {
-	List     IssueListCmd     `cmd:"" aliases:"ls" help:"List, filter, or batch-read issues by --id/--url."`
-	Get      IssueGetCmd      `cmd:"" aliases:"view" help:"Get a single issue by ID, identifier, or URL."`
+	List     IssueListCmd     `cmd:"" help:"List, filter, or batch-read issues by --id/--url."`
+	Get      IssueGetCmd      `cmd:"" help:"Get a single issue by ID, identifier, or URL."`
 	Search   IssueSearchCmd   `cmd:"" help:"Full-text search issues (cross-team by default)."`
 	Create   IssueCreateCmd   `cmd:"" help:"Create a new issue non-interactively (or with --edit)."`
 	Update   IssueUpdateCmd   `cmd:"" help:"Update one issue (protected) or multiple issues (idempotent NDJSON batch)."`
 	Delete   IssueDeleteCmd   `cmd:"" help:"Trash or permanently delete an issue."`
-	Attach   IssueAttachCmd   `cmd:"" help:"Upload a local file and attach it to an issue."`
-	Link     IssueLinkCmd     `cmd:"" help:"Link an external URL as an issue attachment."`
+	Attach   IssueAttachCmd   `cmd:"" help:"Attach a local file (uploaded) or an http(s) URL to an issue."`
 	Comment  IssueCommentCmd  `cmd:"" help:"Manage issue comments."`
 	Relation IssueRelationCmd `cmd:"" help:"Manage issue relations."`
 }
