@@ -24,7 +24,7 @@ if linear_installer="$(mktemp 2>/dev/null)"; then
     0:2??) bash "$linear_installer" || : ;;
     *) echo "WARN: Linear CLI installer download failed curl_exit=$linear_curl http_status=${linear_http:-none}; continuing setup" >&2 ;;
   esac
-  rm -f "$linear_installer"
+  rm -f "$linear_installer" 2>/dev/null || echo 'WARN: Linear CLI installer cleanup failed; continuing setup' >&2
 else
   echo 'WARN: Linear CLI installer temp file failed; continuing setup' >&2
 fi
@@ -34,7 +34,7 @@ fi
 
 默认下限为 `0.0.1794558300-g5800a29`。`LINEAR_VERSION=<tag>` 或 `bash install.sh --version <tag>` 跳过 `latest` 解析并直接安装指定 tag（支持预发布版与不低于下限的回滚版本）；`LINEAR_MIN_VERSION=<tag>` 或 `bash install.sh --min-version <tag>` 可以提高下限。成功时向 stderr 输出一行版本、实际重试次数和耗时；失败时输出一行 `WARN`，包含 `phase`（`resolve-version`、`download`、`checksum`、`unpack`、`install`）、具体 `stage`、最近一次 `curl_exit`（未调用时为 `none`）、累计 `retries` 和 `elapsed` 秒数，保留旧入口并返回 0。`--strict` 使失败返回 1。
 
-这段代码先把安装器完整下载到临时文件再执行，临时文件创建失败时也只输出一行 `WARN`，避免半截脚本被执行。下载失败时 curl 最多重试 2 次、单次最长 120 秒，只在开始后的 60 秒内发起重试（服务端 `Retry-After` 超出这个预算时直接放弃，不会等待），之后只输出一行带 `curl_exit` 和 `http_status` 的 `WARN`；curl 退出 0 但最终状态不是 2xx（新版 curl 在 `Retry-After` 超出预算时会这样）也按下载失败处理，不输出 curl 的原始诊断；安装器自身失败时由它输出一行 `WARN` 并返回 0。两种情况下 setup 都继续执行。
+这段代码先把安装器完整下载到临时文件再执行，临时文件创建或清理失败时也只输出一行 `WARN`，避免半截脚本被执行。下载失败时 curl 最多重试 2 次、单次最长 120 秒，只在开始后的 60 秒内发起重试（服务端 `Retry-After` 超出这个预算时直接放弃，不会等待），之后只输出一行带 `curl_exit` 和 `http_status` 的 `WARN`；curl 退出 0 但最终状态不是 2xx（新版 curl 在 `Retry-After` 超出预算时会这样）也按下载失败处理，不输出 curl 的原始诊断；安装器自身失败时由它输出一行 `WARN` 并返回 0。两种情况下 setup 都继续执行。
 
 下游同步时整体复制上面的代码块，放在 `.agents/setup` 的其他 PATH 初始化之后。
 

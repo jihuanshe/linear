@@ -550,6 +550,12 @@ Deno.test("documented setup snippet contains download and installer failures", a
       `#!/bin/bash\n[[ "\${FAILURE-}" != tmpdir ]] || exit 1\nexec /usr/bin/mktemp "$@"\n`,
       { mode: 0o755 },
     )
+    // Only the snippet's downloaded installer refuses removal.
+    await Deno.writeTextFile(
+      join(f.mocks, "rm"),
+      `#!/bin/bash\nif [[ "\${FAILURE-}" == cleanup ]] && cmp -s "\${!#}" "$TEST_INSTALLER"; then exit 1; fi\nexec /bin/rm "$@"\n`,
+      { mode: 0o755 },
+    )
     const wrapper = join(f.root, "wrapper.sh")
     await Deno.writeTextFile(
       wrapper,
@@ -564,6 +570,7 @@ Deno.test("documented setup snippet contains download and installer failures", a
         "mismatch",
         "unpack",
         "tmpdir",
+        "cleanup",
         "",
       ]
     ) {
@@ -602,6 +609,9 @@ Deno.test("documented setup snippet contains download and installer failures", a
             ? warning("checksum")
             : failure === "unpack"
             ? warning("unpack")
+            : failure === "cleanup"
+            ? success() +
+              "WARN: Linear CLI installer cleanup failed; continuing setup\n"
             : success()) + "continued\n",
       )
     }
