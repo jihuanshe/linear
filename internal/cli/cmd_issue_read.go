@@ -113,7 +113,7 @@ func (c issueConnection) selection(first int, after string) string {
 
 // continuationQuery reads one later page of the connection for the issue in `$id`.
 func (c issueConnection) continuationQuery() string {
-	return fmt.Sprintf(`query ($id: String!, $after: String) { issue(id: $id) { conn: %s } }`, c.selection(100, "$after"))
+	return fmt.Sprintf(`query ($id: String!, $after: String) { issue(id: $id) { conn: %s } }`, strings.TrimSpace(c.selection(100, "$after")))
 }
 
 func buildIssueSelection(inc map[string]bool) string {

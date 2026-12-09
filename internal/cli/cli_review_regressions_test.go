@@ -642,8 +642,9 @@ func TestSearchFilterBatchRejectComplexityFirstAndCursors(t *testing.T) {
 	// 5. Repeated cursor in `issue get --include comments` fails instead of silently succeeding.
 	out.Reset()
 	errBuf.Reset()
-	if rc = Run([]string{"issue", "get", "ENG-1", "--include", "comments", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc == 0 {
-		t.Fatalf("expected non-zero exit on repeated issue.comments cursor")
+	rc = Run([]string{"issue", "get", "ENG-1", "--include", "comments", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc == 0 || !strings.Contains(out.String()+errBuf.String(), `issue.comments pagination repeated cursor \"c1\"`) {
+		t.Fatalf("expected repeated issue.comments cursor error, rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
 	}
 }
 
