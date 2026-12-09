@@ -116,8 +116,10 @@ download() {
       --proto '=https' --proto-redir '=https' \
       --connect-timeout 10 --max-time "$remaining" \
       --write-out '%{http_code} %{url_effective}' "$@" 2>/dev/null)" || curl_exit=$?
-    ((curl_exit != 0)) || { downloaded_url="${response#* }"; return 0; }
     http="${response%% *}"
+    # Newer curl exits 0 despite --fail when Retry-After exceeds its retry budget.
+    [[ "$curl_exit:$http" != 0:2?? ]] || { downloaded_url="${response#* }"; return 0; }
+    ((curl_exit != 0)) || curl_exit=22
     case "$curl_exit:$http" in
       28:*|22:408|22:429|22:500|22:502|22:503|22:504) ;;
       *) return 1 ;;
