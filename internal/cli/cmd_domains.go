@@ -546,7 +546,10 @@ const projectListQuery = `query ListProjects($first: Int, $after: String, $inclu
       id slugId name description url startDate targetDate createdAt updatedAt archivedAt trashed
       status { id name type color }
       lead { id name displayName email }
-      teams(first: 20) { nodes { id key name } }
+      teams(first: 20) {
+        nodes { id key name }
+        pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+      }
     }
     pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
   }
@@ -608,6 +611,11 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 	})
 	if err != nil {
 		return err
+	}
+	for _, n := range nodes {
+		if err := paginateSubConnection(rt.InflightCtx, client, "project", strField(n, "id"), "teams", "id key name", n); err != nil {
+			return err
+		}
 	}
 	return emitList(rt, nodes, pi, map[string]any{"organization": org}, func(n map[string]any) string {
 		return strField(n, "id")

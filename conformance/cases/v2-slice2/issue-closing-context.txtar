@@ -27,7 +27,7 @@ linear issue get ENG-123 --include context --json
     },
     "...": true
   },
-  "meta": {"...": true}
+  "meta": {"omitted": ["documents"], "...": true}
 }
 -- mutations.json --
 {}

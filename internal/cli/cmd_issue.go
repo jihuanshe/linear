@@ -43,6 +43,19 @@ var allIssueOmitted = []string{
 	"context",
 }
 
+// parseIssueIncludeSet expands `context` into the connections it stands for, so
+// selection, hydration, rendering, and meta.omitted all see the same set.
+func parseIssueIncludeSet(spec string, full bool) (map[string]bool, error) {
+	inc, err := parseIncludeSet(spec, full, allIssueOmitted)
+	if err != nil || !inc["context"] {
+		return inc, err
+	}
+	for _, k := range []string{"comments", "history", "relations", "attachments", "children"} {
+		inc[k] = true
+	}
+	return inc, nil
+}
+
 type IssueCmd struct {
 	List     IssueListCmd     `cmd:"" aliases:"ls" help:"List, filter, or batch-read issues by --id/--url."`
 	Get      IssueGetCmd      `cmd:"" aliases:"view" help:"Get a single issue by ID, identifier, or URL."`
@@ -377,7 +390,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	if strings.TrimSpace(c.ID) == "" {
 		return clierr.Validation("Issue identifier must not be empty.", "")
 	}
-	inc, err := parseIncludeSet(c.Include, c.Full, allIssueOmitted)
+	inc, err := parseIssueIncludeSet(c.Include, c.Full)
 	if err != nil {
 		return err
 	}
@@ -559,18 +572,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		{"URL", rec.URL},
 	}
 	st.RenderCard(rt.Stdout, fmt.Sprintf("%s  %s", rec.Identifier, rec.Title), rec.URL, fields, body)
-	renderInc := make(map[string]bool, len(inc)+1)
-	for k, v := range inc {
-		renderInc[k] = v
-	}
-	if inc["context"] {
-		renderInc["comments"] = true
-		renderInc["relations"] = true
-		renderInc["children"] = true
-		renderInc["attachments"] = true
-		renderInc["history"] = true
-	}
-	renderIncludedSections(st, rt.Stdout, dataObj, renderInc, []includedSection{
+	renderIncludedSections(st, rt.Stdout, dataObj, inc, []includedSection{
 		{key: "comments", connField: "comments", title: "Comments", headers: []string{"ID", "AUTHOR", "CREATED", "BODY"}, maxWidths: []int{36, 20, 20, 60}, row: func(_ ui.Style, n map[string]any) []string {
 			author := nestedStr(n, "user", "name")
 			if author == "" {

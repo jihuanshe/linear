@@ -700,7 +700,9 @@ func TestDocumentUpdateBareExpectFieldProjectAndProjectListTeams(t *testing.T) {
 			if !strings.Contains(body.Query, "teams(first: 20)") {
 				t.Fatalf("project list query missing teams selection: %s", body.Query)
 			}
-			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"projects":{"nodes":[{"id":"p1","slugId":"s1","name":"Alpha","url":"https://linear.app/kadoraba/project/s1","teams":{"nodes":[{"id":"t1","key":"ENG","name":"Eng"}]}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"projects":{"nodes":[{"id":"p1","slugId":"s1","name":"Alpha","url":"https://linear.app/kadoraba/project/s1","teams":{"nodes":[{"id":"t1","key":"ENG","name":"Eng"}],"pageInfo":{"hasNextPage":true,"endCursor":"t-c1"}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		case strings.Contains(body.Query, "query Cont"):
+			_, _ = w.Write([]byte(`{"data":{"project":{"teams":{"nodes":[{"id":"t21","key":"OPS","name":"Ops"}],"pageInfo":{"hasNextPage":false,"endCursor":"t-c2"}}}}}`))
 		default:
 			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"document":{"id":"doc-1","slugId":"d1","title":"Old","content":"body","project":{"id":"proj-new","name":"New"}}}}`))
 		}
@@ -719,9 +721,9 @@ func TestDocumentUpdateBareExpectFieldProjectAndProjectListTeams(t *testing.T) {
 	if rc := Run([]string{"document", "update", "doc-1", "--title", "New", "--base-file", baseFile, "--expect-field", "project", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 6 || muts.Load() != 0 {
 		t.Fatalf("expected rc=6 and 0 muts on drifted project, got rc=%d muts=%d out=%s", rc, muts.Load(), out.String())
 	}
-	// project list includes teams.nodes[].key.
+	// project list reads every teams page instead of truncating at the first one.
 	out.Reset()
-	if rc := Run([]string{"project", "list", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 0 || !strings.Contains(out.String(), `"key":"ENG"`) {
-		t.Fatalf("expected project list teams key ENG, got rc=%d out=%s", rc, out.String())
+	if rc := Run([]string{"project", "list", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 0 || !strings.Contains(out.String(), `"key":"ENG"`) || !strings.Contains(out.String(), `"key":"OPS"`) || !strings.Contains(out.String(), `"endCursor":"t-c2"`) {
+		t.Fatalf("expected project list teams ENG and OPS with final pageInfo, got rc=%d out=%s", rc, out.String())
 	}
 }

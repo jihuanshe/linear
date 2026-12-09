@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -53,7 +54,7 @@ const issueBaseFields = `
 func buildIssueSelection(inc map[string]bool) string {
 	var b strings.Builder
 	b.WriteString(issueBaseFields)
-	if inc["comments"] || inc["context"] {
+	if inc["comments"] {
 		b.WriteString(`
   comments(first: 50) {
     nodes {
@@ -66,7 +67,7 @@ func buildIssueSelection(inc map[string]bool) string {
     pageInfo { hasNextPage endCursor }
   }`)
 	}
-	if inc["history"] || inc["context"] {
+	if inc["history"] {
 		b.WriteString(`
   history(first: 50, includeArchived: true) {
     nodes {
@@ -80,7 +81,7 @@ func buildIssueSelection(inc map[string]bool) string {
     pageInfo { hasNextPage endCursor }
   }`)
 	}
-	if inc["relations"] || inc["context"] {
+	if inc["relations"] {
 		b.WriteString(`
   relations(first: 50) {
     nodes { id type relatedIssue { id identifier title state { id name type } } }
@@ -91,7 +92,7 @@ func buildIssueSelection(inc map[string]bool) string {
     pageInfo { hasNextPage endCursor }
   }`)
 	}
-	if inc["attachments"] || inc["context"] {
+	if inc["attachments"] {
 		b.WriteString(`
   attachments(first: 50) {
     nodes { id title subtitle url sourceType metadata createdAt updatedAt }
@@ -105,7 +106,7 @@ func buildIssueSelection(inc map[string]bool) string {
     pageInfo { hasNextPage endCursor }
   }`)
 	}
-	if inc["children"] || inc["context"] {
+	if inc["children"] {
 		b.WriteString(`
   children(first: 50) {
     nodes { id identifier title priority state { id name type } }
@@ -129,25 +130,25 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 	specs := []subSpec{
 		{"labels", `query ($id: String!, $after: String) { issue(id: $id) { conn: labels(first: 100, after: $after) { nodes { id name color } pageInfo { hasNextPage endCursor } } } }`},
 	}
-	if inc["comments"] || inc["context"] {
+	if inc["comments"] {
 		specs = append(specs, subSpec{"comments", `query ($id: String!, $after: String) { issue(id: $id) { conn: comments(first: 100, after: $after) { nodes { id body quotedText createdAt updatedAt editedAt resolvedAt url parent { id } user { id name displayName } resolvingUser { id name displayName } resolvingComment { id } } pageInfo { hasNextPage endCursor } } } }`})
 	}
-	if inc["history"] || inc["context"] {
+	if inc["history"] {
 		specs = append(specs, subSpec{"history", `query ($id: String!, $after: String) { issue(id: $id) { conn: history(first: 100, after: $after, includeArchived: true) { nodes { id createdAt trashed fromTitle toTitle fromPriority toPriority actor { id name displayName } fromState { id name type } toState { id name type } fromAssignee { id name displayName } toAssignee { id name displayName } } pageInfo { hasNextPage endCursor } } } }`})
 	}
-	if inc["relations"] || inc["context"] {
+	if inc["relations"] {
 		specs = append(specs,
 			subSpec{"relations", `query ($id: String!, $after: String) { issue(id: $id) { conn: relations(first: 100, after: $after) { nodes { id type relatedIssue { id identifier title state { id name type } } } pageInfo { hasNextPage endCursor } } } }`},
 			subSpec{"inverseRelations", `query ($id: String!, $after: String) { issue(id: $id) { conn: inverseRelations(first: 100, after: $after) { nodes { id type issue { id identifier title state { id name type } } } pageInfo { hasNextPage endCursor } } } }`},
 		)
 	}
-	if inc["attachments"] || inc["context"] {
+	if inc["attachments"] {
 		specs = append(specs, subSpec{"attachments", `query ($id: String!, $after: String) { issue(id: $id) { conn: attachments(first: 100, after: $after) { nodes { id title subtitle url sourceType metadata createdAt updatedAt } pageInfo { hasNextPage endCursor } } } }`})
 	}
 	if inc["documents"] {
 		specs = append(specs, subSpec{"documents", `query ($id: String!, $after: String) { issue(id: $id) { conn: documents(first: 100, after: $after) { nodes { id slugId title url updatedAt } pageInfo { hasNextPage endCursor } } } }`})
 	}
-	if inc["children"] || inc["context"] {
+	if inc["children"] {
 		specs = append(specs, subSpec{"children", `query ($id: String!, $after: String) { issue(id: $id) { conn: children(first: 100, after: $after) { nodes { id identifier title priority state { id name type } } pageInfo { hasNextPage endCursor } } } }`})
 	}
 	for _, sp := range specs {
@@ -268,7 +269,7 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	inc, err := parseIncludeSet(c.Include, c.Full, allIssueOmitted)
+	inc, err := parseIssueIncludeSet(c.Include, c.Full)
 	if err != nil {
 		return err
 	}
@@ -333,6 +334,11 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 						return clierr.Validation(fmt.Sprintf("Invalid issue identifier %q: issue number must be positive.", raw), "")
 					}
 				}
+			}
+		}
+		for _, raw := range urls {
+			if u, err := url.Parse(strings.TrimSpace(raw)); err != nil || u.Scheme == "" || u.Host == "" {
+				return clierr.Validation(fmt.Sprintf("Invalid URL %q.", raw), "Pass an absolute URL including its scheme, for example https://example.com/objects/123.")
 			}
 		}
 	}

@@ -178,3 +178,35 @@ linear issue search "timeout" --json
 {{*}}
 -- exit --
 5
+-- file urls.txt --
+https://example.com/objects/123
+not-a-url
+-- run --
+linear issue list --url not-a-url --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue list --url-file urls.txt --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- env --
+!LINEAR_API_KEY
+-- run --
+linear issue list --url not-a-url --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --

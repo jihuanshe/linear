@@ -476,7 +476,7 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 
 ## 8. 发行资产与切流边界
 
-- Tag 格式沿用 `^0\.0\.(0|[1-9][0-9]*)-g[0-9a-f]{7}$`；预发布通道使用相同正则并标记 GitHub prerelease（`--latest=false`）。
+- Tag 格式为 `^0\.0\.(0|[1-9][0-9]*)-g[0-9a-f]{7}(-pre)?$`：滚动发布不带后缀；手动触发的预发布追加 `-pre` 并标记 GitHub prerelease（`--latest=false`）。`install.sh` 的版本校验与 `docs/setup.md` 的安装回执正则使用同一格式。
 - 发行资产从 v1 的 11 项缩减为 **6** 项核心文件（加各自 `.sha256`、`sha256.sum` 与 attestation）：
   - `install.sh`
   - `linear-aarch64-apple-darwin.tar.xz`
