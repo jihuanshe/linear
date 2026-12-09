@@ -591,7 +591,11 @@ Deno.test("documented setup snippet contains download and installer failures", a
           .join("")
         await Deno.writeTextFile(checksum, `${digest}  ${archive}\n`)
       }
-      const result = await f.run({ FAILURE: failure }, [], wrapper)
+      const result = await f.run(
+        { FAILURE: failure, TMPDIR: f.root },
+        [],
+        wrapper,
+      )
       assertEquals(result.code, 0)
       assertEquals(
         result.stderr,
