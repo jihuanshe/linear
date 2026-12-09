@@ -214,6 +214,50 @@ jobs:
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
 
+  contract-windows:
+    name: Executable acceptance (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          version: "2026.10.6"
+          install_args: "--locked python uv"
+
+      - name: Build v2 Go executable
+        run: mise run test:contract:build
+
+      - name: Test the packaged executable
+        shell: pwsh
+        run: >-
+          mise run test:contract -- --binary "$env:GITHUB_WORKSPACE\outputs\contract-install\bin\linear.exe"
+          --report outputs/contract-offline.json
+
+      - name: Verify the acceptance oracle catches known defects
+        shell: pwsh
+        run: >-
+          mise run test:contract:canaries -- --binary "$env:GITHUB_WORKSPACE\outputs\contract-install\bin\linear.exe"
+          --report outputs/contract-canaries.json
+
+      - name: Preserve executable acceptance evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: executable-acceptance-windows
+          path: |
+            outputs/contract-offline.json
+            outputs/contract-canaries.json
+          if-no-files-found: ignore
+
   conformance:
     name: Conformance cases
     runs-on: ubuntu-latest
@@ -267,6 +311,7 @@ jobs:
       linux-keyring,
       windows-keyring,
       contract,
+      contract-windows,
       conformance,
     ]
     runs-on: ubuntu-latest
@@ -279,6 +324,7 @@ jobs:
               needs.linux-keyring.result != 'success' ||
               needs.windows-keyring.result != 'success' ||
               needs.contract.result != 'success' ||
+              needs.contract-windows.result != 'success' ||
               needs.conformance.result != 'success' }}
         run: |
           echo "Go checks: ${{ needs.go-check.result }}"
@@ -286,8 +332,9 @@ jobs:
           echo "Linux keyring: ${{ needs.linux-keyring.result }}"
           echo "Windows keyring: ${{ needs.windows-keyring.result }}"
           echo "Executable acceptance: ${{ needs.contract.result }}"
+          echo "Executable acceptance (Windows): ${{ needs.contract-windows.result }}"
           echo "Conformance cases: ${{ needs.conformance.result }}"
           exit 1
 
       - name: Source gate passed
-        run: echo "Go checks, docs/formatting, Linux/Windows keyring, executable acceptance, and conformance cases passed."
+        run: echo "Go checks, docs/formatting, Linux/Windows keyring, Linux/Windows executable acceptance, and conformance cases passed."
