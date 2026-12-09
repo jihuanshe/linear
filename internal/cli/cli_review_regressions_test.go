@@ -652,6 +652,11 @@ func TestDomainGetIncludeRendersTextSectionsAndNewMutationsValidate(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, c := range issueConnections {
+		if _, errs := gqlparser.LoadQuery(schema, c.continuationQuery()); len(errs) > 0 {
+			t.Errorf("issue.%s continuation query failed schema validation: %v", c.field, errs)
+		}
+	}
 	for name, q := range map[string]string{
 		"projectAddLabel":    projectAddLabelMutation,
 		"projectRemoveLabel": projectRemoveLabelMutation,
@@ -660,8 +665,8 @@ func TestDomainGetIncludeRendersTextSectionsAndNewMutationsValidate(t *testing.T
 			t.Errorf("%s failed schema validation: %v", name, errs)
 		}
 	}
-	if !strings.Contains(issueHistoryQuery, "includeArchived: true") || !strings.Contains(buildIssueSelection(map[string]bool{"history": true}), "includeArchived: true") {
-		t.Fatal("history queries must pass includeArchived: true")
+	if !strings.Contains(buildIssueSelection(map[string]bool{"history": true}), "includeArchived: true") {
+		t.Fatal("history query must pass includeArchived: true")
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

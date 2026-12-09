@@ -7,7 +7,6 @@ commands:
   - rate-limit
   - issue list
   - issue get
-  - issue history
   - issue create
   - issue update
   - issue comment add

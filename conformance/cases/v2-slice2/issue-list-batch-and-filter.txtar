@@ -1,4 +1,4 @@
-Issue list batch --id/--id-file reconciliation, moved identifier alias, single --id collection shape, complexity split without partial data, 429 never splits, offline --filter schema check, --limit 0 rejection, issue search rate-limit classification, and issue history.
+Issue list batch --id/--id-file reconciliation, moved identifier alias, single --id collection shape, complexity split without partial data, 429 never splits, offline --filter schema check, --limit 0 rejection, issue search rate-limit classification, and issue get --include history.
 -- seed.json --
 {
   "Issue": [
@@ -141,13 +141,19 @@ linear issue list --filter '{"priority":{"eq":2}}' --json
   "...": true
 }
 -- run --
-linear issue history ENG-1 --json
+linear issue get ENG-1 --include history --json
 -- stdout.json --
 {
-  "nodes": [
-    {"id": "21000000-0000-4000-8000-000000000001", "fromTitle": "Old alpha", "toTitle": "Alpha timeout fix", "...": true}
-  ],
-  "pageInfo": {"hasNextPage": false, "...": true},
+  "data": {
+    "identifier": "ENG-1",
+    "history": {
+      "nodes": [
+        {"id": "21000000-0000-4000-8000-000000000001", "fromTitle": "Old alpha", "toTitle": "Alpha timeout fix", "fromProject": null, "toProject": null, "botActor": null, "relationChanges": null, "...": true}
+      ],
+      "pageInfo": {"hasNextPage": false, "...": true}
+    },
+    "...": true
+  },
   "...": true
 }
 -- run --
