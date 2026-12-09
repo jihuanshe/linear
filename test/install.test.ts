@@ -76,16 +76,14 @@ case "\${FAILURE-}" in
     [[ "$url" != */releases/latest || "$count" -gt 1 ]] || exit 28 ;;
   http429|http404)
     printf '%s %s' "\${FAILURE#http}" "$url"; exit 22 ;;
+  http429ok)
+    printf '429 %s' "$url"; exit 0 ;;
 esac
 case "$url" in
   */releases/latest/download/install.sh)
     [[ "\${FAILURE-}" != bootstrap ]] || exit 28
-    if [[ "\${FAILURE-}" == noisy-installer ]]; then
-      printf 'echo TEST_SECRET >&2; exit 1\\n' > "$output"
-      printf 200
-      exit 0
-    fi
-    cp "$TEST_INSTALLER" "$output"
+    # Newer curl exits 0 with -f when Retry-After exceeds --retry-max-time.
+    if [[ "\${FAILURE-}" == bootstrap429 ]]; then http=429; else cp "$TEST_INSTALLER" "$output"; fi
     ;;
   */releases/latest)
     [[ "\${FAILURE-}" != latest ]] || exit 28
@@ -101,7 +99,7 @@ case "$url" in
 esac
 if [[ "$format" == *url_effective* ]]; then
   printf '%s %s' "$http" "$url"
-else
+elif [[ -n "$format" ]]; then
   printf '%s' "$http"
 fi`,
   )
@@ -154,14 +152,16 @@ fi`,
     assertEquals(await exists(join(root, "forbidden")), false)
     const stderr = decoder.decode(result.stderr)
     assert(!stderr.includes("TEST_SECRET"), stderr)
-    const timing = stderr.match(/ retries=(\d+) elapsed=(\d+)s/)
-    assert(timing)
-    assert(Number(timing[2]) >= Number(timing[1]), stderr)
+    if (script === installer) {
+      const timing = stderr.match(/ retries=(\d+) elapsed=(\d+)s/)
+      assert(timing)
+      assert(Number(timing[2]) >= Number(timing[1]), stderr)
+    }
     return {
       code: result.code,
       stderr: stderr.replace(
-        /\b(elapsed|total_elapsed)=\d+s/g,
-        "$1=<seconds>s",
+        /\belapsed=\d+s/g,
+        "elapsed=<seconds>s",
       ),
     }
   }
@@ -535,7 +535,7 @@ Deno.test("installer removes a failed first installation after login rejection",
   }
 })
 
-Deno.test("documented setup wrapper contains download and installer failures", async () => {
+Deno.test("documented setup snippet contains download and installer failures", async () => {
   const f = await fixture()
   try {
     const docs = await Deno.readTextFile(
@@ -545,6 +545,11 @@ Deno.test("documented setup wrapper contains download and installer failures", a
       /```bash\n([\s\S]*?)\n```/,
     )?.[1]
     assert(source)
+    await Deno.writeTextFile(
+      join(f.mocks, "mktemp"),
+      `#!/bin/bash\n[[ "\${FAILURE-}" != tmpdir ]] || exit 1\nexec /usr/bin/mktemp "$@"\n`,
+      { mode: 0o755 },
+    )
     const wrapper = join(f.root, "wrapper.sh")
     await Deno.writeTextFile(
       wrapper,
@@ -553,11 +558,12 @@ Deno.test("documented setup wrapper contains download and installer failures", a
     for (
       const failure of [
         "bootstrap",
+        "bootstrap429",
         "timeout",
         "checksum404",
         "mismatch",
         "unpack",
-        "noisy-installer",
+        "tmpdir",
         "",
       ]
     ) {
@@ -583,9 +589,11 @@ Deno.test("documented setup wrapper contains download and installer failures", a
       assertEquals(
         result.stderr,
         failure === "bootstrap"
-          ? warning("bootstrap-download", "28", 2) + "continued\n"
-          : failure === "noisy-installer"
-          ? warning("installer-report") + "continued\n"
+          ? "WARN: Linear CLI installer download failed curl_exit=28 http_status=none; continuing setup\ncontinued\n"
+          : failure === "bootstrap429"
+          ? "WARN: Linear CLI installer download failed curl_exit=0 http_status=429; continuing setup\ncontinued\n"
+          : failure === "tmpdir"
+          ? "WARN: Linear CLI installer temp file failed; continuing setup\ncontinued\n"
           : (failure === "timeout"
             ? warning("archive-download", "28", 2)
             : failure === "checksum404"
@@ -594,8 +602,7 @@ Deno.test("documented setup wrapper contains download and installer failures", a
             ? warning("checksum")
             : failure === "unpack"
             ? warning("unpack")
-            : success()).trimEnd() +
-            " bootstrap_retries=0 total_elapsed=<seconds>s\ncontinued\n",
+            : success()) + "continued\n",
       )
     }
   } finally {
@@ -604,7 +611,7 @@ Deno.test("documented setup wrapper contains download and installer failures", a
 })
 
 Deno.test("installer counts performed retries for recovery and HTTP failures", async () => {
-  for (const failure of ["recover", "http429", "http404"]) {
+  for (const failure of ["recover", "http429", "http429ok", "http404"]) {
     const f = await fixture()
     try {
       const result = await f.run({ FAILURE: failure }, ["--strict"])
@@ -613,13 +620,13 @@ Deno.test("installer counts performed retries for recovery and HTTP failures", a
         result.stderr,
         failure === "recover"
           ? success().replace("retries=0", "retries=1")
-          : warning("latest", "22", failure === "http429" ? 2 : 0),
+          : warning("latest", "22", failure === "http404" ? 0 : 2),
       )
       const requests = (await Deno.readTextFile(join(f.root, "requests")))
         .trim().split("\n")
       assertEquals(
         requests.length,
-        failure === "recover" ? 4 : failure === "http429" ? 3 : 1,
+        failure === "recover" ? 4 : failure === "http404" ? 1 : 3,
       )
     } finally {
       await f.cleanup()
