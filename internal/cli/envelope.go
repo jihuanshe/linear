@@ -8,8 +8,8 @@ import (
 // orgMeta identifies the workspace that owns an entity.
 type orgMeta struct {
 	ID     string `json:"id"`
-	Name   string `json:"name,omitempty"`
-	URLKey string `json:"urlKey,omitempty"`
+	Name   string `json:"name"`
+	URLKey string `json:"urlKey"`
 }
 
 // entityEnvelope is the `--json` shape of single-entity reads (SPEC §4.1).
