@@ -28,7 +28,7 @@ func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]map[strin
 		raw, err := queryExec(ctx, client, `query FavoritesPage($first: Int, $after: String) {
   favorites(first: $first, after: $after) {
     nodes {
-      id type folderName title url sortOrder createdAt updatedAt
+      id type folderName url sortOrder createdAt updatedAt
       parent { id folderName }
       issue { id identifier title url }
       project { id slugId name url }
@@ -174,7 +174,14 @@ func (c *FavoriteListCmd) Run(rt *Runtime) error {
 				if folder == "" {
 					folder = "-"
 				}
-				rows = append(rows, []string{strField(n, "type"), folder, strField(n, "title"), strField(n, "createdAt")})
+				title := nestedStr(n, "issue", "title")
+				if title == "" {
+					title = nestedStr(n, "project", "name")
+				}
+				if title == "" {
+					title = strField(n, "folderName")
+				}
+				rows = append(rows, []string{strField(n, "type"), folder, title, strField(n, "createdAt")})
 			}
 			st.RenderTable(w, []string{"TYPE", "FOLDER", "TITLE", "CREATED"}, rows, []int{10, 18, 60, 24})
 		},
@@ -294,7 +301,7 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			inp["parentId"] = folderID
 		}
 		raw, err := client.Do(rt.InflightCtx, graphql.Request{
-			Query:     `mutation AddFavorite($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id type title url createdAt issue { id identifier } project { id slugId name } parent { id folderName } } } }`,
+			Query:     `mutation AddFavorite($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id type url createdAt issue { id identifier } project { id slugId name } parent { id folderName } } } }`,
 			Variables: map[string]any{"input": inp},
 		})
 		if err != nil {
