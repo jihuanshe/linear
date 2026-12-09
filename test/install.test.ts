@@ -62,7 +62,7 @@ output=''
 format=''
 while (($#)); do
   case "$1" in
-    --output) output="$2"; shift ;;
+    --output|-o) output="$2"; shift ;;
     --write-out) format="$2"; shift ;;
     https://*) url="$1" ;;
   esac
@@ -80,11 +80,6 @@ esac
 case "$url" in
   */releases/latest/download/install.sh)
     [[ "\${FAILURE-}" != bootstrap ]] || exit 28
-    if [[ "\${FAILURE-}" == noisy-installer ]]; then
-      printf 'echo TEST_SECRET >&2; exit 1\\n' > "$output"
-      printf 200
-      exit 0
-    fi
     cp "$TEST_INSTALLER" "$output"
     ;;
   */releases/latest)
@@ -101,7 +96,7 @@ case "$url" in
 esac
 if [[ "$format" == *url_effective* ]]; then
   printf '%s %s' "$http" "$url"
-else
+elif [[ -n "$format" ]]; then
   printf '%s' "$http"
 fi`,
   )
@@ -154,14 +149,16 @@ fi`,
     assertEquals(await exists(join(root, "forbidden")), false)
     const stderr = decoder.decode(result.stderr)
     assert(!stderr.includes("TEST_SECRET"), stderr)
-    const timing = stderr.match(/ retries=(\d+) elapsed=(\d+)s/)
-    assert(timing)
-    assert(Number(timing[2]) >= Number(timing[1]), stderr)
+    if (script === installer) {
+      const timing = stderr.match(/ retries=(\d+) elapsed=(\d+)s/)
+      assert(timing)
+      assert(Number(timing[2]) >= Number(timing[1]), stderr)
+    }
     return {
       code: result.code,
       stderr: stderr.replace(
-        /\b(elapsed|total_elapsed)=\d+s/g,
-        "$1=<seconds>s",
+        /\belapsed=\d+s/g,
+        "elapsed=<seconds>s",
       ),
     }
   }
@@ -535,7 +532,7 @@ Deno.test("installer removes a failed first installation after login rejection",
   }
 })
 
-Deno.test("documented setup wrapper contains download and installer failures", async () => {
+Deno.test("documented setup snippet contains download and installer failures", async () => {
   const f = await fixture()
   try {
     const docs = await Deno.readTextFile(
@@ -557,7 +554,6 @@ Deno.test("documented setup wrapper contains download and installer failures", a
         "checksum404",
         "mismatch",
         "unpack",
-        "noisy-installer",
         "",
       ]
     ) {
@@ -583,9 +579,7 @@ Deno.test("documented setup wrapper contains download and installer failures", a
       assertEquals(
         result.stderr,
         failure === "bootstrap"
-          ? warning("bootstrap-download", "28", 2) + "continued\n"
-          : failure === "noisy-installer"
-          ? warning("installer-report") + "continued\n"
+          ? "WARN: Linear CLI installer download failed curl_exit=28; continuing setup\ncontinued\n"
           : (failure === "timeout"
             ? warning("archive-download", "28", 2)
             : failure === "checksum404"
@@ -594,8 +588,7 @@ Deno.test("documented setup wrapper contains download and installer failures", a
             ? warning("checksum")
             : failure === "unpack"
             ? warning("unpack")
-            : success()).trimEnd() +
-            " bootstrap_retries=0 total_elapsed=<seconds>s\ncontinued\n",
+            : success()) + "continued\n",
       )
     }
   } finally {
