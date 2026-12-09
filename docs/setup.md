@@ -7,9 +7,7 @@ mise use -g "github:jihuanshe/linear[minimum_release_age=0s]@latest"
 linear --version
 ```
 
-需要可复现安装时，把 `latest` 换成 [GitHub Releases](https://github.com/jihuanshe/linear/releases/latest) 中的确切版本。已安装的发行版用 `linear update` 更新。
-
-mise 配置钉成确切版本时 `linear update` 会报错，处理方式和交给 AI Agent 的提示词见 [README 的更新章节](../README.md#更新)。
+需要可复现安装时，把 `latest` 换成 [GitHub Releases](https://github.com/jihuanshe/linear/releases/latest) 中的确切版本。升级使用 `mise up github:jihuanshe/linear` 或下文的 `install.sh`（见 [README 的更新与钉版本章节](../README.md#更新与钉版本)）。
 
 ### Orb setup
 
@@ -77,7 +75,7 @@ Release 同时提供 `install.sh.sha256`；需要独立检查脚本时，从同�
 
 ## 认证
 
-在 Linear 的 Settings > Account > Security & Access 创建 Personal API key，再通过提示符登录：
+在 Linear 的 Settings > Account > Security & Access 创建 Personal API key，再登录并核对身份：
 
 ```bash
 linear auth login
@@ -102,15 +100,15 @@ App 身份的 mutation 失败时，stderr 会说明身份来自 `LINEAR_CLIENT_I
 
 CLI 在首次认证请求时向 `https://api.linear.app/oauth/token` 换取一个令牌，同一命令的请求共用它；结束时向 `https://api.linear.app/oauth/revoke` 吊销。成功、失败、SIGINT 和 Unix 上的 SIGTERM 都会等待吊销；Windows 强制终止进程和 SIGKILL 无法执行清理。换取与吊销请求各有 10 秒期限，不自动重试。吊销失败时保留命令结果，向 stderr 报告并以非零状态退出；令牌可能仍有效，需要在 Linear 应用页面轮换 Client secret 才能作废该应用的全部 client credentials 令牌。网络中断导致无法取得已签发令牌时也需这样处理。
 
-该应用的另一个令牌刚被吊销时，Linear 可能签发一个从一开始就无法认证的令牌：请求返回 HTTP 401，部分查询返回 HTTP 400 的 `Entity not found: User`。CLI 遇到不含非空 `data` 的 HTTP 401，或在 query 遇到仅含 `INPUT_ERROR` 的 `Entity not found: User` 且用同一令牌单次查询 `viewer` 确认令牌被拒时，换取新令牌并重发 query；新令牌仍被拒时等待后再换，最多换 3 次，核验、等待、换票与重发共用该逻辑请求的 60 秒期限。被拒的 mutation 不重发，之后的请求使用新令牌。被替换的令牌在命令结束时一并尝试吊销，这一步失败不影响退出状态。
+该应用的另一个令牌刚被吊销时，Linear 可能签发一个从一开始就无法认证的令牌：请求返回 HTTP 401，部分查询返回 HTTP 400 的 `Entity not found: User`。CLI 遇到不含非空 `data` 的 HTTP 401，或在 query 遇到仅含 `INPUT_ERROR` 的 `Entity not found: User` 且用同一令牌单次查询 `viewer` 确认令牌被拒时，换取新令牌并重发 query；新令牌仍被拒时等待后再换，最多换 3 次，核验、等待、换票与重发共用该逻辑请求的 60 秒期限。被拒的 mutation 不重发，之后的请求使用新令牌；缺失 GraphQL 信封的 HTTP 401/403 直接转为 `AuthError`（退出码 4）。被替换的令牌在命令结束时一并尝试吊销，这一步失败不影响退出状态。
 
-收到 SIGINT 或 SIGTERM 后立即停止派发新请求，包括分页、查询重试和后续写入；已发出的请求在进程退出前仍可接收回执。`issue apply` 的恢复边界见[执行账本与恢复](guides/issue-delivery.md#执行账本与恢复)。
+收到 SIGINT 或 SIGTERM 后立即停止派发新请求，包括分页、查询重试和后续写入；已发出的请求在进程退出前仍可接收回执。
 
 Linear 的 GraphQL 鉴权可能延迟反映吊销结果；吊销成功后，旧令牌仍可能短暂通过查询。
 
 Client secret 和临时令牌不写入凭据文件、命令参数或诊断输出；`auth key` 在此模式下报错。已有 OAuth access token 仍可通过 `LINEAR_API_KEY` 传入，其吊销由调用方负责。
 
-默认凭据存入系统密钥环；工作区列表和默认值存入凭据文件：
+默认凭据存入系统密钥环（macOS Keychain、Linux Secret Service `secret-tool`、Windows Credential Manager `wincred`）；工作区列表和默认值存入凭据文件：
 
 | 系统                           | 文件                                       |
 | ------------------------------ | ------------------------------------------ |
@@ -119,50 +117,50 @@ Client secret 和临时令牌不写入凭据文件、命令参数或诊断输出
 | Windows                        | `%APPDATA%\linear\credentials.toml`        |
 
 ```bash
-linear auth login --plaintext  # 没有系统密钥环时明确选择明文存储
-linear auth migrate            # 把已有明文密钥迁入系统密钥环
-linear auth list
-linear auth default <workspace>
-linear auth logout <workspace>
+linear auth login --key-stdin --plaintext  # 无交互且无系统密钥环时明确选择明文存储
+linear auth list                           # 列出本地已保存工作区（别名 ls）
+linear auth default <workspace>            # 设置默认工作区
+linear auth whoami --json                  # 联网核验当前身份与组织（别名 status）
+linear auth logout <workspace>             # 移除指定工作区的本地凭据
 ```
 
-`auth list` 只展示本地凭据库存，实际联网检查用 `auth whoami`。普通命令只读取选中工作区的凭据。迁移已有明文凭据用 `auth migrate`。
+`auth list` 只展示本地凭据库存，实际联网检查用 `auth whoami`。普通命令只读取选中工作区的凭据。
 
-脚本和 CI 优先从密钥管理器向单个进程注入 `LINEAR_API_KEY`。CLI 会加载 `.env`；从环境密钥切换到已保存账号前，先检查 `.env`。明文凭据和 `.env` 容易进入源码、备份或日志，不要用于长期共享密钥。`linear auth key` 只在底层 HTTP 客户端确实需要时使用。
+脚本和 CI 优先从密钥管理器向单个进程注入 `LINEAR_API_KEY`。CLI 会加载当前目录 `.env`（不覆盖已存在的环境变量）；从环境密钥切换到已保存账号前，先检查 `.env`。明文凭据和 `.env` 容易进入源码、备份或日志，不要用于长期共享密钥。`linear auth key` 只在底层 HTTP 客户端确实需要时使用。
 
 配置文件不能保存 `api_key`。已有该字段时，实际读取配置的操作会拒绝执行；先通过 `auth login` 保存并核对密钥，再移除 TOML 中的密钥字段。
 
 ## 项目配置
 
-在尚未配置的仓库中运行 `linear config`，交互选择工作区、团队和 Issue 排序，写入 `.linear.toml`。已有配置时直接编辑，向导不覆盖文件：
+项目配置直接编辑 `.linear.toml` 或 `.config/linear.toml`：
 
 ```toml
 workspace = "acme"
 team_key = "ENG"
 issue_sort = "priority"
-issue_create_assign_self = "auto"
-issue_create_ask_project = true
-vcs = "git"
+issue_create_assign_self = "never"
 ```
 
-普通设置按「命令选项 → `LINEAR_<KEY>` → 项目 TOML → 用户 TOML → 默认值」选择。项目设置只覆盖写出的 key；认证凭据和工作区选择遵循本页前面的独立顺序。
+普通设置按「命令选项 → `LINEAR_<KEY>` → `.env` → 项目 TOML → 用户 TOML → 默认值」选择。项目设置只覆盖写出的 key；认证凭据和工作区选择遵循本页前面的独立顺序。
 
-`team_key` 保存团队可读 key（如 `ENG`），不是团队 UUID；对应环境变量为 `LINEAR_TEAM_KEY`。
+- `team_key`（`LINEAR_TEAM_KEY`）：团队可读 key（如 `ENG`），不是团队 UUID。
+- `issue_sort`（`LINEAR_ISSUE_SORT`）：`manual`、`priority`、`created`、`updated`、`state`。
+- `issue_create_assign_self`（`LINEAR_ISSUE_CREATE_ASSIGN_SELF`）：`always`、`never` 或 `auto`（非交互模式下 `auto` 不强制分配给自己）。
 
 显式非法值报错，不按未设置处理。
 
-项目配置使用 `.linear.toml` 或 `.config/linear.toml`。项目根或当前目录有 `linear.toml` 时，读取配置的命令报错；把其中的非密钥设置移到 `.linear.toml`。用户级 `$XDG_CONFIG_HOME/linear/linear.toml`、`$HOME/.config/linear/linear.toml` 和 Windows `%APPDATA%\linear\linear.toml` 不受此项目文件名规则影响。
+项目根或当前目录存在旧文件名 `linear.toml` 时，读取配置的命令报错；把其中的非密钥设置移到 `.linear.toml`。用户级 `$XDG_CONFIG_HOME/linear/linear.toml`、`$HOME/.config/linear/linear.toml` 和 Windows `%APPDATA%\linear\linear.toml` 不受此项目文件名规则影响。
 
-根导航、帮助、版本、guide 和 recipe 不读取配置、`.env` 或私有凭据，配置损坏时仍可离线查阅。实际使用配置或凭据的命令会报告对应错误。
+根／领域导航、帮助、`version`、`usage`、`guide` 和离线 `schema` 不读取配置、`.env` 或私有凭据，配置损坏时仍可离线查阅。实际使用配置或凭据的命令会报告对应错误。
 
 ## 运行时开关
 
-| 变量                       | 作用                                                                                 |
-| -------------------------- | ------------------------------------------------------------------------------------ |
-| `LINEAR_PROMPT_DISABLED=1` | 禁止提示；缺少输入时失败                                                             |
-| `LINEAR_GRAPHQL_ENDPOINT`  | 使用受控 GraphQL 代理；仍需核对身份                                                  |
-| `LINEAR_DEBUG=1`           | 在 stderr 输出底层错误和堆栈                                                         |
-| `LINEAR_NOW`               | 用带时区的 ISO 8601 时刻固定相对日期的“当前时间”，用于可复现的输出；无效值使命令失败 |
-| `NO_COLOR=1`               | 禁止颜色、动画和 OSC-8 链接                                                          |
+| 变量                      | 作用                                                                                   |
+| ------------------------- | -------------------------------------------------------------------------------------- |
+| `LINEAR_GRAPHQL_ENDPOINT` | 使用受控 GraphQL 代理；仍需核对身份                                                    |
+| `LINEAR_DEBUG=1`          | 在 stderr 输出底层错误与调试信息                                                       |
+| `LINEAR_NOW`              | 用带时区的 ISO 8601 时刻固定相对日期的「当前时间」，用于可复现的输出；无效值使命令失败 |
+| `LINEAR_KEYRING_BACKEND`  | 显式覆盖密钥环后端（如 `disabled` 用于禁止读取系统密钥环）                             |
+| `NO_COLOR=1`              | 禁止颜色与终端样式                                                                     |
 
-`--json`（`-j`）是全局输出选项，命令是否支持 JSON 以 `usage --json` 的 `outputModes` 为准；其他选项查看 `linear <command> --help`。无人值守输出、依据比较和写入效果见 `linear guide automation`。
+`--json`（`-j`）、`--jsonl`、`--quiet` 是全局输出选项，命令是否支持以 `usage --json` 的 `outputModes` 为准；其他选项查看 `linear <command> --help`。无人值守输出、依据比较和写入效果见 `linear guide automation`。

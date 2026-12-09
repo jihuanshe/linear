@@ -1,0 +1,41 @@
+In contract 2, `issue update` keeps stderr clean when moving an issue to a closing state; callers inspect sub-issues, comments, attachments, relations and history explicitly via `issue get <id> --include context` first.
+-- seed.json --
+{"User": [{"id": "1b000000-0000-4000-8000-000000000009", "name": "other", "displayName": "Other"}],
+ "WorkflowState": [{"id": "0d000000-0000-4000-8000-000000000008", "team": "0c000000-0000-4000-8000-000000000001", "name": "Triage", "type": "triage", "position": -1, "color": "#fc7840"}],
+ "Issue": [{"id": "1a000000-0000-4000-8000-000000000123", "identifier": "ENG-123", "title": "Before title", "state": "0d000000-0000-4000-8000-000000000002", "assignee": "1b000000-0000-4000-8000-000000000009"},
+  {"identifier": "ENG-124", "title": "Child", "state": "0d000000-0000-4000-8000-000000000002", "parent": "1a000000-0000-4000-8000-000000000123"}],
+ "Comment": [{"issue": "1a000000-0000-4000-8000-000000000123", "user": "1b000000-0000-4000-8000-000000000009", "createdAt": "2025-09-02T09:00:00.000Z", "body": "Working on it"}],
+ "IssueHistory": [{"issue": "1a000000-0000-4000-8000-000000000123", "actor": "1b000000-0000-4000-8000-000000000009", "createdAt": "2025-09-02T08:00:00.000Z", "fromState": "0d000000-0000-4000-8000-000000000008", "toState": "0d000000-0000-4000-8000-000000000002"}]}
+-- run --
+linear issue get ENG-123 --include context --json
+-- stdout.json --
+{
+  "data": {
+    "identifier": "ENG-123",
+    "assignee": {"displayName": "Other", "...": true},
+    "children": {
+      "nodes": [{"identifier": "ENG-124", "title": "Child", "...": true}],
+      "...": true
+    },
+    "comments": {
+      "nodes": [{"body": "Working on it", "resolvedAt": null, "user": {"displayName": "Other", "...": true}, "...": true}],
+      "...": true
+    },
+    "history": {
+      "nodes": [{"actor": {"displayName": "Other", "...": true}, "fromState": {"name": "Triage", "...": true}, "toState": {"name": "Todo", "...": true}, "...": true}],
+      "...": true
+    },
+    "...": true
+  },
+  "meta": {"omitted": ["documents"], "...": true}
+}
+-- mutations.json --
+{}
+-- run --
+linear issue update --unprotected ENG-123 --state Duplicate
+-- stdout --
+Updated ENG-123: Before title
+-- mutations.json --
+{"issueUpdate": 1}
+-- state.json --
+{"Issue": [{"identifier": "ENG-123", "state": "0d000000-0000-4000-8000-000000000007"}, {"identifier": "ENG-124"}]}

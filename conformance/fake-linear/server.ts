@@ -32,6 +32,9 @@ import { LinearError } from "./errors.ts"
 import type { Seed, Store } from "./store.ts"
 
 export const API_KEY = "lin_api_conformance"
+export const BEARER_TOKEN = "lin_oauth_conformance"
+export const OAUTH_CLIENT_ID = "fake-client-id"
+export const OAUTH_CLIENT_SECRET = "fake-client-secret"
 
 let schemaCache: GraphQLSchema | undefined
 export function linearSchema(): GraphQLSchema {
@@ -44,10 +47,19 @@ export function linearSchema(): GraphQLSchema {
 }
 
 export interface LoggedRequest {
-  operation: "query" | "mutation" | "invalid"
+  operation: "query" | "mutation" | "invalid" | "oauth"
+  path: string
   fields: string[]
+  selected: string[]
   variables: Record<string, unknown>
+  authScheme: "api_key" | "bearer" | "none"
   status: number
+}
+
+export interface OAuthSummary {
+  issued: number
+  revoked: number
+  active: number
 }
 
 /**
@@ -64,6 +76,8 @@ export interface FaultRule {
   times?: number
   /**
    * `status` returns `status`/`body` without executing.
+   * `partial` executes and merges `errors` into the GraphQL response (for
+   *   example complexity errors alongside partial `data`).
    * `drop-before` closes the connection without executing.
    * `drop-after` executes, then closes the connection without a response.
    * `stall` executes, sends headers and part of the body, then stalls.
@@ -75,6 +89,7 @@ export interface FaultRule {
    */
   action:
     | "status"
+    | "partial"
     | "drop-before"
     | "drop-after"
     | "stall"
@@ -83,6 +98,10 @@ export interface FaultRule {
     | "patch-after"
   /** Records merged into the data by the `patch` action. */
   seed?: Seed
+  /** GraphQL errors appended by the `partial` action. */
+  errors?: unknown[]
+  /** Optional root response keys nulled out by `partial`. */
+  nullFields?: string[]
   status?: number
   body?: unknown
   headers?: Record<string, string>
@@ -118,8 +137,37 @@ export class FakeLinear {
   #stalls = new Set<ReadableStreamDefaultController<Uint8Array>>()
   /** Responses withheld by upload stalls, released when the fake stops. */
   #pending = new Set<() => void>()
+  #oauthCounter = 0
+  #oauthIssued = 0
+  #oauthRevoked = 0
+  #activeTokens = new Set<string>([BEARER_TOKEN])
 
-  constructor(readonly store: Store) {}
+  constructor(readonly store: Store) {
+    for (const row of store.all("OAuthToken")) {
+      if (typeof row.token === "string" && row.revoked !== true) {
+        this.#activeTokens.add(row.token)
+      }
+    }
+  }
+
+  oauthSummary(): OAuthSummary {
+    return {
+      issued: this.#oauthIssued,
+      revoked: this.#oauthRevoked,
+      // Exclude the static default BEARER_TOKEN from dynamic issued count.
+      active: [...this.#activeTokens].filter((t) => t !== BEARER_TOKEN).length,
+    }
+  }
+
+  #authorize(header: string | null): "api_key" | "bearer" | null {
+    if (header == null || header === "") return null
+    if (header === API_KEY) return "api_key"
+    if (header.startsWith("Bearer ")) {
+      const token = header.slice("Bearer ".length)
+      if (this.#activeTokens.has(token)) return "bearer"
+    }
+    return null
+  }
 
   get endpoint(): string {
     const addr = this.#server?.addr as Deno.NetAddr
@@ -195,10 +243,18 @@ export class FakeLinear {
     if (request.method === "PUT" && url.pathname.startsWith("/upload/")) {
       return await this.#upload(url.pathname.slice("/upload/".length), request)
     }
+    if (request.method === "POST" && url.pathname === "/oauth/token") {
+      return await this.#oauthToken(request)
+    }
+    if (request.method === "POST" && url.pathname === "/oauth/revoke") {
+      return await this.#oauthRevoke(request)
+    }
     if (request.method !== "POST" || url.pathname !== "/graphql") {
       return new Response("Not Found", { status: 404 })
     }
-    if (request.headers.get("authorization") !== API_KEY) {
+    const rawAuth = request.headers.get("authorization")
+    const authScheme = this.#authorize(rawAuth)
+    if (authScheme == null) {
       return json(401, {
         errors: [{
           message: "Authentication required, not authenticated",
@@ -226,8 +282,11 @@ export class FakeLinear {
     } catch (error) {
       return this.#log(
         "invalid",
+        "/graphql",
+        [],
         [],
         variables,
+        authScheme,
         json(400, {
           errors: [{
             message: (error as Error).message,
@@ -240,8 +299,11 @@ export class FakeLinear {
     if (validation.length > 0) {
       return this.#log(
         "invalid",
+        "/graphql",
+        [],
         [],
         variables,
+        authScheme,
         json(400, {
           errors: validation.map((error) => ({
             message: error.message,
@@ -280,24 +342,34 @@ export class FakeLinear {
       : [...rootFields(operation.selectionSet, fragments, coerced).values()]
 
     const selected = new Set<string>()
-    if (this.#faults.some((rule) => rule.selects != null)) {
-      visit(document, {
-        Field: (node) => {
-          selected.add(node.name.value)
-        },
-      })
-    }
+    visit(document, {
+      Field: (node) => {
+        selected.add(node.name.value)
+      },
+    })
+    const selectedList = [...selected].sort()
     const fault = this.#fault(kind, fields, selected)
     if (fault?.action === "status") {
       return this.#log(
         kind,
+        "/graphql",
         fields,
+        selectedList,
         variables,
+        authScheme,
         json(fault.status ?? 500, fault.body ?? {}, fault.headers),
       )
     }
     if (fault?.action === "drop-before") {
-      return this.#log(kind, fields, variables, dropped())
+      return this.#log(
+        kind,
+        "/graphql",
+        fields,
+        selectedList,
+        variables,
+        authScheme,
+        dropped(),
+      )
     }
     if (fault?.action === "patch" && fault.seed != null) {
       this.store.patch(fault.seed)
@@ -317,6 +389,7 @@ export class FakeLinear {
       store,
       schema,
       origin: new URL(this.endpoint).origin,
+      authHeader: rawAuth ?? undefined,
     }
     const result = await execute({
       schema,
@@ -337,8 +410,11 @@ export class FakeLinear {
     if (errors.some((error) => !(error.originalError instanceof LinearError))) {
       return this.#log(
         kind,
+        "/graphql",
         fields,
+        selectedList,
         variables,
+        authScheme,
         json(500, {
           errors: errors.map((error) => ({
             message: `fake-linear: ${error.message}`,
@@ -348,21 +424,42 @@ export class FakeLinear {
     }
 
     if (fault?.action === "drop-after") {
-      return this.#log(kind, fields, variables, dropped())
+      return this.#log(
+        kind,
+        "/graphql",
+        fields,
+        selectedList,
+        variables,
+        authScheme,
+        dropped(),
+      )
     }
     if (fault?.action === "patch-after" && fault.seed != null) {
       this.store.patch(fault.seed)
     }
+    const formattedErrors: unknown[] = errors.map((error) => ({
+      message: error.message,
+      path: error.path,
+      locations: error.locations,
+      extensions: error.extensions,
+    }))
+    const dataObj = (result as { data?: Record<string, unknown> | null }).data
+    if (fault?.action === "partial") {
+      if (dataObj != null && Array.isArray(fault.nullFields)) {
+        for (const key of fault.nullFields) {
+          if (key in dataObj) dataObj[key] = null
+        }
+      }
+      formattedErrors.push(
+        ...(fault.errors ?? [{
+          message: "Query is too complex to execute.",
+          extensions: { code: "RATELIMITED", type: "ratelimited" },
+        }]),
+      )
+    }
     const payload = {
       ...(result as object),
-      errors: errors.length > 0
-        ? errors.map((error) => ({
-          message: error.message,
-          path: error.path,
-          locations: error.locations,
-          extensions: error.extensions,
-        }))
-        : undefined,
+      errors: formattedErrors.length > 0 ? formattedErrors : undefined,
     }
     if (fault?.action === "stall") {
       const text = JSON.stringify(payload)
@@ -374,15 +471,30 @@ export class FakeLinear {
       })
       return this.#log(
         kind,
+        "/graphql",
         fields,
+        selectedList,
         variables,
+        authScheme,
         new Response(stream, {
           status: 200,
           headers: { "content-type": "application/json" },
         }),
       )
     }
-    return this.#log(kind, fields, variables, json(200, payload))
+    return this.#log(
+      kind,
+      "/graphql",
+      fields,
+      selectedList,
+      variables,
+      authScheme,
+      json(
+        fault?.action === "partial" ? (fault.status ?? 200) : 200,
+        payload,
+        fault?.headers,
+      ),
+    )
   }
 
   /**
@@ -427,16 +539,151 @@ export class FakeLinear {
     return new Response(null, { status: 200 })
   }
 
+  async #parseOAuthParams(request: Request): Promise<Record<string, string>> {
+    const contentType = request.headers.get("content-type") ?? ""
+    const text = await request.text()
+    if (contentType.includes("application/json")) {
+      const parsed = JSON.parse(text || "{}") as Record<string, unknown>
+      return Object.fromEntries(
+        Object.entries(parsed).map(([k, v]) => [k, String(v ?? "")]),
+      )
+    }
+    return Object.fromEntries(new URLSearchParams(text).entries())
+  }
+
+  async #oauthToken(request: Request): Promise<Response> {
+    const params = await this.#parseOAuthParams(request)
+    const fault = this.#fault("oauth", ["token"], new Set())
+    if (fault?.action === "status") {
+      return this.#log(
+        "oauth",
+        "/oauth/token",
+        ["token"],
+        [],
+        { grant_type: params.grant_type ?? "", scope: params.scope ?? "" },
+        "none",
+        json(fault.status ?? 500, fault.body ?? {}, fault.headers),
+      )
+    }
+    if (fault?.action === "drop-before") {
+      return this.#log(
+        "oauth",
+        "/oauth/token",
+        ["token"],
+        [],
+        {},
+        "none",
+        dropped(),
+      )
+    }
+    if (params.grant_type !== "client_credentials") {
+      return this.#log(
+        "oauth",
+        "/oauth/token",
+        ["token"],
+        [],
+        { grant_type: params.grant_type ?? "" },
+        "none",
+        json(400, { error: "unsupported_grant_type" }),
+      )
+    }
+    const clients = this.store.all("OAuthClient")
+    const valid = clients.length > 0
+      ? clients.some((c) =>
+        c.clientId === params.client_id &&
+        c.clientSecret === params.client_secret
+      )
+      : params.client_id === OAUTH_CLIENT_ID &&
+        params.client_secret === OAUTH_CLIENT_SECRET
+    if (!valid) {
+      return this.#log(
+        "oauth",
+        "/oauth/token",
+        ["token"],
+        [],
+        { grant_type: params.grant_type },
+        "none",
+        json(401, { error: "invalid_client" }),
+      )
+    }
+    this.#oauthCounter++
+    this.#oauthIssued++
+    const token = `lin_oauth_fake_${this.#oauthCounter}`
+    this.#activeTokens.add(token)
+    if (fault?.action === "drop-after") {
+      return this.#log(
+        "oauth",
+        "/oauth/token",
+        ["token"],
+        [],
+        {},
+        "none",
+        dropped(),
+      )
+    }
+    return this.#log(
+      "oauth",
+      "/oauth/token",
+      ["token"],
+      [],
+      { grant_type: params.grant_type, scope: params.scope ?? "read" },
+      "none",
+      json(200, {
+        access_token: token,
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: params.scope ?? "read",
+      }),
+    )
+  }
+
+  async #oauthRevoke(request: Request): Promise<Response> {
+    const params = await this.#parseOAuthParams(request)
+    const authHeader = request.headers.get("authorization")
+    const token = params.token ||
+      (authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : "")
+    const fault = this.#fault("oauth", ["revoke"], new Set())
+    if (fault?.action === "status") {
+      return this.#log(
+        "oauth",
+        "/oauth/revoke",
+        ["revoke"],
+        [],
+        {},
+        authHeader?.startsWith("Bearer ") ? "bearer" : "none",
+        json(fault.status ?? 500, fault.body ?? {}, fault.headers),
+      )
+    }
+    if (token !== "" && this.#activeTokens.delete(token)) {
+      this.#oauthRevoked++
+    }
+    return this.#log(
+      "oauth",
+      "/oauth/revoke",
+      ["revoke"],
+      [],
+      {},
+      authHeader?.startsWith("Bearer ") ? "bearer" : "none",
+      json(200, { success: true }),
+    )
+  }
+
   #log(
     operation: LoggedRequest["operation"],
+    path: string,
     fields: string[],
+    selected: string[],
     variables: Record<string, unknown>,
+    authScheme: LoggedRequest["authScheme"],
     response: Response,
   ): Response {
     this.requests.push({
       operation,
+      path,
       fields,
+      selected,
       variables,
+      authScheme,
       status: response.status,
     })
     return response

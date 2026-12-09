@@ -21,7 +21,6 @@ permissions:
   contents: read
 
 env:
-  DENO_VERSION: "2.9.7"
   NO_COLOR: "1"
 
 jobs:
@@ -34,31 +33,44 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          deno-version: ${{ env.DENO_VERSION }}
+          go-version-file: go.mod
+          cache: true
 
-      - name: Cache Deno dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ env.DENO_VERSION }}-${{ hashFiles('deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-${{ env.DENO_VERSION }}-
-
-      - name: Set up Secret Service
+      - name: Install Secret Service tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             dbus-x11 gnome-keyring libsecret-tools
-          eval "$(dbus-launch --sh-syntax)"
-          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
-          echo "test-password" | gnome-keyring-daemon --unlock --components=secrets
 
       - name: Run keyring integration test
+        run: |
+          set -euo pipefail
+          dbus-run-session -- bash -euo pipefail -c '
+            eval "$(printf "test-password\n" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)"
+            LINEAR_KEYRING_INTEGRATION=1 go test -v -run TestLinuxSecretToolInterop ./internal/keyring/...
+          '
+
+  windows-keyring:
+    name: Verify Windows Keyring integration
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Windows keyring integration test
+        shell: pwsh
         env:
           LINEAR_KEYRING_INTEGRATION: "1"
-        run: deno task test test/keyring.integration.test.ts
+        run: go test -v -run TestWindowsWincredInterop ./internal/keyring/...
 
   build:
     name: Build ${{ matrix.target }}
@@ -66,31 +78,31 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        target:
-          - aarch64-apple-darwin
-          - x86_64-apple-darwin
-          - aarch64-unknown-linux-gnu
-          - x86_64-unknown-linux-gnu
-          - x86_64-pc-windows-msvc
+        include:
+          - target: aarch64-apple-darwin
+            goos: darwin
+            goarch: arm64
+          - target: x86_64-apple-darwin
+            goos: darwin
+            goarch: amd64
+          - target: aarch64-unknown-linux-gnu
+            goos: linux
+            goarch: arm64
+          - target: x86_64-unknown-linux-gnu
+            goos: linux
+            goarch: amd64
+          - target: x86_64-pc-windows-msvc
+            goos: windows
+            goarch: amd64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          deno-version: ${{ env.DENO_VERSION }}
-
-      - name: Cache Deno dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ env.DENO_VERSION }}-${{ hashFiles('deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-${{ env.DENO_VERSION }}-
-
-      - name: Generate GraphQL types
-        run: deno task generate-graphql-types
+          go-version-file: go.mod
+          cache: true
 
       - name: Set release version
         shell: bash
@@ -99,22 +111,21 @@ jobs:
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           timestamp="$(git show -s --format=%ct "$GITHUB_SHA")"
+          built_at="$(git show -s --format=%cI "$GITHUB_SHA")"
           version="0.0.${timestamp}-g${GITHUB_SHA::7}"
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$INPUT_PRERELEASE" == "true" ]]; then
             version="${version}-pre"
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          VERSION="$version" deno eval '
-            const path = "deno.json"
-            const config = JSON.parse(await Deno.readTextFile(path))
-            config.version = Deno.env.get("VERSION")
-            await Deno.writeTextFile(path, `${JSON.stringify(config, null, 2)}\n`)
-          '
+          echo "BUILT_AT=$built_at" >> "$GITHUB_ENV"
 
-      - name: Compile release assets
+      - name: Compile release asset
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
         run: |
           set -euo pipefail
           started_at="$SECONDS"
@@ -124,25 +135,14 @@ jobs:
           if [[ "$TARGET" == "x86_64-pc-windows-msvc" ]]; then
             binary="linear.exe"
             archive="release/linear-$TARGET.zip"
-            self_update_asset="release/linear-self-update-$TARGET.exe"
           else
             binary="linear"
             archive="release/linear-$TARGET.tar.xz"
-            self_update_asset="release/linear-self-update-$TARGET"
           fi
 
-          deno compile \
-            --allow-all \
-            --frozen \
-            --lock=deno.lock \
-            --quiet \
-            --target="$TARGET" \
-            --output="$output_dir/$binary" \
-            src/main.ts
+          ldflags="-s -w -X main.version=${VERSION} -X main.commit=${GITHUB_SHA} -X main.builtAt=${BUILT_AT}"
+          go build -trimpath -ldflags="$ldflags" -o "$output_dir/$binary" ./cmd/linear
 
-          # Keep a raw binary for `linear update`. The self-update prefix
-          # prevents it from outranking the archive in mise asset selection.
-          cp "$output_dir/$binary" "$self_update_asset"
           if [[ "$TARGET" == "x86_64-pc-windows-msvc" ]]; then
             (cd "$output_dir" && zip -q "$GITHUB_WORKSPACE/$archive" "$binary")
           else
@@ -153,89 +153,54 @@ jobs:
             release_binary="$GITHUB_WORKSPACE/$output_dir/$binary"
             smoke_dir="$(mktemp -d)"
             (
-              # Read the compiled documentation away from the source checkout.
+              # Verify embedded schema, guides, and usage away from the source tree.
               cd "$smoke_dir"
-              smoke_cli() {
-                local output status
-                output="$("$release_binary" "$@")" || {
-                  status=$?
-                  printf 'Release smoke command failed: linear %s (exit %s)\n' "$*" "$status" >&2
-                  printf '%s\n' "$output" >&2
-                  return "$status"
-                }
-                printf '%s\n' "$output"
-              }
-
-              actual_version="$(smoke_cli --version)"
+              actual_version="$("$release_binary" --version)"
               if [[ "$actual_version" != "linear $VERSION" ]]; then
                 echo "Expected linear $VERSION, got $actual_version" >&2
                 exit 1
               fi
 
-              release_identity="$(smoke_cli version --json)"
-              release_usage="$(smoke_cli usage --json)"
-              release_guides="$(smoke_cli guide --json)"
-              release_guide="$(smoke_cli guide core --json)"
-              release_recipes="$(smoke_cli recipe --json)"
-              release_recipe="$(smoke_cli recipe doctor --json)"
-              release_source="$(smoke_cli recipe doctor --source)"
-              RELEASE_IDENTITY="$release_identity" \
-              RELEASE_USAGE="$release_usage" \
-              RELEASE_GUIDES="$release_guides" \
-              RELEASE_GUIDE="$release_guide" \
-              RELEASE_RECIPES="$release_recipes" \
-              RELEASE_RECIPE="$release_recipe" \
-              RELEASE_SOURCE="$release_source" \
-              EXPECTED_VERSION="$VERSION" deno eval '
-                const read = (name) => JSON.parse(Deno.env.get(name) ?? "null")
-                const hasText = (value) => typeof value === "string" && value.trim().length > 0
-                const identity = read("RELEASE_IDENTITY")
-                if (
-                  identity?.distribution !== "jihuanshe/linear" ||
-                  identity.version !== Deno.env.get("EXPECTED_VERSION")
-                ) throw new Error("Unexpected release build identity")
+              "$release_binary" guide --list >/dev/null
+              RELEASE_BINARY="$release_binary" EXPECTED_VERSION="$VERSION" python3 - <<'PY'
+          import json, os, subprocess
 
-                const usage = read("RELEASE_USAGE")
-                if (
-                  usage?.command?.path !== "linear" ||
-                  !Array.isArray(usage.globalOptions) ||
-                  !Array.isArray(usage.subcommands) ||
-                  !["issue", "guide", "recipe"].every((name) =>
-                    usage.subcommands.some((command) => command.name === name && hasText(command.details))
-                  )
-                ) throw new Error("Compiled usage is missing command metadata")
+          def run_json(*args):
+              out = subprocess.check_output([os.environ["RELEASE_BINARY"], *args], text=True)
+              return json.loads(out)
 
-                const guides = read("RELEASE_GUIDES")
-                const guide = read("RELEASE_GUIDE")
-                if (
-                  !Array.isArray(guides) ||
-                  !guides.some((item) => item.name === "core" && hasText(item.description)) ||
-                  guide?.name !== "core" ||
-                  !Array.isArray(guide.commands) || guide.commands.length === 0 ||
-                  !hasText(guide.body)
-                ) throw new Error("Compiled Guide content is missing")
+          ident = run_json("version", "--json")
+          assert ident["distribution"] == "jihuanshe/linear", ident
+          assert ident["version"] == os.environ["EXPECTED_VERSION"], ident
+          assert ident["contract"] == 2, ident
 
-                const recipes = read("RELEASE_RECIPES")
-                const recipe = read("RELEASE_RECIPE")
-                const source = Deno.env.get("RELEASE_SOURCE")
-                if (
-                  !Array.isArray(recipes) ||
-                  !recipes.some((item) => item.name === "doctor" && hasText(item.description)) ||
-                  recipe?.name !== "doctor" || recipe.filename !== "doctor.js" ||
-                  !hasText(recipe.body) || !hasText(recipe.source) ||
-                  !hasText(source) || source.trimEnd() !== recipe.source.trimEnd()
-                ) throw new Error("Compiled Recipe instructions or source are missing")
-              '
+          usage = run_json("usage", "--json")
+          assert usage["command"]["path"] == "linear", usage
+          sub_paths = {c["path"] for c in usage["subcommands"]}
+          assert {"linear issue", "linear favorite", "linear guide", "linear schema"} <= sub_paths, sub_paths
+          assert "linear recipe" not in sub_paths, sub_paths
+
+          summary = run_json("usage", "--summary", "--json")
+          assert summary["leafCount"] == 52, summary
+
+          guides = run_json("guide", "--json")
+          guide_names = {g["name"] for g in guides}
+          assert "core" in guide_names, guide_names
+          assert "doctor" not in guide_names and "issue-delivery" not in guide_names, guide_names
+          core = run_json("guide", "core", "--json")
+          assert core["name"] == "core" and core["body"].strip(), core
+
+          issue_type = run_json("schema", "type", "Issue", "--json")
+          assert issue_type["name"] == "Issue", issue_type
+          PY
             )
             rm -rf "$smoke_dir"
           fi
 
           archive="${archive#release/}"
-          self_update_asset="${self_update_asset#release/}"
           (
             cd release
             sha256sum "$archive" > "$archive.sha256"
-            sha256sum "$self_update_asset" > "$self_update_asset.sha256"
           )
           echo "Built $TARGET in $((SECONDS - started_at))s"
 
@@ -251,6 +216,7 @@ jobs:
     name: Publish GitHub rolling release
     needs:
       - keyring
+      - windows-keyring
       - build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -300,8 +266,8 @@ jobs:
           mapfile -d '' -t checksums < <(
             find artifacts -maxdepth 1 -type f -name '*.sha256' -print0
           )
-          if ((${#checksums[@]} != 11)); then
-            echo "Expected 11 checksum files, got ${#checksums[@]}" >&2
+          if ((${#checksums[@]} != 6)); then
+            echo "Expected 6 checksum files, got ${#checksums[@]}" >&2
             exit 1
           fi
           for checksum in "${checksums[@]}"; do
@@ -313,11 +279,11 @@ jobs:
 
           mapfile -t release_artifacts < <(
             find artifacts -maxdepth 1 -type f \
-              \( -name '*.tar.xz' -o -name '*.zip' -o -name 'linear-self-update-*' -o -name 'install.sh' \) \
+              \( -name '*.tar.xz' -o -name '*.zip' -o -name 'install.sh' \) \
               ! -name '*.sha256' -printf '%f\n' | sort
           )
-          if ((${#release_artifacts[@]} != 11)); then
-            echo "Expected 11 distributables, got ${#release_artifacts[@]}" >&2
+          if ((${#release_artifacts[@]} != 6)); then
+            echo "Expected 6 distributables (no linear-self-update-* assets), got ${#release_artifacts[@]}" >&2
             exit 1
           fi
           (cd artifacts && sha256sum "${release_artifacts[@]}" > sha256.sum)
@@ -370,22 +336,24 @@ jobs:
           subject-path: |
             artifacts/*.tar.xz
             artifacts/*.zip
-            artifacts/linear-self-update-*-darwin
-            artifacts/linear-self-update-*-linux-gnu
-            artifacts/linear-self-update-*-windows-msvc.exe
             artifacts/install.sh
 
-      - name: Publish GitHub rolling release
+      - name: Publish GitHub release
         if: steps.prepare.outputs.skip != 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          set -euo pipefail
           prerelease=false
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "${{ inputs.prerelease }}" == "true" ]]; then
-            prerelease=true
-          fi
           latest=false
-          if [[ "$prerelease" != "true" && "$main_sha" == "$GITHUB_SHA" ]]; then
-            latest=true
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$INPUT_PRERELEASE" == "true" ]]; then
+            prerelease=true
+          else
+            main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+            if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
+              latest=true
+            fi
           fi
           gh release edit "$VERSION" \
             --repo "$GITHUB_REPOSITORY" \

@@ -1,9 +1,0 @@
-export const snapshot = {};
-
-snapshot[`Project Delete Command - With Yes Flag 1`] = `
-stdout:
-"✓ Deleted project: Deleted Project
-"
-stderr:
-""
-`;

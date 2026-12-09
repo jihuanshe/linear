@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - main
+      - v2-go
 
 permissions:
   contents: read
@@ -16,8 +17,8 @@ env:
   NO_COLOR: "1"
 
 jobs:
-  prepare:
-    name: Prepare source
+  go-check:
+    name: Go vet, race tests, and 5-platform build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -25,34 +26,50 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          version: "2026.10.6"
-          install_args: "--locked deno node"
+          go-version-file: go.mod
+          cache: true
 
-      - name: Cache Deno dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ hashFiles('mise.lock', 'deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-
+      - name: Check gofmt
+        run: |
+          unfmt="$(gofmt -l cmd/ internal/ graphql/embed.go docs/guides/embed.go)"
+          if [[ -n "$unfmt" ]]; then
+            echo "Unformatted Go files:" >&2
+            echo "$unfmt" >&2
+            exit 1
+          fi
 
-      - name: Verify release source
-        run: deno task generate-graphql-types
+      - name: Run go vet and race tests
+        run: |
+          go vet ./...
+          go test -race ./...
 
-      - name: Upload generated GraphQL types
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: generated-graphql-types
-          path: src/__codegen__/
-          if-no-files-found: error
+      - name: Verify 5-platform CGO_ENABLED=0 cross-compile
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          for pair in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
+            goos="${pair%/*}"
+            goarch="${pair#*/}"
+            ext=""
+            [[ "$goos" == "windows" ]] && ext=".exe"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags="-s -w" -o "$tmp/linear-${goos}-${goarch}${ext}" ./cmd/linear
+          done
+          ls -lh "$tmp"
+          rm -rf "$tmp"
+
+      - name: Check checkout left clean
+        run: |
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
 
   quality:
     name: Quality checks
-    needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,66 +88,74 @@ jobs:
           restore-keys: |
             deno-${{ runner.os }}-
 
-      - name: Download generated GraphQL types
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: generated-graphql-types
-          path: src/__codegen__/
-
-      - name: Run quality checks
+      - name: Run documentation, formatting, and harness checks
         run: |
           deno fmt --check
           deno lint
+          deno task check-types
+          deno test --allow-all test/conformance/ test/install.test.ts test/toolchain-version.test.ts
           mise exec -- prek validate-config prek.toml
           deno task lint:markdown
           deno task lint:copy
-          deno task check-types
+          bash -n install.sh .agents/setup .agents/resume
 
-      - name: Check quality checks left the checkout unchanged
+      - name: Check checkout left clean
         run: |
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
 
-  tests:
-    name: Tests (${{ matrix.shard }}/12)
-    needs: prepare
+  linux-keyring:
+    name: Verify Linux Keyring integration
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          version: "2026.10.6"
-          install_args: "--locked deno node"
+          go-version-file: go.mod
+          cache: true
 
-      - name: Cache Deno dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ hashFiles('mise.lock', 'deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-
-
-      - name: Download generated GraphQL types
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: generated-graphql-types
-          path: src/__codegen__/
-
-      - name: Run tests
-        run: deno task test --shard=${{ matrix.shard }}/12 --ignore=test/keyring.integration.test.ts
-
-      - name: Check tests left the checkout unchanged
+      - name: Install Secret Service tools
         run: |
-          git diff --exit-code
-          test -z "$(git ls-files --others --exclude-standard)"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus-x11 gnome-keyring libsecret-tools
+
+      - name: Run Linux Secret Service integration test
+        run: |
+          set -euo pipefail
+          dbus-run-session -- bash -euo pipefail -c '
+            eval "$(printf "test-password\n" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)"
+            LINEAR_KEYRING_INTEGRATION=1 go test -v -run TestLinuxSecretToolInterop ./internal/keyring/...
+          '
+
+  windows-keyring:
+    name: Verify Windows Keyring integration
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Windows Credential Manager integration test
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          LINEAR_KEYRING_INTEGRATION: "1"
+        run: |
+          go test -v -run TestWindowsWincredInterop ./internal/keyring/...
+          go build -trimpath -o "$env:TEMP\linear.exe" ./cmd/linear
+          & "$env:TEMP\linear.exe" version --json
+          Remove-Item -Force "$env:TEMP\linear.exe"
 
   contract:
     name: Executable acceptance
@@ -141,20 +166,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           version: "2026.10.6"
-          install_args: "--locked deno node python uv"
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ hashFiles('mise.lock', 'deno.lock') }}
+          install_args: "--locked python uv"
 
       - name: Check the independent runner
         run: mise run test:contract:check
 
-      - name: Compile once with the production install task
+      - name: Build v2 Go executable
         run: mise run test:contract:build
 
       - name: Test the packaged executable
@@ -185,12 +210,48 @@ jobs:
 
       - name: Check acceptance left the checkout unchanged
         run: |
+          rm -rf outputs
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
 
+  contract-windows:
+    name: Executable acceptance (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          version: "2026.10.6"
+          install_args: "--locked python uv"
+
+      - name: Build v2 Go executable
+        run: mise run test:contract:build
+
+      - name: Test the packaged executable
+        shell: pwsh
+        run: >-
+          mise run test:contract -- --binary "$env:GITHUB_WORKSPACE\outputs\contract-install\bin\linear.exe"
+          --report outputs/contract-offline.json
+
+      - name: Preserve executable acceptance evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: executable-acceptance-windows
+          path: outputs/contract-offline.json
+          if-no-files-found: ignore
+
   conformance:
     name: Conformance cases
-    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -198,10 +259,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           version: "2026.10.6"
-          install_args: "--locked deno node"
+          install_args: "--locked deno"
 
       - name: Cache Deno dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -211,34 +277,56 @@ jobs:
           restore-keys: |
             deno-${{ runner.os }}-
 
-      - name: Compile the executable
-        run: deno task conformance:build
+      - name: Test fake-linear harness
+        run: deno test --allow-all conformance/fake-linear/server_test.ts
 
-      - name: Run conformance cases against the executable
-        # --slow includes cases that wait out real deadlines (about two minutes).
-        run: deno task conformance --binary "$PWD/outputs/conformance/linear" --slow
+      - name: Build v2 Go executable
+        run: |
+          mkdir -p outputs/conformance
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o outputs/conformance/linear ./cmd/linear
+
+      - name: Run conformance cases
+        run: deno run --allow-all conformance/runner/main.ts --binary "$PWD/outputs/conformance/linear"
 
       - name: Check conformance left the checkout unchanged
         run: |
+          rm -rf outputs
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
 
   source:
     name: Source gate
     if: ${{ always() }}
-    needs: [quality, tests, contract, conformance]
+    needs: [
+      go-check,
+      quality,
+      linux-keyring,
+      windows-keyring,
+      contract,
+      contract-windows,
+      conformance,
+    ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
-
     steps:
-      - name: Require quality checks, tests and executable acceptance
-        if: ${{ needs.quality.result != 'success' || needs.tests.result != 'success' || needs.contract.result != 'success' || needs.conformance.result != 'success' }}
+      - name: Require all checks
+        if: >-
+          ${{ needs.go-check.result != 'success' ||
+              needs.quality.result != 'success' ||
+              needs.linux-keyring.result != 'success' ||
+              needs.windows-keyring.result != 'success' ||
+              needs.contract.result != 'success' ||
+              needs.contract-windows.result != 'success' ||
+              needs.conformance.result != 'success' }}
         run: |
+          echo "Go checks: ${{ needs.go-check.result }}"
           echo "Quality checks: ${{ needs.quality.result }}"
-          echo "Tests: ${{ needs.tests.result }}"
+          echo "Linux keyring: ${{ needs.linux-keyring.result }}"
+          echo "Windows keyring: ${{ needs.windows-keyring.result }}"
           echo "Executable acceptance: ${{ needs.contract.result }}"
+          echo "Executable acceptance (Windows): ${{ needs.contract-windows.result }}"
           echo "Conformance cases: ${{ needs.conformance.result }}"
           exit 1
 
       - name: Source gate passed
-        run: echo "GraphQL types, quality checks, source tests, executable acceptance and conformance cases passed."
+        run: echo "Go checks, docs/formatting, Linux/Windows keyring, Linux/Windows executable acceptance, and conformance cases passed."

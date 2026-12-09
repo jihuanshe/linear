@@ -26,14 +26,9 @@ DEFECTS = [
     ("unknown-as-none", "transport.mutation-unknown-disconnect", "expected 'unknown'"),
     ("unexpected-get", "validation.mutation-guard", "expected 0, received 1"),
     (
-        "bypass-delivery-lock",
-        "delivery.external-checkpoint-lock",
-        "did not wait for the held checkpoint lock",
-    ),
-    (
-        "open-without-locking",
-        "delivery.external-checkpoint-lock",
-        "did not wait for the held checkpoint lock",
+        "buffer-batch-receipts",
+        "batch.flush-receipt-before-next-dispatch",
+        "was not flushed before next mutation dispatch",
     ),
 ]
 
@@ -52,7 +47,7 @@ def run(binary: Path) -> dict:
                 skipped.append(
                     {
                         "defect": defect,
-                        "reason": "kernel lock contention proof is Linux-only",
+                        "reason": f"case {name} unavailable on this platform",
                     }
                 )
                 continue
@@ -61,12 +56,10 @@ def run(binary: Path) -> dict:
                 f"""#!{sys.executable}
 import json
 import os
-import shutil
 import subprocess
 import sys
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 args = sys.argv[1:]
 stdin = sys.stdin.read()
@@ -75,20 +68,13 @@ if {defect!r} == "unexpected-get":
         urllib.request.urlopen(os.environ["LINEAR_GRAPHQL_ENDPOINT"]).close()
     except urllib.error.HTTPError:
         pass
-if {defect!r} in ("bypass-delivery-lock", "open-without-locking"):
-    index = args.index("--file") + 1
-    original = Path(args[index])
-    if {defect!r} == "open-without-locking":
-        opened_without_lock = open(str(original) + ".checkpoint.json.lock", "r+b")
-    unlocked = original.with_name("unlocked-manifest.json")
-    shutil.copyfile(original, unlocked)
-    shutil.copyfile(str(original) + ".checkpoint.json", str(unlocked) + ".checkpoint.json")
-    args[index] = str(unlocked)
 if {defect!r} == "lost-variables":
-    for option in ("--variables-file", "--variables-json"):
-        if option in args:
-            index = args.index(option)
-            args[index:index + 2] = ["--variables-json", "{{}}"]
+    if "--vars" in args:
+        index = args.index("--vars")
+        args[index:index + 2] = ["--vars", "{{}}"]
+# For buffer-batch-receipts, subprocess.run(capture_output=True) holds all
+# NDJSON lines until process exit instead of flushing each receipt before the
+# next mutation is dispatched.
 result = subprocess.run([{str(binary)!r}, *args], input=stdin, capture_output=True, text=True)
 if {defect!r} == "duplicate-mutation":
     subprocess.run([{str(binary)!r}, *args], input=stdin, capture_output=True, text=True)

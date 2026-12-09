@@ -1,9 +1,0 @@
-export const snapshot = {};
-
-snapshot[`Milestone Delete Command - With Yes Flag 1`] = `
-stdout:
-"✓ Deleted milestone milestone-123
-"
-stderr:
-""
-`;

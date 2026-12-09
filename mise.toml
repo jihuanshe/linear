@@ -1,6 +1,7 @@
 min_version = "2026.10.6"
 
 [tools]
+go = "1.27.4"
 deno = "2.9.7"
 node = "26.11.1"
 "npm:markdownlint-cli2" = "0.23.3"

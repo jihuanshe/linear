@@ -1,0 +1,290 @@
+package graphql
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/jihuanshe/linear/internal/clierr"
+)
+
+// PaginationMode specifies forward ($after) or reverse ($before) cursor pagination.
+type PaginationMode struct {
+	VarName      string // "after" or "before"
+	HasMoreField string // "hasNextPage" or "hasPreviousPage"
+	CursorField  string // "endCursor" or "startCursor"
+}
+
+// ValidatePagination checks that op is a query defining optional `$after: String`
+// or `$before: String` (never non-null `String!`).
+func ValidatePagination(op *ParsedOp) (PaginationMode, error) {
+	if op.Kind != OpQuery {
+		return PaginationMode{}, clierr.Validation(
+			"`--paginate` is only supported for GraphQL queries, not mutations.",
+			"Remove `--paginate` when executing a mutation.",
+		)
+	}
+	after, hasAfter := op.Variables["after"]
+	before, hasBefore := op.Variables["before"]
+	if hasAfter && hasBefore {
+		return PaginationMode{}, clierr.Validation(
+			"`--paginate` cannot auto-select when both `$after` and `$before` are declared.",
+			"Declare only `$after: String` for forward pagination or `$before: String` for reverse pagination.",
+		)
+	}
+	if hasAfter {
+		if after.IsList || after.TypeName != "String" || after.NonNull {
+			return PaginationMode{}, clierr.Validation(
+				"`--paginate` requires an optional `$after: String` variable definition.",
+				"Change `$after` to nullable `String`.",
+			)
+		}
+		return PaginationMode{VarName: "after", HasMoreField: "hasNextPage", CursorField: "endCursor"}, nil
+	}
+	if hasBefore {
+		if before.IsList || before.TypeName != "String" || before.NonNull {
+			return PaginationMode{}, clierr.Validation(
+				"`--paginate` requires an optional `$before: String` variable definition.",
+				"Change `$before` to nullable `String`.",
+			)
+		}
+		return PaginationMode{VarName: "before", HasMoreField: "hasPreviousPage", CursorField: "startCursor"}, nil
+	}
+	return PaginationMode{}, clierr.Validation(
+		"`--paginate` requires an optional `$after: String` or `$before: String` variable.",
+		"Declare `$after: String` (or `$before: String`) in your query.",
+	)
+}
+
+// ExecutePaginated fetches all pages for a raw `linear api --paginate` query,
+// preserving the first page's `extensions`, supporting initial `$after`/`$before`
+// cursor resumption, concatenating `nodes` without flattening, and rejecting
+// repeated cursors, empty cursors, malformed connections, or later-page errors.
+func (c *Client) ExecutePaginated(ctx context.Context, req Request, mode PaginationMode) (map[string]any, *RawResponse, error) {
+	baseVars := make(map[string]any, len(req.Variables)+1)
+	for k, v := range req.Variables {
+		baseVars[k] = v
+	}
+	var cursor any
+	if initial, ok := baseVars[mode.VarName]; ok {
+		if initial != nil {
+			s, isStr := initial.(string)
+			if !isStr || s == "" {
+				return nil, nil, clierr.Validation(
+					fmt.Sprintf("Initial `$%s` cursor must be a non-empty string or null.", mode.VarName),
+					"",
+				)
+			}
+			cursor = s
+		}
+	}
+	seenCursors := map[string]struct{}{}
+	if s, ok := cursor.(string); ok {
+		seenCursors[s] = struct{}{}
+	}
+
+	var firstExtensions any
+	hasFirstExtensions := false
+	var connPath []string
+	var mergedData map[string]any
+	var allNodes []any
+	var lastPageInfo map[string]any
+
+	for page := 0; ; page++ {
+		pageVars := make(map[string]any, len(baseVars)+1)
+		for k, v := range baseVars {
+			pageVars[k] = v
+		}
+		pageVars[mode.VarName] = cursor
+
+		raw, err := c.Do(ctx, Request{
+			Query:         req.Query,
+			Variables:     pageVars,
+			OperationName: req.OperationName,
+			Op:            req.Op,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(raw.Errors) > 0 {
+			// Return raw GraphQL envelope so caller preserves partial data + errors and exits non-zero.
+			return nil, raw, nil
+		}
+		doc, err := decodeObject(raw.RawBody)
+		if err != nil {
+			return nil, raw, clierr.Wrap(clierr.GraphQLError, "Invalid paginated JSON response.", "", err)
+		}
+		dataObj, ok := doc["data"].(map[string]any)
+		if !ok || dataObj == nil {
+			return nil, raw, clierr.New(clierr.GraphQLError, "Paginated response is missing `data` object.", "")
+		}
+		if page == 0 {
+			if ext, hasExt := doc["extensions"]; hasExt {
+				firstExtensions = ext
+				hasFirstExtensions = true
+			}
+			path, findErr := findSingleConnectionPath(dataObj)
+			if findErr != nil {
+				return nil, raw, findErr
+			}
+			connPath = path
+			mergedData = dataObj
+		}
+
+		connObj, getErr := lookupConnection(dataObj, connPath)
+		if getErr != nil {
+			return nil, raw, getErr
+		}
+		nodesRaw, hasNodes := connObj["nodes"]
+		if !hasNodes {
+			return nil, raw, clierr.New(clierr.GraphQLError, "Paginated connection is missing `nodes`.", "")
+		}
+		nodes, isArr := nodesRaw.([]any)
+		if !isArr {
+			return nil, raw, clierr.New(clierr.GraphQLError, "Paginated connection `nodes` is not an array.", "")
+		}
+		pageInfoRaw, hasPI := connObj["pageInfo"]
+		if !hasPI {
+			return nil, raw, clierr.New(clierr.GraphQLError, "Paginated connection is missing `pageInfo`.", "")
+		}
+		pageInfo, isPIObj := pageInfoRaw.(map[string]any)
+		if !isPIObj || pageInfo == nil {
+			return nil, raw, clierr.New(clierr.GraphQLError, "Paginated connection `pageInfo` is not an object.", "")
+		}
+		hasMore, isBool := pageInfo[mode.HasMoreField].(bool)
+		if !isBool {
+			return nil, raw, clierr.New(
+				clierr.GraphQLError,
+				fmt.Sprintf("Paginated connection `pageInfo.%s` must be a boolean.", mode.HasMoreField),
+				"",
+			)
+		}
+		allNodes = append(allNodes, nodes...)
+		lastPageInfo = pageInfo
+
+		if !hasMore {
+			break
+		}
+		nextCursor, isStr := pageInfo[mode.CursorField].(string)
+		if !isStr || nextCursor == "" {
+			return nil, raw, clierr.New(
+				clierr.GraphQLError,
+				fmt.Sprintf("Paginated response reported `%s: true` with an empty `%s`.", mode.HasMoreField, mode.CursorField),
+				"",
+			)
+		}
+		if _, dup := seenCursors[nextCursor]; dup {
+			return nil, raw, clierr.New(
+				clierr.GraphQLError,
+				fmt.Sprintf("Pagination aborted: repeated cursor %q.", nextCursor),
+				"",
+			)
+		}
+		seenCursors[nextCursor] = struct{}{}
+		cursor = nextCursor
+	}
+
+	if allNodes == nil {
+		allNodes = []any{}
+	}
+	targetConn, _ := lookupConnection(mergedData, connPath)
+	targetConn["nodes"] = allNodes
+	targetConn["pageInfo"] = lastPageInfo
+
+	out := map[string]any{"data": mergedData}
+	if hasFirstExtensions {
+		out["extensions"] = firstExtensions
+	}
+	return out, nil, nil
+}
+
+// TruncatedConnections inspects a non-paginated GraphQL `data` payload and
+// returns dotted paths of connections that report hasNextPage or hasPreviousPage.
+func TruncatedConnections(rawBody []byte) []string {
+	doc, err := decodeObject(rawBody)
+	if err != nil {
+		return nil
+	}
+	dataObj, ok := doc["data"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	walkTruncated(dataObj, "", &out)
+	return out
+}
+
+func walkTruncated(obj map[string]any, prefix string, out *[]string) {
+	if pi, ok := obj["pageInfo"].(map[string]any); ok {
+		if next, _ := pi["hasNextPage"].(bool); next {
+			*out = append(*out, prefix)
+		} else if prev, _ := pi["hasPreviousPage"].(bool); prev {
+			*out = append(*out, prefix)
+		}
+	}
+	for k, v := range obj {
+		if k == "pageInfo" {
+			continue
+		}
+		childPath := k
+		if prefix != "" {
+			childPath = prefix + "." + k
+		}
+		if child, ok := v.(map[string]any); ok {
+			walkTruncated(child, childPath, out)
+		}
+	}
+}
+
+func findSingleConnectionPath(data map[string]any) ([]string, error) {
+	var paths [][]string
+	var walk func(obj map[string]any, cur []string)
+	walk = func(obj map[string]any, cur []string) {
+		_, hasNodes := obj["nodes"]
+		_, hasPI := obj["pageInfo"]
+		if len(cur) > 0 && (hasNodes || hasPI) {
+			cp := append([]string(nil), cur...)
+			paths = append(paths, cp)
+			return
+		}
+		for k, v := range obj {
+			if child, ok := v.(map[string]any); ok {
+				walk(child, append(cur, k))
+			}
+		}
+	}
+	walk(data, nil)
+	if len(paths) == 0 {
+		return nil, clierr.New(clierr.GraphQLError, "Paginated response contains no `{nodes, pageInfo}` connection.", "")
+	}
+	if len(paths) > 1 {
+		return nil, clierr.New(clierr.GraphQLError, "Paginated response contains multiple connections; select one connection per `--paginate` query.", "")
+	}
+	return paths[0], nil
+}
+
+func lookupConnection(data map[string]any, path []string) (map[string]any, error) {
+	cur := data
+	for _, seg := range path {
+		next, ok := cur[seg].(map[string]any)
+		if !ok || next == nil {
+			return nil, clierr.New(clierr.GraphQLError, fmt.Sprintf("Missing connection object at %q.", seg), "")
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func decodeObject(raw []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return nil, fmt.Errorf("expected JSON object")
+	}
+	return m, nil
+}

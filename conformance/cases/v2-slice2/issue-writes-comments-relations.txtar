@@ -1,0 +1,205 @@
+Issue create (--no-use-default-template), delete (--yes), --replace-old/--replace-new (0/1/2 matches), multi-ID issue update NDJSON (unknown stops with unattempted exit 7, mixed completed+failed exit 8), comment CRUD + resolve/unresolve, and relation add/list/delete idempotence.
+-- seed.json --
+{
+  "IssueLabel": [
+    {"id": "10000000-0000-4000-8000-000000000001", "name": "bug", "team": "0c000000-0000-4000-8000-000000000001"},
+    {"id": "10000000-0000-4000-8000-000000000002", "name": "other team", "team": "0c000000-0000-4000-8000-000000000038"}
+  ],
+  "Issue": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "identifier": "ENG-1",
+      "title": "First",
+      "description": "alpha beta alpha gamma",
+      "priority": 0
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000002",
+      "identifier": "ENG-2",
+      "title": "Second",
+      "priority": 0
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000003",
+      "identifier": "ENG-3",
+      "title": "Third",
+      "priority": 0
+    }
+  ]
+}
+-- faults.json --
+[
+  {"on": "query:issueLabels", "action": "status", "status": 200, "body": {"data": {"issueLabels": {"nodes": [], "pageInfo": {"hasNextPage": false}}}}}
+]
+-- run --
+linear issue create --team ENG --title "Created item" --body "Hello" --no-use-default-template --label 10000000-0000-4000-8000-000000000001 --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "{{=NEW_ID}}", "identifier": "ENG-4", "title": "Created item", "...": true}
+}
+-- mutations.json --
+{"issueCreate": 1}
+-- state.json --
+{
+  "Issue": [
+    {"identifier": "ENG-1"},
+    {"identifier": "ENG-2"},
+    {"identifier": "ENG-3"},
+    {"id": "{{NEW_ID}}", "labels": ["10000000-0000-4000-8000-000000000001"]}
+  ]
+}
+-- run --
+linear issue create --team ENG --title "Wrong label team" --label 10000000-0000-4000-8000-000000000002 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "NotFoundError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --replace-old "missing" --replace-new "x" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}", "suggestion": "{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --replace-old "alpha" --replace-new "x" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}", "suggestion": "{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --replace-old "beta" --replace-new "BETA" --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "20000000-0000-4000-8000-000000000001", "...": true},
+  "changes": [{"field": "description", "verdict": "write"}],
+  "verification": {"status": "verified"}
+}
+-- faults.json --
+[
+  {"on": "mutation:issueUpdate", "nth": 2, "times": 1, "action": "drop-after"}
+]
+-- run --
+linear issue update ENG-1 ENG-2 ENG-3 --priority high --jsonl
+-- stdout.jsonl --
+[
+  {"id": "ENG-1", "status": "completed", "effect": "applied", "...": true},
+  {"id": "ENG-2", "status": "unknown", "effect": "unknown", "error": {"code": "NetworkError", "...": true}},
+  {"id": "ENG-3", "status": "unattempted", "effect": "none"}
+]
+-- stderr --
+{{*}}
+-- exit --
+7
+-- run --
+linear issue update ENG-3 ENG-999 --priority low --jsonl
+-- stdout.jsonl --
+[
+  {"id": "ENG-3", "status": "completed", "effect": "applied", "...": true},
+  {"id": "ENG-999", "status": "failed", "effect": "none", "error": {"code": "NotFoundError", "...": true}}
+]
+-- stderr --
+{{*}}
+-- exit --
+8
+-- run --
+linear issue comment add ENG-1 --body "Root comment" --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "{{=CID}}", "...": true}
+}
+-- run --
+linear issue comment get {{CID}} --json
+-- stdout.json --
+{
+  "data": {"id": "{{CID}}", "body": "Root comment", "...": true},
+  "meta": {"hashes": {"body": "{{=CTOK}}"}, "...": true}
+}
+-- run --
+linear issue comment update {{CID}} --body "Edited comment" --if-match body={{CTOK}} --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "{{CID}}", "...": true},
+  "...": true
+}
+-- run --
+linear issue comment resolve {{CID}} --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "...": true}
+-- run --
+linear issue comment unresolve {{CID}} --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "...": true}
+-- run --
+linear issue comment list ENG-1 --json
+-- stdout.json --
+{
+  "nodes": [{"id": "{{CID}}", "body": "Edited comment", "...": true}],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear issue comment delete {{CID}} --yes --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "...": true}
+-- run --
+linear issue relation add ENG-1 blocks ENG-1 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- run --
+linear issue relation add ENG-1 blocks ENG-2 --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "...": true}
+-- run --
+linear issue relation list ENG-1 --json
+-- stdout.json --
+{
+  "nodes": [{"type": "blocks", "...": true}],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear issue relation delete ENG-1 blocks ENG-2 --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "...": true}
+-- run --
+linear issue relation delete ENG-1 blocks ENG-2 --json
+-- stdout.json --
+{"ok": true, "effect": "none", "...": true}
+-- mutations.json --
+{}
+-- run --
+linear issue delete ENG-4 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- run --
+linear issue delete ENG-4 --yes --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "...": true}

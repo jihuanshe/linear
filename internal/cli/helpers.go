@@ -1,0 +1,528 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jihuanshe/linear/internal/clierr"
+	"github.com/jihuanshe/linear/internal/editor"
+	"github.com/jihuanshe/linear/internal/graphql"
+	"github.com/jihuanshe/linear/internal/output"
+	"github.com/jihuanshe/linear/internal/ui"
+)
+
+// nextCursorStrict advances cursor pagination and rejects empty or repeated cursors.
+func nextCursorStrict(hasNextPage bool, endCursor *string, seen map[string]struct{}, label string) (*string, bool, error) {
+	if !hasNextPage {
+		return nil, false, nil
+	}
+	if endCursor == nil || strings.TrimSpace(*endCursor) == "" {
+		return nil, false, clierr.New(clierr.GraphQLError, fmt.Sprintf("Pagination error on %s: hasNextPage is true without endCursor.", label), "")
+	}
+	c := *endCursor
+	if _, dup := seen[c]; dup {
+		return nil, false, clierr.New(clierr.GraphQLError, fmt.Sprintf("Pagination error on %s: repeated endCursor %q.", label, c), "")
+	}
+	seen[c] = struct{}{}
+	return &c, true, nil
+}
+
+// PageInfo matches the GraphQL connection PageInfo object without renaming fields.
+type PageInfo struct {
+	HasNextPage     bool    `json:"hasNextPage"`
+	HasPreviousPage bool    `json:"hasPreviousPage,omitempty"`
+	StartCursor     *string `json:"startCursor,omitempty"`
+	EndCursor       *string `json:"endCursor"`
+}
+
+// Connection wraps a single GraphQL page result for generic pagination.
+type Connection[T any] struct {
+	Nodes    []T      `json:"nodes"`
+	PageInfo PageInfo `json:"pageInfo"`
+}
+
+// fetchAllPages pulls pages via `fetch(after, pageSize)` up to `limit` items
+// (or all pages when `fetchAll` is true).
+func fetchAllPages[T any](
+	ctx context.Context,
+	limit int,
+	fetchAll bool,
+	defaultPage int,
+	fetch func(ctx context.Context, after *string, first int) (Connection[T], error),
+) ([]T, PageInfo, error) {
+	if defaultPage <= 0 {
+		defaultPage = 50
+	}
+	var all []T
+	var cursor *string
+	seen := map[string]struct{}{}
+	var lastPI PageInfo
+	for {
+		first := defaultPage
+		if !fetchAll && limit > 0 {
+			rem := limit - len(all)
+			if rem <= 0 {
+				break
+			}
+			if rem < first {
+				first = rem
+			}
+		}
+		page, err := fetch(ctx, cursor, first)
+		if err != nil {
+			return nil, PageInfo{}, err
+		}
+		all = append(all, page.Nodes...)
+		lastPI = page.PageInfo
+		if !fetchAll && limit > 0 && len(all) >= limit {
+			if len(all) > limit {
+				all = all[:limit]
+				lastPI.HasNextPage = true
+			}
+			break
+		}
+		if !page.PageInfo.HasNextPage {
+			break
+		}
+		if page.PageInfo.EndCursor == nil || *page.PageInfo.EndCursor == "" {
+			return nil, PageInfo{}, clierr.New(clierr.GraphQLError, "Upstream reported hasNextPage=true with empty endCursor.", "")
+		}
+		next := *page.PageInfo.EndCursor
+		if _, dup := seen[next]; dup {
+			return nil, PageInfo{}, clierr.New(clierr.GraphQLError, fmt.Sprintf("Pagination aborted: repeated cursor %q.", next), "")
+		}
+		seen[next] = struct{}{}
+		cursor = &next
+	}
+	if all == nil {
+		all = []T{}
+	}
+	return all, lastPI, nil
+}
+
+// parseLimitArgs enforces SPEC.md section 3: default 50, rejects `--limit 0`
+// or negative values, and rejects combining `--limit` with `--all`.
+func parseLimitArgs(limit int, hasLimit, all bool) (int, bool, error) {
+	if hasLimit && all {
+		return 0, false, clierr.Validation("Cannot combine `--limit` and `--all`.", "Specify either a positive `--limit <n>` or `--all`.")
+	}
+	if hasLimit && limit <= 0 {
+		return 0, false, clierr.Validation(
+			fmt.Sprintf("Invalid `--limit` value %d: must be a positive integer.", limit),
+			"Pass `--all` to fetch every page instead of `--limit 0`.",
+		)
+	}
+	if all {
+		return 0, true, nil
+	}
+	if !hasLimit {
+		return 50, false, nil
+	}
+	return limit, false, nil
+}
+
+// emitList writes `{nodes, pageInfo, meta?}` for `--json`, one node per line
+// for `--jsonl`, quiet lines for `-q`, or runs `renderText` for human mode.
+func emitList[T any](
+	rt *Runtime,
+	nodes []T,
+	pi PageInfo,
+	meta map[string]any,
+	quietLine func(T) string,
+	renderText func(style ui.Style, w io.Writer),
+) error {
+	if nodes == nil {
+		nodes = []T{}
+	}
+	if rt.Root.JSON {
+		env := map[string]any{
+			"nodes":    nodes,
+			"pageInfo": pi,
+		}
+		if len(meta) > 0 {
+			env["meta"] = meta
+		}
+		return output.EmitJSON(rt.Stdout, env, rt.outputOptions(false))
+	}
+	if rt.Root.JSONL {
+		var buf bytes.Buffer
+		for _, node := range nodes {
+			var item any = node
+			if len(rt.Fields) > 0 {
+				proj, err := output.Project(item, rt.Fields)
+				if err != nil {
+					return err
+				}
+				item = proj
+			}
+			line, err := output.MarshalJSON(item, false)
+			if err != nil {
+				return clierr.Wrap(clierr.InternalError, "Failed to encode JSONL node.", "", err)
+			}
+			if rt.Root.Output != "" || rt.Root.Spill != "" {
+				buf.Write(line)
+			} else {
+				if _, err := rt.Stdout.Write(line); err != nil {
+					return err
+				}
+				flushWriter(rt.Stdout)
+			}
+		}
+		if rt.Root.Output != "" || rt.Root.Spill != "" {
+			return output.EmitBytes(rt.Stdout, buf.Bytes(), rt.outputOptions(false))
+		}
+		return nil
+	}
+	if rt.Root.Quiet {
+		for _, node := range nodes {
+			_, _ = fmt.Fprintln(rt.Stdout, quietLine(node))
+		}
+		return nil
+	}
+	renderText(ui.NewStyle(rt.StdoutTTY), rt.Stdout)
+	if pi.HasNextPage {
+		_, _ = fmt.Fprintln(rt.Stderr, "Note: more items exist; pass `--all` or a higher `--limit` to fetch more.")
+	}
+	return nil
+}
+
+type batchReceipt struct {
+	ID     string               `json:"id"`
+	Status string               `json:"status"` // completed | failed | unknown | unattempted
+	Effect clierr.Effect        `json:"effect"`
+	Data   any                  `json:"data,omitempty"`
+	Error  *clierr.ErrorPayload `json:"error,omitempty"`
+}
+
+// emitBatchLine serializes one compact NDJSON receipt and immediately flushes
+// stdout BEFORE the caller may dispatch the next remote mutation.
+func emitBatchLine(w io.Writer, rec batchReceipt) error {
+	line, err := output.MarshalJSON(rec, false)
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(line); err != nil {
+		return err
+	}
+	flushWriter(w)
+	return nil
+}
+
+func flushWriter(w io.Writer) {
+	if f, ok := w.(interface{ Flush() error }); ok {
+		_ = f.Flush()
+	}
+	// Note: *os.File writes unbuffered directly via write(2) syscall in Go, so
+	// pipes immediately deliver each line to the reader without Sync().
+}
+
+// readLinesSpec reads newline-delimited non-empty entries from a file or `-`.
+func readLinesSpec(flagName, spec string, guard *output.StdinGuard) ([]string, error) {
+	if strings.TrimSpace(spec) == "" {
+		return nil, clierr.Validation(fmt.Sprintf("%s path must not be empty.", flagName), "")
+	}
+	var raw []byte
+	var err error
+	if spec == "-" {
+		raw, err = guard.Read(fmt.Sprintf("`%s -`", flagName))
+	} else {
+		raw, err = os.ReadFile(spec)
+	}
+	if err != nil {
+		return nil, clierr.Validation(fmt.Sprintf("Failed to read %s %q: %v", flagName, spec, err), "")
+	}
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out, nil
+}
+
+// readTextInput reads verbatim text from --<flag>, --<flag>-file <path|->, or --edit.
+// Literal text flags NEVER parse `@file` or `-`.
+func readTextInput(
+	rt *Runtime,
+	flagLabel string,
+	hasInline bool, inlineVal string,
+	hasFile bool, fileSpec string,
+	useEdit bool, initialForEdit string,
+) (string, bool, error) {
+	count := 0
+	if hasInline {
+		count++
+	}
+	if hasFile {
+		count++
+	}
+	if useEdit {
+		count++
+	}
+	if count > 1 {
+		return "", false, clierr.Validation(
+			fmt.Sprintf("Use only one of `--%s`, `--%s-file`, or `--edit`.", flagLabel, flagLabel),
+			"",
+		)
+	}
+	if hasInline {
+		return inlineVal, true, nil
+	}
+	if hasFile {
+		var raw []byte
+		var err error
+		if fileSpec == "-" {
+			raw, err = rt.StdinGuard.Read(fmt.Sprintf("`--%s-file -`", flagLabel))
+		} else {
+			raw, err = os.ReadFile(fileSpec)
+		}
+		if err != nil {
+			return "", false, clierr.Validation(fmt.Sprintf("Failed to read `--%s-file` %q: %v", flagLabel, fileSpec, err), "")
+		}
+		if !utf8.Valid(raw) {
+			return "", false, clierr.Validation(fmt.Sprintf("Invalid UTF-8 bytes in `--%s-file` %q.", flagLabel, fileSpec), "Encode text files as valid UTF-8.")
+		}
+		return string(raw), true, nil
+	}
+	if useEdit {
+		if rt.Root.JSON || rt.Root.JSONL {
+			return "", false, clierr.Validation(
+				"`--edit` cannot be used with `--json` or `--jsonl`.",
+				fmt.Sprintf("Provide `--%s` or `--%s-file` instead.", flagLabel, flagLabel),
+			)
+		}
+		edited, err := editor.Edit(initialForEdit, func(k string) string {
+			v, _ := rt.mergedEnv(k)
+			return v
+		}, rt.Stdin, rt.Stdout, rt.Stderr)
+		if err != nil {
+			return "", false, err
+		}
+		return edited, true, nil
+	}
+	return "", false, nil
+}
+
+// applyReplaceOldNew performs exact unique literal substring replacement.
+func applyReplaceOldNew(current *string, oldStr, newStr, field string) (string, bool, error) {
+	cur := ""
+	if current != nil {
+		cur = *current
+	}
+	count := strings.Count(cur, oldStr)
+	if count == 0 {
+		return "", false, clierr.Conflict(
+			fmt.Sprintf("`--replace-old` did not match any text in `%s`.", field),
+			"Re-read the object with `--json` and provide an exact unique substring.",
+		).WithDetails(map[string]any{"fields": []string{field}, "matches": 0})
+	}
+	if count > 1 {
+		return "", false, clierr.Conflict(
+			fmt.Sprintf("`--replace-old` matched %d places in `%s`; expected exactly 1.", count, field),
+			"Include more surrounding context in `--replace-old` so the match is unique.",
+		).WithDetails(map[string]any{"fields": []string{field}, "matches": count})
+	}
+	replaced := strings.Replace(cur, oldStr, newStr, 1)
+	return replaced, replaced != cur, nil
+}
+
+// isComplexityErrorWithoutData reports true ONLY for explicit GraphQL query
+// complexity errors with NO partial `data` (never HTTP 429 rate-limiting).
+func isComplexityErrorWithoutData(raw *graphql.RawResponse) bool {
+	if raw == nil || raw.DataNonNil || raw.StatusCode == 429 || len(raw.Errors) == 0 {
+		return false
+	}
+	for _, e := range raw.Errors {
+		msg := strings.ToLower(e.Message)
+		if strings.Contains(msg, "complex") || strings.Contains(msg, "query complexity") {
+			return true
+		}
+	}
+	return false
+}
+
+// confirmDelete permits destructive deletion with `--yes` or interactive confirmation.
+func confirmDelete(rt *Runtime, yes bool, prompt string) error {
+	if yes {
+		return nil
+	}
+	if f, ok := rt.Stdin.(*os.File); !ok || !output.IsTTY(f) || rt.Root.JSON || rt.Root.JSONL {
+		return clierr.Validation(
+			"Deleting requires `--yes` in non-interactive or JSON mode.",
+			"Re-run with `--yes` to confirm deletion.",
+		)
+	}
+	if v, _ := rt.mergedEnv("LINEAR_PROMPT_DISABLED"); v == "1" {
+		return clierr.Validation("Deleting requires `--yes` when LINEAR_PROMPT_DISABLED=1.", "")
+	}
+	_, _ = fmt.Fprintf(rt.Stderr, "%s [y/N]: ", prompt)
+	line, _ := bufio.NewReader(rt.Stdin).ReadString('\n')
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return clierr.Validation("Deletion cancelled.", "")
+	}
+	return nil
+}
+
+func openBrowser(rawURL string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", rawURL)
+	case "windows":
+		cmd = exec.Command("cmd", "/c", "start", "", rawURL)
+	default:
+		cmd = exec.Command("xdg-open", rawURL)
+	}
+	if err := cmd.Start(); err != nil {
+		return clierr.Wrap(clierr.InternalError, fmt.Sprintf("Failed to open browser for %s.", rawURL), "", err)
+	}
+	return nil
+}
+
+func decodeRawMap(raw json.RawMessage) map[string]any {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var m map[string]any
+	_ = dec.Decode(&m)
+	return m
+}
+
+func parseIncludeSet(spec string, full bool, allowed []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if full {
+		for _, a := range allowed {
+			out[a] = true
+		}
+		return out, nil
+	}
+	if strings.TrimSpace(spec) == "" {
+		return out, nil
+	}
+	allowedSet := map[string]bool{}
+	for _, a := range allowed {
+		allowedSet[a] = true
+	}
+	for _, part := range strings.Split(spec, ",") {
+		p := strings.ToLower(strings.TrimSpace(part))
+		if p == "" {
+			continue
+		}
+		if !allowedSet[p] {
+			return nil, clierr.Validation(
+				fmt.Sprintf("Unknown `--include` value %q.", p),
+				fmt.Sprintf("Allowed values: %s", strings.Join(allowed, ", ")),
+			)
+		}
+		out[p] = true
+	}
+	return out, nil
+}
+
+func queryExec(ctx context.Context, client *graphql.Client, query string, vars map[string]any) (*graphql.RawResponse, error) {
+	raw, err := client.Do(ctx, graphql.Request{Query: query, Variables: vars})
+	if err != nil {
+		return nil, err
+	}
+	if len(raw.Errors) > 0 {
+		return raw, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+	}
+	return raw, nil
+}
+
+// hasSubfieldError reports whether any GraphQL error occurred inside a nested
+// selection (path length > 1), which means a mutation resolver already ran and
+// non-null error bubbling collapsed `data` to null.
+func hasSubfieldError(errs []graphql.GraphQLErrorItem) bool {
+	for _, e := range errs {
+		if len(e.Path) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// mutationErrorWithoutData translates a GraphQL mutation response with errors
+// and null/missing `data`, preserving `effect: unknown` (exit 7) whenever a
+// nested receipt field failed after the root mutation resolver executed.
+func mutationErrorWithoutData(rt *Runtime, raw *graphql.RawResponse) error {
+	reportOAuthWriteHint(rt)
+	code := graphql.ClassifyErrors(raw)
+	msg := raw.Errors[0].Message
+	if hasSubfieldError(raw.Errors) {
+		rt.recordEffect(clierr.EffectUnknown)
+		return clierr.New(
+			code,
+			msg,
+			"A receipt subfield failed after mutation execution; inspect Linear before retrying.",
+		).WithEffect(clierr.EffectUnknown)
+	}
+	return clierr.New(code, msg, "")
+}
+
+// recordRawMutationEffect inspects a raw `linear api` mutation envelope and
+// records confirmed (`applied`) or ambiguous subfield (`unknown`) effects
+// BEFORE attempting stdout / `--output` / `--spill` emission.
+func recordRawMutationEffect(rt *Runtime, raw *graphql.RawResponse) {
+	if raw == nil {
+		return
+	}
+	if raw.DataNonNil {
+		var dataMap map[string]json.RawMessage
+		if err := raw.DecodeData(&dataMap); err == nil {
+			for _, fieldRaw := range dataMap {
+				if len(fieldRaw) == 0 || string(bytes.TrimSpace(fieldRaw)) == "null" {
+					continue
+				}
+				var obj map[string]any
+				if json.Unmarshal(fieldRaw, &obj) == nil {
+					if ok, has := obj["success"].(bool); has {
+						if ok {
+							rt.recordEffect(clierr.EffectApplied)
+						}
+						continue
+					}
+					rt.recordEffect(clierr.EffectApplied)
+				}
+			}
+		}
+		if len(raw.Errors) > 0 && hasSubfieldError(raw.Errors) && rt.effect == clierr.EffectNone {
+			rt.recordEffect(clierr.EffectUnknown)
+		}
+		return
+	}
+	if hasSubfieldError(raw.Errors) {
+		rt.recordEffect(clierr.EffectUnknown)
+	}
+}
+
+func strField(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+func nestedStr(m map[string]any, keys ...string) string {
+	cur := m
+	for i, k := range keys {
+		if cur == nil {
+			return ""
+		}
+		if i == len(keys)-1 {
+			s, _ := cur[k].(string)
+			return s
+		}
+		next, _ := cur[k].(map[string]any)
+		cur = next
+	}
+	return ""
+}

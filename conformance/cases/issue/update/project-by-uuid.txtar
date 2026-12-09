@@ -7,7 +7,6 @@ A project given by UUID is set directly.
 -- run --
 linear issue update --unprotected ENG-123 --project 1e000000-0000-4000-8000-000000000001
 -- stdout --
-✓ Updated issue ENG-123: Existing issue
-https://linear.app/kadoraba/issue/ENG-123/existing-issue
+Updated ENG-123: Existing issue
 -- state.json --
 {"Issue": [{"identifier": "ENG-123", "project": "1e000000-0000-4000-8000-000000000001"}]}

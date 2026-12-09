@@ -1,0 +1,56 @@
+External editor argv splitting (path with spaces + flags), $VISUAL fallback, and exit 2 on invalid quotes, missing binary, or non-zero exit code.
+-- seed.json --
+{
+  "Issue": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "identifier": "ENG-1",
+      "title": "Editor target",
+      "description": "Before edit"
+    }
+  ]
+}
+-- env --
+!EDITOR
+VISUAL=sh -c 'printf "Edited via VISUAL" > "$2"' _ --flag
+-- run --
+linear issue update ENG-1 --edit
+-- stdout --
+{{*}}ENG-1{{*}}
+-- run --
+linear issue get ENG-1 --json
+-- stdout.json --
+{
+  "data": {"id": "20000000-0000-4000-8000-000000000001", "description": "Edited via VISUAL", "...": true},
+  "...": true
+}
+-- env --
+EDITOR="unterminated
+!VISUAL
+-- run --
+linear issue create --team ENG --title "Bad quote" --edit
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- env --
+EDITOR=nonexistent-linear-editor-bin-xyz
+!VISUAL
+-- run --
+linear issue create --team ENG --title "Missing editor" --edit
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- env --
+EDITOR=sh -c 'exit 7'
+!VISUAL
+-- run --
+linear issue create --team ENG --title "Failing editor" --edit
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --

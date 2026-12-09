@@ -1,0 +1,36 @@
+rate-limit wraps rateLimitStatus and omits the identifier field so API keys are never echoed.
+-- run --
+linear rate-limit --json
+-- stdout.json --
+{
+  "kind": "api",
+  "limits": [
+    {
+      "type": "requests",
+      "allowedAmount": 5000,
+      "remainingAmount": 4999,
+      "requestedAmount": 1,
+      "period": 3600000,
+      "reset": "{{*}}"
+    },
+    {
+      "type": "complexity",
+      "allowedAmount": 250000,
+      "remainingAmount": 249950,
+      "requestedAmount": 50,
+      "period": 3600000,
+      "reset": "{{*}}"
+    }
+  ]
+}
+-- request-count --
+1
+-- requests.json --
+[
+  {
+    "...": true,
+    "operation": "query",
+    "fields": ["rateLimitStatus"],
+    "status": 200
+  }
+]

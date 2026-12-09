@@ -6,12 +6,19 @@ default_install_hook_types = ["pre-commit"]
 repo = "local"
 
 [[repos.hooks]]
+id = "gofmt"
+name = "Go format"
+language = "system"
+entry = "bash -c 'unfmt=$(gofmt -l \"$@\"); if [ -n \"$unfmt\" ]; then printf \"%s\\n\" \"$unfmt\" >&2; exit 1; fi' --"
+files = '\.go$'
+
+[[repos.hooks]]
 id = "deno-fmt"
 name = "Deno format"
 language = "system"
 entry = "mise exec -- deno fmt --check"
 files = '\.(?:[cm]?[jt]sx?|jsonc?|md)$'
-exclude = '^(?:src/__codegen__/|__generated__/|CLAUDE\.md$)'
+exclude = '^CLAUDE\.md$'
 
 [[repos.hooks]]
 id = "markdownlint"

@@ -24,6 +24,8 @@ export interface Step {
   /** expect/send script: run on a pseudo-terminal instead of pipes. */
   tty?: string
   env: Record<string, string>
+  /** Environment variable names to remove from the default child env (`!KEY`). */
+  unsetEnv: string[]
   files: Record<string, string>
   /** JSON merge patches (RFC 7386) for existing workdir files. */
   patches: Record<string, string>
@@ -39,6 +41,9 @@ export interface Step {
   exit: number
   state?: string
   mutations?: string
+  requests?: string
+  requestCount?: string
+  oauth?: string
   noRequests: boolean
   filesAfter: Section[]
 }
@@ -185,11 +190,13 @@ export function parseCase(path: string, name: string, text: string): Case {
     sections,
   }
   let env: Record<string, string> = {}
+  let unsetEnv: string[] = []
   let pending: Omit<
     Step,
     "command" | "argv" | "exit" | "noRequests" | "filesAfter"
   > = {
     env,
+    unsetEnv,
     files: {},
     patches: {},
     executables: [],
@@ -252,13 +259,24 @@ export function parseCase(path: string, name: string, text: string): Case {
         break
       case "env":
         env = { ...env }
+        unsetEnv = [...unsetEnv]
         for (const line of section.content.split("\n")) {
-          if (line.trim() === "") continue
+          const trimmed = line.trim()
+          if (trimmed === "") continue
+          if (trimmed.startsWith("!") && !trimmed.includes("=")) {
+            const key = trimmed.slice(1)
+            delete env[key]
+            if (!unsetEnv.includes(key)) unsetEnv.push(key)
+            continue
+          }
           const eq = line.indexOf("=")
-          if (eq < 0) throw new Error(`${where}: expected KEY=VALUE`)
-          env[line.slice(0, eq)] = line.slice(eq + 1)
+          if (eq < 0) throw new Error(`${where}: expected KEY=VALUE or !KEY`)
+          const key = line.slice(0, eq)
+          unsetEnv = unsetEnv.filter((k) => k !== key)
+          env[key] = line.slice(eq + 1)
         }
         pending.env = env
+        pending.unsetEnv = unsetEnv
         break
       case "faults.json":
         pending.faults = JSON.parse(section.content)
@@ -275,6 +293,7 @@ export function parseCase(path: string, name: string, text: string): Case {
         result.steps.push(step)
         pending = {
           env,
+          unsetEnv,
           files: {},
           patches: {},
           executables: [],
@@ -283,6 +302,7 @@ export function parseCase(path: string, name: string, text: string): Case {
         break
       case "stdout":
       case "stdout.json":
+      case "stdout.jsonl":
         output(section).stdout = section
         break
       case "stderr":
@@ -297,6 +317,15 @@ export function parseCase(path: string, name: string, text: string): Case {
       case "mutations.json":
         expect(section).mutations = section.content
         break
+      case "requests.json":
+        expect(section).requests = section.content
+        break
+      case "request-count":
+        expect(section).requestCount = section.content.trim()
+        break
+      case "oauth.json":
+        expect(section).oauth = section.content
+        break
       case "no-requests":
         expect(section).noRequests = true
         break
@@ -310,6 +339,7 @@ export function parseCase(path: string, name: string, text: string): Case {
       case "readback":
         readback = {
           env,
+          unsetEnv,
           files: {},
           patches: {},
           executables: [],

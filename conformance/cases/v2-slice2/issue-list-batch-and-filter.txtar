@@ -1,0 +1,212 @@
+Issue list batch --id/--id-file reconciliation, moved identifier alias, single --id collection shape, complexity split without partial data, 429 never splits, offline --filter schema check, --limit 0 rejection, issue search rate-limit classification, and issue history.
+-- seed.json --
+{
+  "Issue": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "identifier": "ENG-1",
+      "previousIdentifiers": ["OLD-9"],
+      "title": "Alpha timeout fix",
+      "priority": 2,
+      "createdAt": "2025-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000002",
+      "identifier": "ENG-2",
+      "title": "Beta pagination",
+      "priority": 3,
+      "createdAt": "2025-01-02T00:00:00.000Z"
+    }
+  ],
+  "IssueHistory": [
+    {
+      "id": "21000000-0000-4000-8000-000000000001",
+      "issue": "20000000-0000-4000-8000-000000000001",
+      "fromTitle": "Old alpha",
+      "toTitle": "Alpha timeout fix",
+      "createdAt": "2025-01-01T01:00:00.000Z"
+    }
+  ]
+}
+-- file ids.txt --
+ENG-1
+OLD-9
+ENG-999
+ENG-2
+-- run --
+linear issue list --id ENG-1 --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "resolutions": [
+    {"input": "ENG-1", "status": "found", "id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1"}
+  ],
+  "reconciliation": {"requested": 1, "uniqueFound": 1, "notFound": 0, "duplicates": 0}
+}
+-- run --
+linear issue list --id-file ids.txt --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true},
+    {"id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "resolutions": [
+    {"input": "ENG-1", "status": "found", "id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1"},
+    {"input": "OLD-9", "status": "found", "id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "aliasOf": "ENG-1"},
+    {"input": "ENG-999", "status": "not_found"},
+    {"input": "ENG-2", "status": "found", "id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2"}
+  ],
+  "reconciliation": {"requested": 4, "uniqueFound": 2, "notFound": 1, "duplicates": 1}
+}
+-- faults.json --
+[
+  {
+    "on": "query",
+    "nth": 1,
+    "times": 1,
+    "action": "status",
+    "status": 400,
+    "body": {"errors": [{"message": "Query complexity exceeds maximum allowed."}]}
+  }
+]
+-- run --
+linear issue list --id ENG-1 --id ENG-2 --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true},
+    {"id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "resolutions": [
+    {"input": "ENG-1", "status": "found", "id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1"},
+    {"input": "ENG-2", "status": "found", "id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2"}
+  ],
+  "reconciliation": {"requested": 2, "uniqueFound": 2, "notFound": 0, "duplicates": 0}
+}
+-- request-count --
+3
+-- faults.json --
+[
+  {
+    "on": "query",
+    "times": 5,
+    "action": "status",
+    "status": 429,
+    "headers": {"Retry-After": "120"},
+    "body": {"errors": [{"message": "Rate limit exceeded", "extensions": {"code": "RATELIMITED"}}]}
+  }
+]
+-- run --
+linear issue list --id ENG-1 --id ENG-2 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "RateLimited", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+5
+-- request-count --
+1
+-- run --
+linear issue list --filter '{"noSuchField":{"eq":"x"}}' --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue list --limit 0 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue list --filter '{"priority":{"eq":2}}' --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "priority": 2, "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear issue history ENG-1 --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "21000000-0000-4000-8000-000000000001", "fromTitle": "Old alpha", "toTitle": "Alpha timeout fix", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear issue search "timeout" --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- faults.json --
+[
+  {
+    "on": "query",
+    "times": 4,
+    "action": "status",
+    "status": 200,
+    "body": {"errors": [{"message": "You have exceeded the search rate limit. Please try again later."}]}
+  }
+]
+-- run --
+linear issue search "timeout" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "RateLimited", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+5
+-- file urls.txt --
+https://example.com/objects/123
+not-a-url
+-- run --
+linear issue list --url not-a-url --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue list --url-file urls.txt --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- env --
+!LINEAR_API_KEY
+-- run --
+linear issue list --url not-a-url --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --

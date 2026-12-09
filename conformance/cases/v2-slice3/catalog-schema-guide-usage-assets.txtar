@@ -1,0 +1,142 @@
+Catalog domains (team list/states, user list, label list), offline schema/guide/usage tools, upload (no Authorization on PUT, rejects --spill), and global --output / --spill envelopes.
+-- seed.json --
+{
+  "User": [
+    {
+      "id": "0b000000-0000-4000-8000-000000000003",
+      "name": "Former Member",
+      "displayName": "former",
+      "email": "former@example.test",
+      "active": false,
+      "disableReason": "offboarded",
+      "lastSeen": "2025-01-10T00:00:00.000Z",
+      "createdAt": "2025-01-02T00:00:00.000Z"
+    }
+  ],
+  "IssueLabel": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "name": "bug",
+      "color": "#ff0000",
+      "team": "0c000000-0000-4000-8000-000000000001"
+    }
+  ]
+}
+-- file sample.txt --
+hello upload payload
+-- run --
+linear team list --json
+-- stdout.json --
+{
+  "nodes": [{"key": "P38IT", "...": true}, {"key": "ENG", "...": true}],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear team states ENG --limit 2 --json
+-- stdout.json --
+{
+  "nodes": [
+    {"name": "Duplicate", "type": "duplicate", "position": 5, "color": "#95a2b3", "description": null, "archivedAt": null, "...": true},
+    {"name": "Canceled", "type": "canceled", "position": 4, "color": "#95a2b3", "description": null, "archivedAt": null, "...": true}
+  ],
+  "pageInfo": {"hasNextPage": true, "...": true},
+  "meta": {
+    "organization": {"id": "{{*}}", "...": true},
+    "team": {"key": "ENG", "triageEnabled": false, "defaultIssueState": {"name": "Backlog", "...": true}, "...": true}
+  }
+}
+-- run --
+linear user list --include-disabled --with-teams --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "0b000000-0000-4000-8000-000000000003", "active": false, "disableReason": "offboarded", "lastSeen": "2025-01-10T00:00:00.000Z", "teams": {"nodes": [], "...": true}, "...": true},
+    {"id": "{{*}}", "...": true},
+    {"id": "{{*}}", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear label list --team ENG --json
+-- stdout.json --
+{
+  "nodes": [{"id": "10000000-0000-4000-8000-000000000001", "name": "bug", "...": true}],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear schema type Issue --json
+-- stdout.json --
+{"name": "Issue", "kind": "OBJECT", "...": true}
+-- no-requests --
+-- run --
+linear schema field Query.issues --json
+-- stdout.json --
+{"parentType": "Query", "name": "issues", "...": true}
+-- no-requests --
+-- run --
+linear schema search RateLimitStatus --limit 1 --json
+-- stdout.json --
+{"pattern": "RateLimitStatus", "matches": [{"match": "field", "parentType": "Query", "name": "rateLimitStatus", "...": true}]}
+-- no-requests --
+-- run --
+linear guide --list
+-- stdout --
+{{*}}core{{*}}
+-- no-requests --
+-- run --
+linear guide core --toc
+-- stdout --
+{{*}}
+-- no-requests --
+-- run --
+linear guide core --section "授权与身份" --json
+-- stdout.json --
+{"name": "core", "body": "{{*}}", "...": true}
+-- no-requests --
+-- run --
+linear usage --summary --json
+-- stdout.json --
+{"distribution": "jihuanshe/linear", "contract": 2, "leafCount": 52, "...": true}
+-- no-requests --
+-- run --
+linear version --json --output ver.json
+-- file-after.json ver.json --
+{"distribution": "jihuanshe/linear", "contract": 2, "...": true}
+-- no-requests --
+-- run --
+linear version --json --spill spilldir
+-- stdout.json --
+{"path": "{{*}}", "sha256": "{{*}}", "...": true}
+-- no-requests --
+-- run --
+linear upload sample.txt --spill spilldir --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear upload sample.txt --json
+-- stdout.json --
+{
+  "assetUrl": "https://uploads.linear.app/{{*}}",
+  "filename": "sample.txt",
+  "contentType": "{{*}}",
+  "size": 21,
+  "public": false
+}
+-- requests.json --
+[
+  {"operation": "mutation", "fields": ["fileUpload"], "...": true}
+]
+-- state.json --
+{
+  "Upload": [
+    {"filename": "sample.txt", "received": true, "public": false}
+  ]
+}

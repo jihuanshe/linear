@@ -1,0 +1,63 @@
+Initiative list, get (with hashes and omitted sub-connections), and protected update (exact read-back, status normalization, stale token exit 6).
+-- seed.json --
+{
+  "Initiative": [
+    {
+      "id": "40000000-0000-4000-8000-000000000001",
+      "slugId": "init11111111",
+      "name": "Reliability 2026",
+      "description": "Cut p99 latency",
+      "content": "Initial initiative body",
+      "status": "Planned"
+    }
+  ]
+}
+-- run --
+linear initiative list --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "40000000-0000-4000-8000-000000000001", "slugId": "init11111111", "name": "Reliability 2026", "status": "Planned", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear initiative get init11111111 --json > init-base.json
+-- file-after.json init-base.json --
+{
+  "data": {
+    "id": "40000000-0000-4000-8000-000000000001",
+    "name": "Reliability 2026",
+    "content": "Initial initiative body",
+    "...": true
+  },
+  "meta": {
+    "hashes": {"description": "{{=IDTOK}}", "content": "{{=ICTOK}}"},
+    "omitted": ["projects", "updates", "documents"],
+    "...": true
+  }
+}
+-- run --
+linear initiative update init11111111 --content "Updated initiative body" --if-match content={{ICTOK}} --status active --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "40000000-0000-4000-8000-000000000001", "status": "Active", "...": true},
+  "changes": [
+    {"field": "content", "verdict": "write"},
+    {"field": "status", "verdict": "write"}
+  ],
+  "verification": {"status": "verified"}
+}
+-- run --
+linear initiative update init11111111 --content "Stale edit" --if-match content={{ICTOK}} --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}

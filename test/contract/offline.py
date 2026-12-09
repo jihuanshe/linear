@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
-import sys
+import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from gateway import LinearGateway, operation_kind
 from harness import (
@@ -19,12 +18,14 @@ from harness import (
     Scenario,
     connection,
     equal,
+    request_body,
     require,
 )
 
 QUERY = "query Probe { viewer { id } }"
 MUTATION = 'mutation Probe { issueDelete(id: "disposable-protocol-probe") { success } }'
 PAGES = "query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }"
+REVERSE_PAGES = "query ReversePages($before: String) { picked: teams(last: 1, before: $before) { nodes { id } pageInfo { hasPreviousPage startCursor } } }"
 RATE = {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}
 
 
@@ -45,6 +46,7 @@ def cases(*, include_slow: bool = False) -> list[Case]:
     def discovery(s: Scenario) -> None:
         version = s.run("version", "--json").document()
         equal(version["distribution"], "jihuanshe/linear")
+        equal(version["contract"], 2)
         require(
             isinstance(version["version"], str) and version["version"],
             "missing build version",
@@ -67,7 +69,7 @@ def cases(*, include_slow: bool = False) -> list[Case]:
                 if command["hasSubcommands"]:
                     if "json" in command["outputModes"]:
                         pending.append(
-                            s.run(*public_path.split(), "usage", "--json").document()
+                            s.run("usage", *public_path.split(), "--json").document()
                         )
                     else:
                         s.discovery_gaps.append(public_path)
@@ -76,7 +78,15 @@ def cases(*, include_slow: bool = False) -> list[Case]:
 
     add(
         "navigation.machine-discovery",
-        ("version", "usage", "issue", "project", "document", "issue comment"),
+        (
+            "version",
+            "usage",
+            "issue",
+            "favorite",
+            "project",
+            "document",
+            "issue comment",
+        ),
         discovery,
     )
 
@@ -86,8 +96,11 @@ def cases(*, include_slow: bool = False) -> list[Case]:
             ("auth",),
             ("team",),
             ("issue",),
+            ("favorite",),
             ("project",),
+            ("initiative",),
             ("document",),
+            ("schema",),
             ("issue", "comment"),
         ):
             doc = s.run(*path, "-j").document()
@@ -100,21 +113,22 @@ def cases(*, include_slow: bool = False) -> list[Case]:
     add("navigation.default-domain-json", ("usage",), default_navigation)
 
     def packaged(s: Scenario) -> None:
+        listed = s.run("guide", "--list")
+        equal(listed.code, 0)
+        require(listed.stdout.strip(), "empty guide --list output")
         guides = s.run("guide", "--json").array()
         require(guides, "missing bundled guides")
+        names = {guide["name"] for guide in guides}
+        require("doctor" not in names, "removed doctor guide still bundled")
+        require(
+            "issue-delivery" not in names, "removed issue-delivery guide still bundled"
+        )
         for guide in guides:
             doc = s.run("guide", guide["name"], "--json").document()
             equal(doc["name"], guide["name"])
             require(doc["body"].strip(), "empty embedded guide")
-        recipes = s.run("recipe", "--json").array()
-        require(recipes, "missing bundled recipes")
-        for recipe in recipes:
-            doc = s.run("recipe", recipe["name"], "--json").document()
-            equal(doc["name"], recipe["name"])
-            require(doc["body"].strip(), "empty recipe instructions")
-            equal(s.run("recipe", recipe["name"], "--source").stdout, doc["source"])
 
-    add("packaging.embedded-guides-and-recipes", ("guide", "recipe"), packaged)
+    add("packaging.embedded-guides", ("guide",), packaged)
 
     def help_and_errors(s: Scenario) -> None:
         for args in (("--help",), ("issue", "update", "--help")):
@@ -129,21 +143,6 @@ def cases(*, include_slow: bool = False) -> list[Case]:
             require(r.stderr.strip(), "missing usage diagnostic")
 
     add("navigation.streams-and-exits", ("help", "issue update"), help_and_errors)
-
-    def vcs_identifier(s: Scenario) -> None:
-        subprocess.run(
-            ["git", "init", "--quiet", "--initial-branch=eng-731-handoff"],
-            cwd=s.cwd,
-            env=s.env,
-            check=True,
-            capture_output=True,
-        )
-        r = s.run("issue", "identifier")
-        equal(r.code, 0)
-        equal(r.stdout, "ENG-731\n")
-        equal(r.stderr, "")
-
-    add("local.issue-identifier-from-git", ("issue identifier",), vcs_identifier)
 
     def chunked_request(s: Scenario) -> None:
         def check(server: ProtocolServer) -> None:
@@ -181,123 +180,185 @@ def cases(*, include_slow: bool = False) -> list[Case]:
 
     add("transport.live-batch-guard-before-forwarding", ("api",), guarded_batch)
 
-    if sys.platform == "linux":
-
-        def locked_checkpoint(s: Scenario) -> None:
-            import fcntl
-
-            manifest = s.file(
-                "locked/manifest.json",
-                {
-                    "schemaVersion": 2,
-                    "workspace": "kadoraba",
-                    "issues": [
-                        {
-                            "operation": "update",
-                            "identifier": "00000000-0000-4000-8000-000000000001",
-                            "comments": [{"body": "offline lock boundary"}],
-                        }
-                    ],
+    def batch_flush_before_next_dispatch(s: Scenario) -> None:
+        """Multi-ID batch writes must flush each NDJSON receipt before sending the next mutation."""
+        first_line_seen = threading.Event()
+        flushed_before_second: list[bool] = []
+        mutation_count = 0
+        lock = threading.Lock()
+        issues = {
+            "ENG-1": {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "identifier": "ENG-1",
+                "title": "old-1",
+                "priority": 0,
+                "archivedAt": None,
+                "trashed": None,
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+                "team": {"id": "0c000000-0000-4000-8000-000000000001", "key": "ENG"},
+                "state": {
+                    "id": "0d000000-0000-4000-8000-000000000001",
+                    "name": "Backlog",
+                    "type": "backlog",
                 },
-            )
-            s.file(
-                "locked/manifest.json.checkpoint.json",
-                "invalid ledger must only be read after locking",
-            )
-            lock_path = Path(str(manifest) + ".checkpoint.json.lock")
-            lock_path.touch()
-            organization = {
-                "data": {
-                    "organization": {
-                        "id": "00000000-0000-4000-8000-000000000002",
-                        "urlKey": "kadoraba",
+                "labels": {
+                    "nodes": [],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                },
+            },
+            "ENG-2": {
+                "id": "00000000-0000-4000-8000-000000000002",
+                "identifier": "ENG-2",
+                "title": "old-2",
+                "priority": 0,
+                "archivedAt": None,
+                "trashed": None,
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+                "team": {"id": "0c000000-0000-4000-8000-000000000001", "key": "ENG"},
+                "state": {
+                    "id": "0d000000-0000-4000-8000-000000000001",
+                    "name": "Backlog",
+                    "type": "backlog",
+                },
+                "labels": {
+                    "nodes": [],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                },
+            },
+        }
+        by_id = {v["id"]: v for v in issues.values()}
+        org = {
+            "id": "0a000000-0000-4000-8000-000000000001",
+            "name": "Kadoraba",
+            "urlKey": "kadoraba",
+        }
+
+        class BatchHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *_args: object) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                nonlocal mutation_count
+                body = json.loads(request_body(self))
+                variables = body.get("variables") or {}
+                kind = operation_kind(body)
+                if kind == "mutation":
+                    with lock:
+                        mutation_count += 1
+                        seq = mutation_count
+                    if seq == 2:
+                        flushed_before_second.append(first_line_seen.wait(0.5))
+                    target_id = str(variables.get("id", ""))
+                    rec = issues.get(target_id) or by_id.get(target_id)
+                    if rec is not None:
+                        inp = variables.get("input") or {}
+                        if "priority" in inp:
+                            rec["priority"] = inp["priority"]
+                    resp = {
+                        "data": {
+                            "issueUpdate": {
+                                "success": True,
+                                "issue": rec,
+                            }
+                        }
                     }
-                }
-            }
-            args = [
-                "issue",
-                "apply",
-                "--file",
-                str(manifest),
-                "--confirm-workspace",
-                "kadoraba",
-                "--json",
-            ]
+                else:
+                    target_id = str(variables.get("id", ""))
+                    rec = issues.get(target_id) or by_id.get(target_id)
+                    resp = {"data": {"organization": org, "issue": rec}}
+                payload = json.dumps(resp).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
 
-            def check(server: ProtocolServer) -> None:
-                with lock_path.open("r+b") as held:
-                    fcntl.flock(held, fcntl.LOCK_EX)
-                    process = subprocess.Popen(
-                        [str(s.binary), *args],
-                        cwd=s.cwd,
-                        env=s.env
-                        | {
-                            "LINEAR_API_KEY": "offline-contract-key",
-                            "LINEAR_GRAPHQL_ENDPOINT": server.endpoint,
-                        },
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        start_new_session=True,
-                    )
-                    start = time.monotonic()
-                    try:
-                        observed = False
-                        while time.monotonic() - start < 8 and process.poll() is None:
-                            lines = Path("/proc/locks").read_text().splitlines()
-                            pids = [
-                                int(row.split()[5])
-                                for row in lines
-                                if " -> " in row
-                                and row.split()[6].endswith(
-                                    ":" + str(lock_path.stat().st_ino)
-                                )
-                            ]
-                            for pid in pids:
-                                try:
-                                    observed |= os.getpgid(pid) == process.pid
-                                except ProcessLookupError:
-                                    pass
-                            if observed:
-                                break
-                            time.sleep(0.05)
-                        require(
-                            observed,
-                            "executor did not wait for the held checkpoint lock",
-                        )
-                        # The holder is another actor. The target reached this
-                        # exact lock while the ledger remained unreadable.
-                        require(process.poll() is None, "executor bypassed held lock")
-                        equal(lock_path.stat().st_ino, os.fstat(held.fileno()).st_ino)
-                        fcntl.flock(held, fcntl.LOCK_UN)
-                        stdout, stderr = process.communicate(timeout=20)
-                        result = Result(
-                            args,
-                            process.returncode,
-                            stdout,
-                            stderr,
-                            time.monotonic() - start,
-                        )
-                        s.results.append(result)
-                        result.write(effect="none", success=False)
-                        require(lock_path.exists(), "fixed lock file was removed")
-                        require(
-                            all(
-                                operation_kind(request["body"]) == "query"
-                                for request in server.requests
-                            ),
-                            "mutation dispatched despite invalid locked ledger",
-                        )
-                    finally:
-                        # Fault experiments are offline only; no real mutation
-                        # is ever interrupted to manufacture an unknown result.
-                        if process.poll() is None:
-                            process.kill()
-                            process.communicate()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BatchHandler)
+        server.daemon_threads = True
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
+        thread.start()
+        endpoint = f"http://127.0.0.1:{server.server_port}/graphql"
+        args = [
+            "issue",
+            "update",
+            "ENG-1",
+            "ENG-2",
+            "--priority",
+            "high",
+            "--jsonl",
+        ]
+        lines: list[str] = []
+        stderr_chunks: list[str] = []
+        start = time.monotonic()
+        try:
+            proc = subprocess.Popen(
+                [str(s.binary), *args],
+                cwd=s.cwd,
+                env=s.env
+                | {
+                    "LINEAR_API_KEY": "offline-contract-key",
+                    "LINEAR_GRAPHQL_ENDPOINT": endpoint,
+                },
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
 
-            s.protocol([Reply(organization)], check)
+            def read_stdout() -> None:
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    lines.append(raw_line)
+                    if len(lines) == 1:
+                        first_line_seen.set()
 
-        add("delivery.external-checkpoint-lock", ("issue apply",), locked_checkpoint)
+            def read_stderr() -> None:
+                assert proc.stderr is not None
+                stderr_chunks.append(proc.stderr.read())
+
+            t_out = threading.Thread(target=read_stdout, daemon=True)
+            t_err = threading.Thread(target=read_stderr, daemon=True)
+            t_out.start()
+            t_err.start()
+            try:
+                rc = proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise AssertionError("batch update timed out") from None
+            t_out.join(timeout=2)
+            t_err.join(timeout=2)
+            s.results.append(
+                Result(
+                    args,
+                    rc,
+                    "".join(lines),
+                    "".join(stderr_chunks),
+                    time.monotonic() - start,
+                )
+            )
+            equal(rc, 0)
+            equal(mutation_count, 2)
+            equal(len(lines), 2)
+            receipts = [json.loads(line) for line in lines]
+            equal([r.get("status") for r in receipts], ["completed", "completed"])
+            require(
+                bool(flushed_before_second) and flushed_before_second[0],
+                "first NDJSON batch receipt was not flushed before next mutation dispatch",
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    add(
+        "batch.flush-receipt-before-next-dispatch",
+        ("issue update",),
+        batch_flush_before_next_dispatch,
+    )
 
     invalid = [
         ("mutation-guard", ["api", MUTATION]),
@@ -315,35 +376,58 @@ def cases(*, include_slow: bool = False) -> list[Case]:
             "duplicate-operation",
             ["api", QUERY + " " + QUERY, "--operation-name", "Probe"],
         ),
-        ("invalid-variables", ["api", QUERY, "--variables-json", "["]),
-        ("array-variables", ["api", QUERY, "--variables-json", "[]"]),
-        ("null-variables", ["api", QUERY, "--variables-json", "null"]),
-        ("scalar-variables", ["api", QUERY, "--variables-json", "5"]),
-        ("empty-variables", ["api", QUERY, "--variables-json", ""]),
+        ("invalid-variables", ["api", QUERY, "--vars", "["]),
+        ("array-variables", ["api", QUERY, "--vars", "[]"]),
+        ("null-variables", ["api", QUERY, "--vars", "null"]),
+        ("scalar-variables", ["api", QUERY, "--vars", "5"]),
+        ("empty-variables", ["api", QUERY, "--vars", ""]),
+        ("stdin-mutex-api", ["api", "-", "--vars", "-"]),
         (
-            "mutual-variables",
+            "stdin-mutex-issue",
             [
-                "api",
-                QUERY,
-                "--variables-json",
-                "{}",
-                "--variables-file",
-                "variables.json",
+                "issue",
+                "update",
+                "ENG-1",
+                "--body-file",
+                "-",
+                "--base-file",
+                "-",
+                "--json",
             ],
         ),
         ("mutation-pagination", ["api", MUTATION, "--unprotected", "--paginate"]),
         ("missing-after-definition", ["api", QUERY, "--paginate"]),
         ("required-after", ["api", PAGES.replace("String)", "String!)"), "--paginate"]),
-        (
-            "initial-cursor",
-            ["api", PAGES, "--paginate", "--variables-json", '{"after":"existing"}'],
-        ),
-        ("recipe-conflict", ["recipe", "doctor", "--json", "--source"]),
-        ("recipe-missing-name", ["recipe", "--source", "--json"]),
-        ("unsupported-json-before-write", ["issue", "favorite", "ENG-1", "--json"]),
+        ("unsupported-json-before-write", ["auth", "key", "--json"]),
         (
             "issue-missing-basis",
-            ["issue", "update", "ENG-1", "--title", "new", "--json"],
+            ["issue", "update", "ENG-1", "--body", "new", "--json"],
+        ),
+        (
+            "issue-if-match-and-unprotected",
+            [
+                "issue",
+                "update",
+                "ENG-1",
+                "--body",
+                "new",
+                "--if-match",
+                "description=v2:abc",
+                "--unprotected",
+                "--json",
+            ],
+        ),
+        (
+            "issue-replace-unpaired",
+            ["issue", "update", "ENG-1", "--replace-old", "a", "--json"],
+        ),
+        (
+            "issue-yes-on-non-delete",
+            ["issue", "update", "ENG-1", "--title", "x", "--yes", "--json"],
+        ),
+        (
+            "issue-limit-zero",
+            ["issue", "list", "--limit", "0", "--json"],
         ),
         (
             "issue-label-conflict",
@@ -422,8 +506,8 @@ def cases(*, include_slow: bool = False) -> list[Case]:
                 s.run(
                     "api",
                     "-",
-                    "--variables-file",
-                    str(path),
+                    "--vars",
+                    f"@{path}",
                     stdin=document,
                     endpoint=server.endpoint,
                 ).document(),
@@ -433,20 +517,71 @@ def cases(*, include_slow: bool = False) -> list[Case]:
                 s.run(
                     "api",
                     document,
-                    "--variables-json",
+                    "--vars",
                     json.dumps(variables),
                     endpoint=server.endpoint,
                 ).document(),
                 {"data": {"viewer": {"id": "probe"}}},
             )
-            server.count(2)
+            equal(
+                s.run(
+                    "api",
+                    document,
+                    "--vars",
+                    "-",
+                    stdin=json.dumps(variables),
+                    endpoint=server.endpoint,
+                ).document(),
+                {"data": {"viewer": {"id": "probe"}}},
+            )
+            server.count(3)
             for request in server.requests:
                 equal(request["body"].get("variables"), variables)
                 equal(request["body"]["query"], document)
 
-        s.protocol([Reply(), Reply()], check)
+        s.protocol([Reply(), Reply(), Reply()], check)
 
     add("api.stdin-and-variable-roundtrip", ("api",), api_input)
+
+    def rate_limit_redacts_identifier(s: Scenario) -> None:
+        reply = {
+            "data": {
+                "rateLimitStatus": {
+                    "identifier": "offline-contract-key",
+                    "kind": "api",
+                    "limits": [
+                        {
+                            "type": "requests",
+                            "allowedAmount": 5000,
+                            "remainingAmount": 4999,
+                            "requestedAmount": 1,
+                            "period": 3600000,
+                            "reset": 1796703600000,
+                        }
+                    ],
+                }
+            }
+        }
+
+        def check(server: ProtocolServer) -> None:
+            r = s.run("rate-limit", "--json", endpoint=server.endpoint)
+            doc = r.document()
+            require("identifier" not in doc, "rate-limit exposed identifier field")
+            require(
+                "offline-contract-key" not in r.stdout
+                and "offline-contract-key" not in r.stderr,
+                "rate-limit leaked credential identifier",
+            )
+            equal(doc["kind"], "api")
+            server.count(1)
+
+        s.protocol([Reply(reply)], check)
+
+    add(
+        "rate-limit.redact-identifier",
+        ("rate-limit",),
+        rate_limit_redacts_identifier,
+    )
 
     for status in (429, 502, 503, 504):
 
@@ -545,6 +680,23 @@ def cases(*, include_slow: bool = False) -> list[Case]:
             s.protocol([Reply(envelope, status)], check)
 
         add("transport.preserve-" + name, ("api",), unchanged)
+
+    for status in (307, 308):
+
+        def no_redirect_replay(s: Scenario, status: int = status) -> None:
+            def check(server: ProtocolServer) -> None:
+                server.replies[0] = Reply("", status, {"Location": server.endpoint})
+                r = s.run("api", MUTATION, "--unprotected", endpoint=server.endpoint)
+                require(r.code != 0, f"HTTP {status} redirect succeeded unexpectedly")
+                server.count(1)
+
+            s.protocol([Reply("", status)], check)
+
+        add(
+            f"transport.mutation-no-redirect-replay-{status}",
+            ("api",),
+            no_redirect_replay,
+        )
 
     for status in (429, 503):
 
@@ -668,15 +820,15 @@ def cases(*, include_slow: bool = False) -> list[Case]:
 
     receipts = [
         ("missing-payload", {"data": {}}, "unknown"),
-        ("null-payload", {"data": {"issueLabelCreate": None}}, "unknown"),
-        ("unconfirmed", {"data": {"issueLabelCreate": {"success": False}}}, "unknown"),
+        ("null-payload", {"data": {"documentCreate": None}}, "unknown"),
+        ("unconfirmed", {"data": {"documentCreate": {"success": False}}}, "unknown"),
         (
             "missing-identity",
             {
                 "data": {
-                    "issueLabelCreate": {
+                    "documentCreate": {
                         "success": True,
-                        "issueLabel": {"name": "probe"},
+                        "document": {"title": "probe"},
                     }
                 }
             },
@@ -684,22 +836,22 @@ def cases(*, include_slow: bool = False) -> list[Case]:
         ),
         (
             "null-identity",
-            {"data": {"issueLabelCreate": {"success": True, "issueLabel": None}}},
+            {"data": {"documentCreate": {"success": True, "document": None}}},
             "applied",
         ),
         (
             "partial-confirmation",
             {
                 "data": {
-                    "issueLabelCreate": {
+                    "documentCreate": {
                         "success": True,
-                        "issueLabel": {"id": "00000000-0000-4000-8000-000000000001"},
+                        "document": {"id": "00000000-0000-4000-8000-000000000001"},
                     }
                 },
                 "errors": [
                     {
                         "message": "receipt field unavailable",
-                        "path": ["issueLabelCreate", "issueLabel", "name"],
+                        "path": ["documentCreate", "document", "title"],
                     }
                 ],
             },
@@ -713,12 +865,10 @@ def cases(*, include_slow: bool = False) -> list[Case]:
         ) -> None:
             def check(server: ProtocolServer) -> None:
                 doc = s.run(
-                    "label",
+                    "document",
                     "create",
-                    "--name",
+                    "--title",
                     "probe",
-                    "--color",
-                    "#5E6AD2",
                     "--json",
                     endpoint=server.endpoint,
                 ).write(effect=effect, success=False)
@@ -728,7 +878,7 @@ def cases(*, include_slow: bool = False) -> list[Case]:
 
             s.protocol([Reply(envelope)], check)
 
-        add("receipts." + name, ("label create",), receipt)
+        add("receipts." + name, ("document create",), receipt)
 
     if include_slow:
         for kind, document, effect in (
@@ -790,6 +940,71 @@ def cases(*, include_slow: bool = False) -> list[Case]:
         s.protocol([Reply(first), Reply(second), Reply(third)], check)
 
     add("pagination.all-pages-and-api-shape", ("api",), pagination)
+
+    def resume_and_reverse_pagination(s: Scenario) -> None:
+        def check_resume(server: ProtocolServer) -> None:
+            doc = s.run(
+                "api",
+                PAGES,
+                "--paginate",
+                "--vars",
+                '{"after":"cursor-1"}',
+                endpoint=server.endpoint,
+            ).document()
+            equal(
+                doc["data"]["picked"]["nodes"],
+                [{"id": "two"}, {"id": "three"}],
+            )
+            equal(
+                [r["body"]["variables"]["after"] for r in server.requests],
+                ["cursor-1", "cursor-2"],
+            )
+
+        s.protocol([Reply(second), Reply(third)], check_resume)
+
+        rev_first = {
+            "data": {
+                "picked": {
+                    "nodes": [{"id": "two"}],
+                    "pageInfo": {
+                        "hasPreviousPage": True,
+                        "startCursor": "cursor-2",
+                    },
+                }
+            }
+        }
+        rev_second = {
+            "data": {
+                "picked": {
+                    "nodes": [{"id": "one"}],
+                    "pageInfo": {
+                        "hasPreviousPage": False,
+                        "startCursor": "cursor-1",
+                    },
+                }
+            }
+        }
+
+        def check_reverse(server: ProtocolServer) -> None:
+            doc = s.run(
+                "api", REVERSE_PAGES, "--paginate", endpoint=server.endpoint
+            ).document()
+            equal(
+                doc["data"]["picked"]["nodes"],
+                [{"id": "two"}, {"id": "one"}],
+            )
+            equal(
+                [r["body"]["variables"]["before"] for r in server.requests],
+                [None, "cursor-2"],
+            )
+
+        s.protocol([Reply(rev_first), Reply(rev_second)], check_reverse)
+
+    add(
+        "pagination.reverse-and-resume-after",
+        ("api",),
+        resume_and_reverse_pagination,
+    )
 
     def truncation(s: Scenario) -> None:
         def check(server: ProtocolServer) -> None:

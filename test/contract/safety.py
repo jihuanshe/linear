@@ -240,7 +240,7 @@ def offline_failure_skips_live(binary: Path) -> None:
             "--report",
             str(report),
             "--filter",
-            "^local.issue-identifier-from-git$",
+            "^navigation.streams-and-exits$",
             "--live",
         ]
         # Only the external live connector is isolated; runner.main and the
@@ -292,22 +292,27 @@ def offline_failure_skips_live(binary: Path) -> None:
 def late_creation_receipt(binary: Path) -> None:
     # The external executable fixture times out after dispatch; the production
     # live driver must retain the later receipt and use the real CLI to clean it.
-    label_id = "12345678-1234-1234-1234-123456789abc"
+    issue_id = "12345678-1234-1234-1234-123456789abc"
     prefix = "cli-contract-late-receipt"
-    label = {"id": label_id, "name": prefix, "color": "#112233", "team": None}
+    issue = {
+        "id": issue_id,
+        "identifier": "ENG-99",
+        "title": prefix,
+        "trashed": None,
+    }
     with tempfile.TemporaryDirectory(prefix="linear-safety-late-") as temporary:
         root = Path(temporary)
         candidate = root / "early-create-timeout"
         candidate.write_text(f"""#!{sys.executable}
 import json,os,sys,urllib.request
-if sys.argv[1:3] == ["label", "create"]:
-    body={{"query":"mutation {{ issueLabelCreate(input: {{ name: \\\"{prefix}\\\" }}) {{ success issueLabel {{ id name }} }} }}"}}
+if sys.argv[1:3] == ["issue", "create"]:
+    body={{"query":"mutation {{ issueCreate(input: {{ teamId: \\\"t1\\\", title: \\\"{prefix}\\\" }}) {{ success issue {{ id identifier title }} }} }}"}}
     request=urllib.request.Request(os.environ["LINEAR_GRAPHQL_ENDPOINT"],data=json.dumps(body).encode(),headers={{"Content-Type":"application/json","Authorization":os.environ["LINEAR_API_KEY"]}},method="POST")
     try:
         urllib.request.urlopen(request,timeout=.025).close()
     except TimeoutError:
         print(json.dumps({{"ok":False,"effect":"unknown"}}))
-        sys.exit(1)
+        sys.exit(7)
     sys.exit(2)
 os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:]])
 """)
@@ -319,22 +324,22 @@ os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:]])
                     Reply(
                         {
                             "data": {
-                                "issueLabelCreate": {
+                                "issueCreate": {
                                     "success": True,
-                                    "issueLabel": label,
+                                    "issue": issue,
                                 }
                             }
                         },
                         delay=0.2,
                     ),
-                    Reply({"data": {"issueLabel": label}}),
-                    Reply({"data": {"issueLabelDelete": {"success": True}}}),
+                    Reply({"data": {"issue": issue}}),
+                    Reply({"data": {"issueDelete": {"success": True}}}),
                 ]
             ) as upstream,
             ProtocolServer(
                 [
-                    Reply({"data": {"issueLabel": label}}),
-                    Reply({"data": {"issueLabel": None}}),
+                    Reply({"data": {"issue": issue}}),
+                    Reply({"data": {"issue": dict(issue, trashed=True)}}),
                 ]
             ) as oracle,
         ):
@@ -352,8 +357,16 @@ os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:]])
                 gateway.enable_mutations()
                 run.step(
                     "late-create-receipt",
-                    ["label create"],
-                    lambda: run.create("label", "issueLabel", prefix, name=prefix),
+                    ["issue create"],
+                    lambda: run.create(
+                        "issue",
+                        "issue",
+                        "--team",
+                        "ENG",
+                        "--title",
+                        prefix,
+                        name=prefix,
+                    ),
                 )
 
             with (
@@ -372,7 +385,7 @@ os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:]])
             equal(report["passed"], False)
             equal(report["steps"][0]["passed"], False)
             equal(json.loads(report["processes"][0]["stdout"])["effect"], "unknown")
-            equal([resource["id"] for resource in report["resources"]], [label_id])
+            equal([resource["id"] for resource in report["resources"]], [issue_id])
             require(
                 not any(
                     intent["outcome"] == "unresolved-creation-receipt"
@@ -382,13 +395,82 @@ os.execv({str(binary)!r}, [{str(binary)!r}, *sys.argv[1:]])
             )
             equal(len(report["cleanup"]), 1)
             equal(report["cleanup"][0]["passed"], True)
-            equal(report["cleanup"][0]["state"], "absent")
+            equal(report["cleanup"][0]["state"], "trashed")
             upstream.count(3)
             oracle.count(2)
-            equal(upstream.requests[2]["body"]["variables"]["id"], label_id)
+            equal(upstream.requests[2]["body"]["variables"]["id"], issue_id)
             saved = json.loads(progress.read_text())
             equal(saved["resources"], report["resources"])
             equal(saved["cleanup"], report["cleanup"])
+
+
+def favorite_creation_cleanup(binary: Path) -> None:
+    issue_id = "00000000-0000-4000-8000-000000000012"
+    favorite_id = "00000000-0000-4000-8000-000000000011"
+    favorite = {"id": favorite_id, "issue": {"id": issue_id}}
+    absent = {
+        "errors": [
+            {
+                "message": "Entity not found: Favorite",
+                "path": ["favorite"],
+                "extensions": {"code": "INPUT_ERROR"},
+            }
+        ]
+    }
+    with (
+        ProtocolServer(
+            [Reply({"data": {"favoriteDelete": {"success": True}}})]
+        ) as upstream,
+        LinearGateway(upstream=upstream.endpoint) as gateway,
+        ProtocolServer([]) as oracle,
+    ):
+        run = live.LiveRun(
+            binary, "offline-contract-key", oracle_endpoint=oracle.endpoint
+        )
+        try:
+            issue = {"id": issue_id, "title": run.prefix}
+            oracle.replies.extend(
+                [
+                    Reply({"data": {"favorite": favorite}}),
+                    Reply({"data": {"issue": issue}}),
+                    Reply({"data": {"favorite": favorite}}),
+                    Reply(absent),
+                    Reply({"data": {"issue": dict(issue, trashed=True)}}),
+                ]
+            )
+            run.resources.append({"domain": "issue", "kind": "issue", "id": issue_id})
+            run.requests = [
+                {
+                    "forwarded": True,
+                    "body": {
+                        "query": 'mutation { favoriteCreate(input: { issueId: "fixture" }) { favorite { id } } }'
+                    },
+                    "response": {"data": {"favoriteCreate": {"favorite": favorite}}},
+                }
+            ]
+            run.reconcile_creations(0)
+            gateway.enable_mutations()
+            run.scenario.live_scope = lambda may_write: gateway.command(
+                may_write=may_write
+            )
+            run.cleanup()
+            equal(
+                [
+                    (row["kind"], row["passed"], row["state"])
+                    for row in run.cleanup_results
+                ],
+                [("favorite", True, "absent"), ("issue", True, "trashed")],
+            )
+            equal(upstream.requests[0]["body"]["variables"], {"id": favorite_id})
+            upstream.count(1)
+            oracle.count(5)
+        finally:
+            run.scenario.close()
+
+
+def creation_receipt_cleanup(binary: Path) -> None:
+    late_creation_receipt(binary)
+    favorite_creation_cleanup(binary)
 
 
 def resume_missing_tools(_binary: Path) -> None:
@@ -444,7 +526,7 @@ def main() -> int:
         unexpected_identity_write,
         live_deadlines,
         offline_failure_skips_live,
-        late_creation_receipt,
+        creation_receipt_cleanup,
         resume_missing_tools,
     ):
         error = None

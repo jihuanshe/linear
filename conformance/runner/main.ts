@@ -127,10 +127,13 @@ await Promise.all(
 
 const count = (status: CaseResult["status"]) =>
   results.filter((r) => r.status === status).length
+const liveNotRun = options.live == null ? cases.filter((c) => c.live).length : 0
 console.log(
   `\n${count("pass")} passed, ${count("fail")} failed, ${
     count("gap")
-  } fake gaps, ${count("skip")} skipped (${cases.length} cases, ${jobs} jobs, ${
+  } fake gaps, ${
+    count("skip")
+  } skipped, ${liveNotRun} live-not-run (${cases.length} cases, ${jobs} jobs, ${
     ((performance.now() - started) / 1000).toFixed(1)
   }s)`,
 )

@@ -1,0 +1,243 @@
+package graphql_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jihuanshe/linear/internal/auth"
+	"github.com/jihuanshe/linear/internal/clierr"
+	"github.com/jihuanshe/linear/internal/graphql"
+)
+
+func TestOAuthBaseURLSafetyBoundary(t *testing.T) {
+	if got := auth.OAuthBaseURL("http://127.0.0.1:4321/graphql"); got != "http://127.0.0.1:4321" {
+		t.Fatalf("loopback IP = %q", got)
+	}
+	if got := auth.OAuthBaseURL("http://localhost:8080/graphql"); got != "http://localhost:8080" {
+		t.Fatalf("localhost = %q", got)
+	}
+	if got := auth.OAuthBaseURL("https://proxy.example.com/graphql"); got != "https://api.linear.app" {
+		t.Fatalf("non-loopback proxy must not receive client_secret: got %q", got)
+	}
+}
+
+func TestOAuthSharedRenewalAcrossConcurrentQueries(t *testing.T) {
+	var tokenIssued atomic.Int32
+	var revoked sync.Map
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth/token":
+			n := tokenIssued.Add(1)
+			if n == 2 {
+				time.Sleep(40 * time.Millisecond)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": fmt.Sprintf("tok_%d", n),
+				"token_type":   "Bearer",
+				"scope":        "read",
+			})
+		case "/oauth/revoke":
+			_ = r.ParseForm()
+			tok := r.Form.Get("token")
+			revoked.Store(tok, true)
+			if tok == "tok_1" {
+				// Retired token revocation failure must not fail Close().
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":"invalid token"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case "/graphql":
+			if r.Header.Get("Authorization") == "Bearer tok_1" {
+				w.WriteHeader(401)
+				_, _ = w.Write([]byte(`{"errors":[{"message":"expired","extensions":{"code":"AUTHENTICATION_ERROR"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"viewer":{"id":"u1"}}}`))
+		}
+	}))
+	defer srv.Close()
+
+	session := auth.NewOAuthSession(auth.OAuthConfig{
+		BaseURL:      srv.URL,
+		ClientID:     "cid",
+		ClientSecret: "csec",
+		Scope:        "read",
+	})
+	principal := &auth.Principal{Source: auth.SourceClientCredentials, OAuth: session}
+	client := graphql.NewClient(srv.URL+"/graphql", principal, 5*time.Second, "test", context.Background(), context.Background())
+
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range 4 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			resp, err := client.Do(context.Background(), graphql.Request{Query: "query { viewer { id } }"})
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			if !resp.DataNonNil {
+				errs[idx] = fmt.Errorf("missing data: %s", resp.RawBody)
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("goroutine %d failed: %v", i, err)
+		}
+	}
+	if got := tokenIssued.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 token exchanges (1 initial + 1 shared renewal), got %d", got)
+	}
+	if err := principal.Close(); err != nil {
+		t.Fatalf("Close failed despite active token revoking cleanly: %v", err)
+	}
+	for _, tok := range []string{"tok_1", "tok_2"} {
+		if _, ok := revoked.Load(tok); !ok {
+			t.Fatalf("expected %s to be revoked on Close", tok)
+		}
+	}
+}
+
+func TestOAuthViewerProbeDistinguishesMissingUserFromStaleToken(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		viewerRejected bool
+		wantTokens     int32
+		wantData       bool
+	}{
+		{name: "real missing target user does not renew", viewerRejected: false, wantTokens: 1, wantData: false},
+		{name: "stale app token confirmed by viewer renews", viewerRejected: true, wantTokens: 2, wantData: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var issued atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/oauth/token":
+					n := issued.Add(1)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"access_token": fmt.Sprintf("tok_%d", n),
+						"token_type":   "Bearer",
+					})
+				case "/oauth/revoke":
+					_, _ = w.Write([]byte(`{"success":true}`))
+				case "/graphql":
+					var body struct {
+						Query string `json:"query"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if r.Header.Get("Authorization") == "Bearer tok_1" {
+						if strings.Contains(body.Query, "viewer") {
+							if tc.viewerRejected {
+								w.WriteHeader(400)
+								_, _ = w.Write([]byte(`{"errors":[{"message":"Entity not found: User","extensions":{"code":"INPUT_ERROR"}}]}`))
+							} else {
+								_, _ = w.Write([]byte(`{"data":{"viewer":{"id":"ok"}}}`))
+							}
+							return
+						}
+						w.WriteHeader(400)
+						_, _ = w.Write([]byte(`{"errors":[{"message":"Entity not found: User","extensions":{"code":"INPUT_ERROR"}}]}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"data":{"user":{"id":"u1"}}}`))
+				}
+			}))
+			defer srv.Close()
+
+			session := auth.NewOAuthSession(auth.OAuthConfig{
+				BaseURL: srv.URL, ClientID: "c", ClientSecret: "s", Scope: "read",
+			})
+			client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceClientCredentials, OAuth: session}, 5*time.Second, "test", context.Background(), context.Background())
+			defer func() { _ = session.Close() }()
+
+			resp, err := client.Do(context.Background(), graphql.Request{Query: `query { user(id: "missing") { id } }`})
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if got := issued.Load(); got != tc.wantTokens {
+				t.Fatalf("tokens issued = %d, want %d", got, tc.wantTokens)
+			}
+			if resp.DataNonNil != tc.wantData {
+				t.Fatalf("DataNonNil = %v, want %v", resp.DataNonNil, tc.wantData)
+			}
+		})
+	}
+}
+
+func TestNoRedirectReplayAndDualContextShutdown(t *testing.T) {
+	// 1. 307/308 redirect must NOT replay POST/mutation.
+	for _, code := range []int{307, 308} {
+		var hits atomic.Int32
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Location", srv.URL+"/graphql")
+			w.WriteHeader(code)
+		}))
+		client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceEnv, Authorization: "k"}, 5*time.Second, "test", context.Background(), context.Background())
+		_, err := client.Do(context.Background(), graphql.Request{Query: `mutation { issueDelete(id: "x") { success } }`})
+		srv.Close()
+		if err == nil {
+			t.Fatalf("HTTP %d should fail", code)
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("HTTP %d replayed mutation: hits=%d", code, hits.Load())
+		}
+	}
+
+	// 2. Cancelling dispatchCtx after request starts lets in-flight receipt finish,
+	// while rejecting the next request immediately with signal code 143.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"issueDelete":{"success":true}}}`))
+	}))
+	defer srv.Close()
+
+	dispatchBase, cancelDispatch := context.WithCancel(context.Background())
+	dispatchCtx := graphql.WithSignalCode(dispatchBase, func() int { return 143 })
+	client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceEnv, Authorization: "k"}, 5*time.Second, "test", dispatchCtx, context.Background())
+
+	done := make(chan error, 1)
+	go func() {
+		resp, err := client.Do(context.Background(), graphql.Request{Query: `mutation { issueDelete(id: "x") { success } }`})
+		if err != nil {
+			done <- err
+			return
+		}
+		if !resp.DataNonNil {
+			done <- fmt.Errorf("missing receipt")
+			return
+		}
+		done <- nil
+	}()
+	<-entered
+	cancelDispatch()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("in-flight receipt was aborted by dispatch cancellation: %v", err)
+	}
+	_, err := client.Do(context.Background(), graphql.Request{Query: `query { viewer { id } }`})
+	ce := clierr.As(err)
+	if ce == nil || ce.ExitCode() != 143 {
+		t.Fatalf("expected SIGTERM exit 143 for new dispatch, got %v", err)
+	}
+}

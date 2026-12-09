@@ -1,22 +1,21 @@
-import { assert, assertEquals, assertStringIncludes } from "@std/assert"
+import { assert, assertEquals } from "@std/assert"
 
-// mise.toml is the canonical home of the Deno toolchain version. Release
-// builds repeat it and must follow a bump together.
-const MIRRORS = [
-  ".github/workflows/ship-main.yml",
-]
-
-Deno.test("toolchain version mirrors follow mise.toml", async () => {
+Deno.test("go.mod matches pinned go version in mise.toml", async () => {
   const mise = await Deno.readTextFile("mise.toml")
-  const match = mise.match(/deno = "([^"]+)"/)
-  if (match == null) throw new Error("mise.toml lacks a pinned deno version")
-  for (const file of MIRRORS) {
-    assertStringIncludes(
-      await Deno.readTextFile(file),
-      match[1],
-      `${file} must pin Deno ${match[1]} (canonical home: mise.toml)`,
-    )
+  const miseMatch = mise.match(/^go\s*=\s*"([^"]+)"/m)
+  if (miseMatch == null) {
+    throw new Error("mise.toml lacks a pinned go version")
   }
+  const goMod = await Deno.readTextFile("go.mod")
+  const modMatch = goMod.match(/^go\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)/m)
+  if (modMatch == null) {
+    throw new Error("go.mod lacks a go directive")
+  }
+  assertEquals(
+    modMatch[1],
+    miseMatch[1],
+    `go.mod (${modMatch[1]}) must match mise.toml go = "${miseMatch[1]}"`,
+  )
 })
 
 Deno.test("mise native lock sidecars are tracked", async () => {
@@ -32,8 +31,6 @@ Deno.test("mise native lock sidecars are tracked", async () => {
   const lock = inventory.find(({ lockfile }) => lockfile === "mise.lock")
   assert(lock, "mise.lock is missing from the native lock inventory")
 
-  // Locked installation validates the graph; this source gate checks that
-  // Aube's two native assets exist in a fresh checkout, not unrelated caches.
   for (const { path, graph } of lock.sidecars) {
     assertEquals(graph, "aube", "Add tracking checks for the new graph format")
     const files = ["package.json", "aube-lock.yaml"].map((file) =>
