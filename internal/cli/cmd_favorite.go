@@ -17,9 +17,9 @@ var projectURLRe = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/project
 // FavoriteCmd unifies v1's separate `issue favorite` and `project favorite`
 // domains into 3 leaves (`list`, `add`, `remove`).
 type FavoriteCmd struct {
-	List   FavoriteListCmd   `cmd:"" help:"List favorites (includes createdAt)."`
-	Add    FavoriteAddCmd    `cmd:"" help:"Add one or more issues/projects to favorites (idempotent)."`
-	Remove FavoriteRemoveCmd `cmd:"" help:"Remove one or more issues/projects from favorites (idempotent)."`
+	List   FavoriteListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List favorites (includes createdAt)."`
+	Add    FavoriteAddCmd    `cmd:"" outputs:"text,json,jsonl,quiet" writes:"true" help:"Add one or more issues/projects to favorites (idempotent)."`
+	Remove FavoriteRemoveCmd `cmd:"" outputs:"text,json,jsonl,quiet" writes:"true" help:"Remove one or more issues/projects from favorites (idempotent)."`
 }
 
 func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]map[string]any, PageInfo, error) {
@@ -140,9 +140,6 @@ type FavoriteListCmd struct {
 }
 
 func (c *FavoriteListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	ft, err := validateFavoriteType(c.Type)
 	if err != nil {
 		return err
@@ -194,9 +191,6 @@ type FavoriteAddCmd struct {
 }
 
 func (c *FavoriteAddCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	ft, err := validateFavoriteType(c.Type)
 	if err != nil {
 		return err
@@ -308,9 +302,6 @@ type FavoriteRemoveCmd struct {
 }
 
 func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	ft, err := validateFavoriteType(c.Type)
 	if err != nil {
 		return err

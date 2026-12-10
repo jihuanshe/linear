@@ -56,13 +56,13 @@ func parseIssueIncludeSet(spec string, full bool) (map[string]bool, error) {
 }
 
 type IssueCmd struct {
-	List     IssueListCmd     `cmd:"" help:"List, filter, or batch-read issues by --id/--url."`
-	Get      IssueGetCmd      `cmd:"" help:"Get a single issue by ID, identifier, or URL."`
-	Search   IssueSearchCmd   `cmd:"" help:"Full-text search issues (cross-team by default)."`
-	Create   IssueCreateCmd   `cmd:"" help:"Create a new issue non-interactively (or with --edit)."`
-	Update   IssueUpdateCmd   `cmd:"" help:"Update one issue (protected) or multiple issues (idempotent NDJSON batch)."`
-	Delete   IssueDeleteCmd   `cmd:"" help:"Trash or permanently delete an issue."`
-	Attach   IssueAttachCmd   `cmd:"" help:"Attach a local file (uploaded) or an http(s) URL to an issue."`
+	List     IssueListCmd     `cmd:"" outputs:"text,json,jsonl,quiet" help:"List, filter, or batch-read issues by --id/--url."`
+	Get      IssueGetCmd      `cmd:"" outputs:"text,json,quiet" help:"Get a single issue by ID, identifier, or URL."`
+	Search   IssueSearchCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"Full-text search issues (cross-team by default)."`
+	Create   IssueCreateCmd   `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Create a new issue non-interactively (or with --edit)."`
+	Update   IssueUpdateCmd   `cmd:"" outputs:"text,json,jsonl,quiet" writes:"true" help:"Update one issue (protected) or multiple issues (idempotent NDJSON batch)."`
+	Delete   IssueDeleteCmd   `cmd:"" outputs:"text,json,quiet" writes:"true" interactive:"true" help:"Trash or permanently delete an issue."`
+	Attach   IssueAttachCmd   `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Attach a local file (uploaded) or an http(s) URL to an issue."`
 	Comment  IssueCommentCmd  `cmd:"" help:"Manage issue comments."`
 	Relation IssueRelationCmd `cmd:"" help:"Manage issue relations."`
 }
@@ -373,9 +373,6 @@ func (s *issueSnapshot) descriptionToken() string {
 }
 
 func (c *IssueGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if strings.TrimSpace(c.ID) == "" {
 		return clierr.Validation("Issue identifier must not be empty.", "")
 	}
@@ -663,9 +660,6 @@ const issueUpdateMutation = `mutation UpdateIssue($id: String!, $input: IssueUpd
 }`
 
 func (c *IssueUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	if len(c.IDs) == 0 {
 		return clierr.Validation("At least one issue identifier is required.", "")
 	}

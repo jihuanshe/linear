@@ -166,8 +166,8 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
 }
 
 // TestCanonicalLeafCountAndMetadataParity asserts SPEC.md section 2:
-// exact 45 total leaves (44 excluding `usage`), 1:1 parity with
-// canonicalCapabilities, and zero `<domain> usage` subcommands.
+// exact 45 total leaves (44 excluding `usage`), valid `outputs` tags on every
+// leaf, and zero `<domain> usage` subcommands.
 func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	root := &Root{}
 	p, err := kong.New(root, kong.Name("linear"))
@@ -186,22 +186,28 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	if len(publicLeaves) != 44 {
 		t.Fatalf("expected 44 leaves excluding usage, got %d", len(publicLeaves))
 	}
-	liveSet := make(map[string]bool, len(allLeaves))
 	for _, lf := range allLeaves {
-		cp := strField(lf, "path")
-		liveSet[cp] = true
-		if cp != "linear usage" && strings.HasSuffix(cp, " usage") {
+		if cp := strField(lf, "path"); cp != "linear usage" && strings.HasSuffix(cp, " usage") {
 			t.Errorf("unexpected domain-level usage subcommand: %s", cp)
 		}
-		if _, ok := canonicalCapabilities[cp]; !ok {
-			t.Errorf("live leaf %q missing from canonicalCapabilities", cp)
+	}
+	// Every leaf declares its output modes on its Kong command field.
+	var checkLeaves func(n *kong.Node)
+	checkLeaves = func(n *kong.Node) {
+		if subs := visibleSubcommands(n); len(subs) > 0 || n.Type != kong.CommandNode {
+			for _, ch := range n.Children {
+				checkLeaves(ch)
+			}
+			return
+		}
+		modes := leafCapability(n).OutputModes
+		for _, m := range modes {
+			if !slices.Contains([]string{"text", "json", "jsonl", "raw", "quiet"}, m) {
+				t.Errorf("%s: invalid output mode %q in `outputs` tag", nodePath(n), m)
+			}
 		}
 	}
-	for cp := range canonicalCapabilities {
-		if !liveSet[cp] {
-			t.Errorf("canonicalCapabilities entry %q does not exist in live Kong tree", cp)
-		}
-	}
+	checkLeaves(p.Model.Node)
 
 	// Verify `linear usage --summary --json` reports 44 leaves and examples.
 	var out, errBuf bytes.Buffer

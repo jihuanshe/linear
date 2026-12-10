@@ -69,9 +69,6 @@ const issueCreateMutation = `mutation CreateIssue($input: IssueCreateInput!) {
 }`
 
 func (c *IssueCreateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if strings.TrimSpace(c.Title) == "" {
 		return clierr.Validation("`--title` must not be empty.", "")
 	}
@@ -269,9 +266,6 @@ const issueDeleteMutation = `mutation DeleteIssue($id: String!, $permanentlyDele
 }`
 
 func (c *IssueDeleteCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if err := confirmDelete(rt, c.Yes, fmt.Sprintf("Delete issue %s?", c.ID)); err != nil {
 		return err
 	}
@@ -326,9 +320,6 @@ type IssueAttachCmd struct {
 }
 
 func (c *IssueAttachCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if u, err := url.Parse(c.Target); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		if u.Host == "" {
 			return clierr.Validation(fmt.Sprintf("Invalid URL %q: missing host.", c.Target), "")
@@ -485,11 +476,11 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 // issue comment (5 leaves: get, add, update, delete, resolve)
 
 type IssueCommentCmd struct {
-	Get     CommentGetCmd     `cmd:"" help:"Get a single comment with meta.hashes.body."`
-	Add     CommentAddCmd     `cmd:"" help:"Add a comment or thread reply to an issue."`
-	Update  CommentUpdateCmd  `cmd:"" help:"Update a comment body with write protection."`
-	Delete  CommentDeleteCmd  `cmd:"" help:"Delete a comment."`
-	Resolve CommentResolveCmd `cmd:"" help:"Resolve a root comment thread, or reopen it with --reopen."`
+	Get     CommentGetCmd     `cmd:"" outputs:"text,json,quiet" help:"Get a single comment with meta.hashes.body."`
+	Add     CommentAddCmd     `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Add a comment or thread reply to an issue."`
+	Update  CommentUpdateCmd  `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update a comment body with write protection."`
+	Delete  CommentDeleteCmd  `cmd:"" outputs:"text,json,quiet" writes:"true" interactive:"true" help:"Delete a comment."`
+	Resolve CommentResolveCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Resolve a root comment thread, or reopen it with --reopen."`
 }
 
 type commentSnap struct {
@@ -566,9 +557,6 @@ type CommentGetCmd struct {
 }
 
 func (c *CommentGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
@@ -612,9 +600,6 @@ type CommentAddCmd struct {
 }
 
 func (c *CommentAddCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasBody := rt.flagSet("body")
 	hasBodyFile := rt.flagSet("body-file")
 	if hasBodyFile && c.BodyFile == "-" {
@@ -690,9 +675,6 @@ type CommentUpdateCmd struct {
 }
 
 func (c *CommentUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasBody := rt.flagSet("body")
 	hasBodyFile := rt.flagSet("body-file")
 	hasRepOld := rt.flagSet("replace-old")
@@ -879,9 +861,6 @@ type CommentDeleteCmd struct {
 }
 
 func (c *CommentDeleteCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if err := confirmDelete(rt, c.Yes, fmt.Sprintf("Delete comment %s?", c.ID)); err != nil {
 		return err
 	}
@@ -914,9 +893,6 @@ type CommentResolveCmd struct {
 }
 
 func (c *CommentResolveCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasResolving := rt.flagSet("resolving-comment")
 	if c.Reopen {
 		if hasResolving {
@@ -1107,8 +1083,8 @@ func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, 
 // issue relation (3 leaves: list, add, delete)
 
 type IssueRelationCmd struct {
-	Add    RelationAddCmd    `cmd:"" help:"Add a typed relation between two issues (idempotent)."`
-	Delete RelationDeleteCmd `cmd:"" help:"Delete a typed relation between two issues (idempotent)."`
+	Add    RelationAddCmd    `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Add a typed relation between two issues (idempotent)."`
+	Delete RelationDeleteCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Delete a typed relation between two issues (idempotent)."`
 }
 
 type relationEdge struct {
@@ -1217,9 +1193,6 @@ type RelationAddCmd struct {
 }
 
 func (c *RelationAddCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	apiType, flipped, err := normalizeRelationType(c.Type)
 	if err != nil {
 		return err
@@ -1294,9 +1267,6 @@ type RelationDeleteCmd struct {
 }
 
 func (c *RelationDeleteCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	apiType, flipped, err := normalizeRelationType(c.Type)
 	if err != nil {
 		return err

@@ -10,8 +10,8 @@ import (
 )
 
 type TeamCmd struct {
-	List   TeamListCmd   `cmd:"" help:"List teams."`
-	States TeamStatesCmd `cmd:"" help:"List workflow states for a team."`
+	List   TeamListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List teams."`
+	States TeamStatesCmd `cmd:"" outputs:"text,json,jsonl,quiet" help:"List workflow states for a team."`
 }
 
 type TeamListCmd struct {
@@ -32,9 +32,6 @@ const teamListQuery = `query ListTeams($first: Int, $after: String, $includeArch
 }`
 
 func (c *TeamListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -105,9 +102,6 @@ const teamStatesQuery = `query TeamStates($id: String!, $first: Int, $after: Str
 }`
 
 func (c *TeamStatesCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -156,7 +150,7 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 }
 
 type UserCmd struct {
-	List UserListCmd `cmd:"" help:"List workspace users."`
+	List UserListCmd `cmd:"" outputs:"text,json,jsonl,quiet" help:"List workspace users."`
 }
 
 type UserListCmd struct {
@@ -167,9 +161,6 @@ type UserListCmd struct {
 }
 
 func (c *UserListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -229,7 +220,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 }
 
 type LabelCmd struct {
-	List LabelListCmd `cmd:"" help:"List issue labels."`
+	List LabelListCmd `cmd:"" outputs:"text,json,jsonl,quiet" help:"List issue labels."`
 }
 
 type LabelListCmd struct {
@@ -252,9 +243,6 @@ const labelListQuery = `query ListLabels($first: Int, $after: String, $includeAr
 }`
 
 func (c *LabelListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err

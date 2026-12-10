@@ -15,9 +15,9 @@ import (
 )
 
 type InitiativeCmd struct {
-	List   InitiativeListCmd   `cmd:"" help:"List initiatives."`
-	Get    InitiativeGetCmd    `cmd:"" help:"Get a single initiative by ID or slug."`
-	Update InitiativeUpdateCmd `cmd:"" help:"Update an initiative with observed-value protection."`
+	List   InitiativeListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List initiatives."`
+	Get    InitiativeGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single initiative by ID or slug."`
+	Update InitiativeUpdateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update an initiative with observed-value protection."`
 }
 
 type InitiativeListCmd struct {
@@ -57,9 +57,6 @@ const initiativeListQuery = `query ListInitiatives($first: Int, $after: String, 
 }`
 
 func (c *InitiativeListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -131,9 +128,6 @@ type InitiativeGetCmd struct {
 }
 
 func (c *InitiativeGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	inc, err := parseIncludeSet(c.Include, c.Full, initiativeIncludeAllowed)
 	if err != nil {
 		return err
@@ -358,9 +352,6 @@ const initiativeUpdateMutation = `mutation UpdateInitiative($id: String!, $input
 }`
 
 func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasName := rt.flagSet("name")
 	hasDesc := rt.flagSet("description")
 	hasDescFile := rt.flagSet("description-file")

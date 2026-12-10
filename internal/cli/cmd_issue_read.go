@@ -222,9 +222,6 @@ type IssueListCmd struct {
 }
 
 func (c *IssueListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	hasIDFile := rt.flagSet("id-file")
 	hasURLFile := rt.flagSet("url-file")
 	hasFilter := rt.flagSet("filter")
@@ -973,9 +970,6 @@ const issueSearchQuery = `query SearchIssues($term: String!, $filter: IssueFilte
 }`
 
 func (c *IssueSearchCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	if strings.TrimSpace(c.Query) == "" {
 		return clierr.Validation("Search query must not be empty.", "")
 	}

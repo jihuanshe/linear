@@ -49,9 +49,6 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 	case hasSearch:
 		return c.search(rt)
 	case hasRef:
-		if err := requireSupportedOutput(rt, true, false, false); err != nil {
-			return err
-		}
 		info := schemautil.TypeInfo
 		if strings.Contains(*c.Ref, ".") {
 			info = schemautil.FieldInfo
@@ -69,6 +66,7 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 }
 
 func (c *SchemaCmd) dump(rt *Runtime) error {
+	// The whole SDL is raw text only; type/field lookups and --search also offer --json.
 	if err := requireSupportedOutput(rt, false, false, false); err != nil {
 		return err
 	}
@@ -76,9 +74,6 @@ func (c *SchemaCmd) dump(rt *Runtime) error {
 }
 
 func (c *SchemaCmd) search(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	if c.Limit <= 0 {
 		return clierr.Validation("`--limit` must be a positive integer.", "")
 	}
@@ -239,9 +234,6 @@ func extractMarkdownSection(body, target string) (string, bool) {
 }
 
 func (c *GuideCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	guides, err := loadBundledGuides()
 	if err != nil {
 		return err
@@ -320,66 +312,14 @@ type cmdCapability struct {
 	OutputModes []string
 }
 
-// canonicalCapabilities defines machine-readable capability metadata for all
-// 53 canonical leaves in SPEC.md section 2. cli_test.go asserts 1:1 parity
-// between this map and the live Kong command tree.
-var canonicalCapabilities = map[string]cmdCapability{
-	// issue (7)
-	"linear issue list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue get":    {false, false, []string{"text", "json", "quiet"}},
-	"linear issue search": {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue create": {true, false, []string{"text", "json", "quiet"}},
-	"linear issue update": {true, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue delete": {true, true, []string{"text", "json", "quiet"}},
-	"linear issue attach": {true, false, []string{"text", "json", "quiet"}},
-	// issue comment (5)
-	"linear issue comment get":     {false, false, []string{"text", "json", "quiet"}},
-	"linear issue comment add":     {true, false, []string{"text", "json", "quiet"}},
-	"linear issue comment update":  {true, false, []string{"text", "json", "quiet"}},
-	"linear issue comment delete":  {true, true, []string{"text", "json", "quiet"}},
-	"linear issue comment resolve": {true, false, []string{"text", "json", "quiet"}},
-	// issue relation (2)
-	"linear issue relation add":    {true, false, []string{"text", "json", "quiet"}},
-	"linear issue relation delete": {true, false, []string{"text", "json", "quiet"}},
-	// favorite (3)
-	"linear favorite list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear favorite add":    {true, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear favorite remove": {true, false, []string{"text", "json", "jsonl", "quiet"}},
-	// project (3)
-	"linear project list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear project get":    {false, false, []string{"text", "json", "quiet"}},
-	"linear project update": {true, false, []string{"text", "json", "quiet"}},
-	// initiative (3)
-	"linear initiative list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear initiative get":    {false, false, []string{"text", "json", "quiet"}},
-	"linear initiative update": {true, false, []string{"text", "json", "quiet"}},
-	// document (4)
-	"linear document list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear document get":    {false, false, []string{"text", "json", "quiet"}},
-	"linear document create": {true, false, []string{"text", "json", "quiet"}},
-	"linear document update": {true, false, []string{"text", "json", "quiet"}},
-	// team, user, label (4)
-	"linear team list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear team states": {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear user list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear label list":  {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	// auth (6)
-	"linear auth login":   {false, true, []string{"text", "json", "quiet"}},
-	"linear auth logout":  {false, false, []string{"text", "json", "quiet"}},
-	"linear auth list":    {false, false, []string{"text", "json", "quiet"}},
-	"linear auth default": {false, false, []string{"text", "json", "quiet"}},
-	"linear auth whoami":  {false, false, []string{"text", "json"}},
-	"linear auth key":     {false, false, []string{"raw", "quiet"}},
-	// schema (1)
-	"linear schema": {false, false, []string{"raw", "text", "json"}},
-	// top-level tools (7)
-	"linear api":        {false, false, []string{"json"}},
-	"linear guide":      {false, false, []string{"text", "json"}},
-	"linear usage":      {false, false, []string{"text", "json"}},
-	"linear upload":     {true, false, []string{"text", "json", "quiet"}},
-	"linear download":   {false, false, []string{"text", "json", "quiet"}},
-	"linear version":    {false, false, []string{"text", "json"}},
-	"linear rate-limit": {false, false, []string{"text", "json"}},
+// leafCapability reads a leaf command's capability metadata from the struct tag
+// on its Kong command field (`outputs`, `writes`, `interactive`).
+func leafCapability(n *kong.Node) cmdCapability {
+	return cmdCapability{
+		Writes:      n.Tag.Get("writes") == "true",
+		Interactive: n.Tag.Get("interactive") == "true",
+		OutputModes: strings.Split(n.Tag.Get("outputs"), ","),
+	}
 }
 
 func nodePath(n *kong.Node) string {
@@ -406,10 +346,7 @@ func visibleSubcommands(n *kong.Node) []*kong.Node {
 func aggregateCapability(n *kong.Node) cmdCapability {
 	subs := visibleSubcommands(n)
 	if len(subs) == 0 {
-		if capMeta, ok := canonicalCapabilities[nodePath(n)]; ok {
-			return capMeta
-		}
-		return cmdCapability{OutputModes: []string{"text", "json"}}
+		return leafCapability(n)
 	}
 	var writes, interactive bool
 	for _, ch := range subs {
@@ -507,9 +444,6 @@ type UsageCmd struct {
 }
 
 func (c *UsageCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	if rt.KongApp == nil {
 		return clierr.New(clierr.InternalError, "Command tree metadata unavailable.", "")
 	}
@@ -714,9 +648,6 @@ type UploadCmd struct {
 }
 
 func (c *UploadCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	// Reject `--output` / `--spill` before creating a presigned upload slot.
 	if rt.Root.Output != "" || rt.Root.Spill != "" {
 		return clierr.Validation(
@@ -770,9 +701,6 @@ func isTrustedLinearAssetURL(u *url.URL) bool {
 }
 
 func (c *DownloadCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if rt.Root.Spill != "" {
 		return clierr.Validation("Use `-o`/`--output <path>` instead of `--spill` for `linear download`.", "")
 	}

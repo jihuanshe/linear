@@ -17,9 +17,9 @@ import (
 )
 
 type ProjectCmd struct {
-	List   ProjectListCmd   `cmd:"" help:"List projects."`
-	Get    ProjectGetCmd    `cmd:"" help:"Get a single project by ID, slug, or URL."`
-	Update ProjectUpdateCmd `cmd:"" help:"Update a project with observed-value protection."`
+	List   ProjectListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List projects."`
+	Get    ProjectGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single project by ID, slug, or URL."`
+	Update ProjectUpdateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update a project with observed-value protection."`
 }
 
 type ProjectListCmd struct {
@@ -48,9 +48,6 @@ const projectListQuery = `query ListProjects($first: Int, $after: String, $inclu
 }`
 
 func (c *ProjectListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -147,9 +144,6 @@ func parseProjectRef(ref string) (id string, workspace string) {
 }
 
 func (c *ProjectGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	inc, err := parseIncludeSet(c.Include, c.Full, projectIncludeAllowed)
 	if err != nil {
 		return err
@@ -607,9 +601,6 @@ const projectRemoveLabelMutation = `mutation ProjectRemoveLabel($id: String!, $l
 }`
 
 func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasName := rt.flagSet("name")
 	hasDesc := rt.flagSet("description")
 	hasDescFile := rt.flagSet("description-file")

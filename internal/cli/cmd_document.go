@@ -15,10 +15,10 @@ import (
 )
 
 type DocumentCmd struct {
-	List   DocumentListCmd   `cmd:"" help:"List documents."`
-	Get    DocumentGetCmd    `cmd:"" help:"Get a single document by ID or slug."`
-	Create DocumentCreateCmd `cmd:"" help:"Create a document."`
-	Update DocumentUpdateCmd `cmd:"" help:"Update a document with inline-comment anchor guard."`
+	List   DocumentListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List documents."`
+	Get    DocumentGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single document by ID or slug."`
+	Create DocumentCreateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Create a document."`
+	Update DocumentUpdateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update a document with inline-comment anchor guard."`
 }
 
 type DocumentListCmd struct {
@@ -45,9 +45,6 @@ const documentListQuery = `query ListDocuments($first: Int, $after: String, $inc
 }`
 
 func (c *DocumentListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -129,9 +126,6 @@ type DocumentGetCmd struct {
 }
 
 func (c *DocumentGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	inc, err := parseIncludeSet(c.Include, c.Full, documentIncludeAllowed)
 	if err != nil {
 		return err
@@ -259,9 +253,6 @@ const documentCreateMutation = `mutation CreateDocument($input: DocumentCreateIn
 }`
 
 func (c *DocumentCreateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if strings.TrimSpace(c.Title) == "" {
 		return clierr.Validation("`--title` must not be empty.", "")
 	}
@@ -476,9 +467,6 @@ const documentUpdateMutation = `mutation UpdateDocument($id: String!, $input: Do
 }`
 
 func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasTitle := rt.flagSet("title")
 	hasBody := rt.flagSet("body")
 	hasBodyFile := rt.flagSet("body-file")

@@ -23,9 +23,6 @@ import (
 type VersionCmd struct{}
 
 func (c *VersionCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	if rt.Root.JSON {
 		payload := map[string]any{
 			"distribution": Distribution,
@@ -65,9 +62,6 @@ const rateLimitQuery = `query RateLimitStatus {
 }`
 
 func (c *RateLimitCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
@@ -114,12 +108,12 @@ func (c *RateLimitCmd) Run(rt *Runtime) error {
 // auth
 
 type AuthCmd struct {
-	Login   AuthLoginCmd   `cmd:"" help:"Save a Linear API key or OAuth token for a workspace."`
-	Logout  AuthLogoutCmd  `cmd:"" help:"Remove saved local credentials for a workspace."`
-	List    AuthListCmd    `cmd:"" help:"List locally configured workspaces without reading secrets."`
-	Default AuthDefaultCmd `cmd:"" help:"Set the default saved workspace."`
-	Whoami  AuthWhoamiCmd  `cmd:"" help:"Inspect the active authenticated identity and workspace."`
-	Key     AuthKeyCmd     `cmd:"" help:"Print the active saved or environment credential verbatim."`
+	Login   AuthLoginCmd   `cmd:"" outputs:"text,json,quiet" interactive:"true" help:"Save a Linear API key or OAuth token for a workspace."`
+	Logout  AuthLogoutCmd  `cmd:"" outputs:"text,json,quiet" help:"Remove saved local credentials for a workspace."`
+	List    AuthListCmd    `cmd:"" outputs:"text,json,quiet" help:"List locally configured workspaces without reading secrets."`
+	Default AuthDefaultCmd `cmd:"" outputs:"text,json,quiet" help:"Set the default saved workspace."`
+	Whoami  AuthWhoamiCmd  `cmd:"" outputs:"text,json" help:"Inspect the active authenticated identity and workspace."`
+	Key     AuthKeyCmd     `cmd:"" outputs:"raw,quiet" help:"Print the active saved or environment credential verbatim."`
 }
 
 const whoamiQuery = `query Whoami {
@@ -142,9 +136,6 @@ const whoamiQuery = `query Whoami {
 type AuthWhoamiCmd struct{}
 
 func (c *AuthWhoamiCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
@@ -198,9 +189,6 @@ func (c *AuthWhoamiCmd) Run(rt *Runtime) error {
 type AuthKeyCmd struct{}
 
 func (c *AuthKeyCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, false, false, true); err != nil {
-		return err
-	}
 	if rt.Root.Output != "" || rt.Root.Spill != "" {
 		return clierr.Validation(
 			"`auth key` cannot write credentials via `--output` or `--spill`.",
@@ -218,9 +206,6 @@ func (c *AuthKeyCmd) Run(rt *Runtime) error {
 type AuthListCmd struct{}
 
 func (c *AuthListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before inspecting saved credentials.")
@@ -267,9 +252,6 @@ type AuthDefaultCmd struct {
 }
 
 func (c *AuthDefaultCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before changing default workspace.")
@@ -298,9 +280,6 @@ type AuthLogoutCmd struct {
 }
 
 func (c *AuthLogoutCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before logging out.")
@@ -372,9 +351,6 @@ type AuthLoginCmd struct {
 }
 
 func (c *AuthLoginCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if !c.KeyStdin {
 		return clierr.Validation(
 			"Non-interactive `auth login` requires `--key-stdin`.",
@@ -479,9 +455,6 @@ type APICmd struct {
 }
 
 func (c *APICmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	hasDoc := hasPositionalArgAfter(rt.Args, "api")
 	if !hasDoc {
 		return clierr.Validation("Missing GraphQL document argument.", "Pass a GraphQL query string or `-` to read from stdin.")
