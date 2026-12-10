@@ -144,7 +144,7 @@ func fetchIssueSnapshot(ctx context.Context, client *graphql.Client, idOrKey str
 	// Read every label page so membership checks and read-back see the full set.
 	if rec.Labels.PageInfo.HasNextPage {
 		node := decodeRawMap(env.Issue)
-		if err := hydrateIssueConnections(ctx, client, node, nil); err != nil {
+		if err := hydrateIssueConnections(ctx, client, rec.ID, node, nil); err != nil {
 			return nil, err
 		}
 		labels, _ := json.Marshal(node["labels"])
@@ -242,7 +242,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	}
 	snap := &issueSnapshot{Org: env.Organization, Fields: pm, Record: rec}
 	dataObj := decodeRawMap(env.Issue)
-	if err := hydrateIssueConnections(rt.InflightCtx, client, dataObj, inc); err != nil {
+	if err := hydrateIssueConnections(rt.InflightCtx, client, rec.ID, dataObj, inc); err != nil {
 		return err
 	}
 
@@ -284,15 +284,9 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		parent = rec.Parent.Identifier
 	}
 	var labelNames []string
-	if lm, ok := dataObj["labels"].(map[string]any); ok {
-		if nodes, ok := lm["nodes"].([]any); ok {
-			for _, rawN := range nodes {
-				if nm, ok := rawN.(map[string]any); ok {
-					if name := strField(nm, "name"); name != "" {
-						labelNames = append(labelNames, name)
-					}
-				}
-			}
+	for _, l := range viewOf[issueRecord](dataObj).Labels.Nodes {
+		if l.Name != "" {
+			labelNames = append(labelNames, l.Name)
 		}
 	}
 	if len(labelNames) == 0 {
@@ -341,34 +335,41 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	}
 	st.RenderCard(rt.Stdout, fmt.Sprintf("%s  %s", rec.Identifier, rec.Title), rec.URL, fields, body)
 	renderIncludedSections(st, rt.Stdout, dataObj, inc, []includedSection{
-		{key: "comments", connField: "comments", title: "Comments", headers: []string{"ID", "AUTHOR", "CREATED", "BODY"}, maxWidths: []int{36, 20, 20, 60}, row: func(_ ui.Style, n map[string]any) []string {
-			author := nestedStr(n, "user", "name")
+		{key: "comments", connField: "comments", title: "Comments", headers: []string{"ID", "AUTHOR", "CREATED", "BODY"}, maxWidths: []int{36, 20, 20, 60}, row: func(_ ui.Style, m map[string]any) []string {
+			n := viewOf[linearNode](m)
+			author := n.User.Name
 			if author == "" {
-				author = nestedStr(n, "botActor", "name")
+				author = n.BotActor.Name
 			}
-			return []string{strField(n, "id"), author, strField(n, "createdAt"), strings.SplitN(strField(n, "body"), "\n", 2)[0]}
+			return []string{n.ID, author, n.CreatedAt, strings.SplitN(n.Body, "\n", 2)[0]}
 		}},
-		{key: "relations", connField: "relations", title: "Relations", headers: []string{"TYPE", "TARGET", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(_ ui.Style, n map[string]any) []string {
-			return []string{strField(n, "type"), nestedStr(n, "relatedIssue", "identifier"), nestedStr(n, "relatedIssue", "title")}
+		{key: "relations", connField: "relations", title: "Relations", headers: []string{"TYPE", "TARGET", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(_ ui.Style, m map[string]any) []string {
+			n := viewOf[linearNode](m)
+			return []string{n.Type, n.RelatedIssue.Identifier, n.RelatedIssue.Title}
 		}},
-		{key: "relations", connField: "inverseRelations", title: "Inverse Relations", headers: []string{"TYPE", "SOURCE", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(_ ui.Style, n map[string]any) []string {
-			return []string{strField(n, "type"), nestedStr(n, "issue", "identifier"), nestedStr(n, "issue", "title")}
+		{key: "relations", connField: "inverseRelations", title: "Inverse Relations", headers: []string{"TYPE", "SOURCE", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(_ ui.Style, m map[string]any) []string {
+			n := viewOf[linearNode](m)
+			return []string{n.Type, n.Issue.Identifier, n.Issue.Title}
 		}},
-		{key: "children", connField: "children", title: "Sub-issues", headers: []string{"ID", "STATE", "TITLE"}, maxWidths: []int{14, 16, 60}, row: func(_ ui.Style, n map[string]any) []string {
-			return []string{strField(n, "identifier"), nestedStr(n, "state", "name"), strField(n, "title")}
+		{key: "children", connField: "children", title: "Sub-issues", headers: []string{"ID", "STATE", "TITLE"}, maxWidths: []int{14, 16, 60}, row: func(_ ui.Style, m map[string]any) []string {
+			n := viewOf[linearNode](m)
+			return []string{n.Identifier, n.State.Name, n.Title}
 		}},
-		{key: "attachments", connField: "attachments", title: "Attachments", headers: []string{"TITLE", "URL"}, maxWidths: []int{36, 60}, row: func(_ ui.Style, n map[string]any) []string {
-			return []string{strField(n, "title"), strField(n, "url")}
+		{key: "attachments", connField: "attachments", title: "Attachments", headers: []string{"TITLE", "URL"}, maxWidths: []int{36, 60}, row: func(_ ui.Style, m map[string]any) []string {
+			n := viewOf[linearNode](m)
+			return []string{n.Title, n.URL}
 		}},
-		{key: "documents", connField: "documents", title: "Documents", headers: []string{"SLUG", "TITLE", "URL"}, maxWidths: []int{16, 36, 50}, row: func(_ ui.Style, n map[string]any) []string {
-			return []string{strField(n, "slugId"), strField(n, "title"), strField(n, "url")}
+		{key: "documents", connField: "documents", title: "Documents", headers: []string{"SLUG", "TITLE", "URL"}, maxWidths: []int{16, 36, 50}, row: func(_ ui.Style, m map[string]any) []string {
+			n := viewOf[linearNode](m)
+			return []string{n.SlugID, n.Title, n.URL}
 		}},
-		{key: "history", connField: "history", title: "History", headers: []string{"CREATED", "ACTOR", "CHANGE"}, maxWidths: []int{20, 20, 70}, row: func(_ ui.Style, n map[string]any) []string {
-			actor := nestedStr(n, "actor", "name")
+		{key: "history", connField: "history", title: "History", headers: []string{"CREATED", "ACTOR", "CHANGE"}, maxWidths: []int{20, 20, 70}, row: func(_ ui.Style, m map[string]any) []string {
+			n := viewOf[linearNode](m)
+			actor := n.Actor.Name
 			if actor == "" {
-				actor = nestedStr(n, "botActor", "name")
+				actor = n.BotActor.Name
 			}
-			return []string{strField(n, "createdAt"), actor, summarizeHistory(n)}
+			return []string{n.CreatedAt, actor, summarizeHistory(m)}
 		}},
 	})
 	return nil

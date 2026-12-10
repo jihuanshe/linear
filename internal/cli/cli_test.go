@@ -179,7 +179,8 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	if len(allLeaves) != 45 {
 		paths := make([]string, 0, len(allLeaves))
 		for _, l := range allLeaves {
-			paths = append(paths, strField(l, "path"))
+			p, _ := l["path"].(string)
+			paths = append(paths, p)
 		}
 		t.Fatalf("expected 45 total leaves (incl. usage), got %d: %v", len(allLeaves), paths)
 	}
@@ -188,7 +189,7 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 		t.Fatalf("expected 44 leaves excluding usage, got %d", len(publicLeaves))
 	}
 	for _, lf := range allLeaves {
-		if cp := strField(lf, "path"); cp != "linear usage" && strings.HasSuffix(cp, " usage") {
+		if cp, _ := lf["path"].(string); cp != "linear usage" && strings.HasSuffix(cp, " usage") {
 			t.Errorf("unexpected domain-level usage subcommand: %s", cp)
 		}
 	}

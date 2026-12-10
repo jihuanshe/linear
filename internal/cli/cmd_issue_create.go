@@ -220,21 +220,21 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		return clierr.Wrap(clierr.InternalError, "Failed to encode IssueCreateInput.", "", err)
 	}
 	var rcpt struct {
-		Issue map[string]any `json:"issue"`
+		Issue passNode[issueRecord] `json:"issue"`
 	}
 	if err := mutate(rt, client, issueCreateMutation, map[string]any{"input": inputMap}, "issueCreate", "Issue creation", &rcpt); err != nil {
 		return err
 	}
-	if strField(rcpt.Issue, "id") == "" {
+	if rcpt.Issue.View.ID == "" {
 		return receiptMismatch("Issue creation")
 	}
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Issue})
 	}
 	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(rcpt.Issue, "identifier"))
+		_, err = fmt.Fprintln(rt.Stdout, rcpt.Issue.View.Identifier)
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Created %s: %s\n", strField(rcpt.Issue, "identifier"), strField(rcpt.Issue, "title"))
+	_, err = fmt.Fprintf(rt.Stdout, "Created %s: %s\n", rcpt.Issue.View.Identifier, rcpt.Issue.View.Title)
 	return err
 }

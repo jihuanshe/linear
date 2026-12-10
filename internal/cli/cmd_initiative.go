@@ -56,6 +56,19 @@ const initiativeListQuery = `query ListInitiatives($first: Int, $after: String, 
   }
 }`
 
+// initiativeRow is the typed view of an `initiative list` node (see teamRow).
+type initiativeRow struct {
+	ID         string `json:"id"`
+	SlugID     string `json:"slugId"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	TargetDate string `json:"targetDate"`
+	Owner      struct {
+		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+	} `json:"owner"`
+}
+
 func (c *InitiativeListCmd) Run(rt *Runtime) error {
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
@@ -81,21 +94,21 @@ func (c *InitiativeListCmd) Run(rt *Runtime) error {
 		filter["owner"] = map[string]any{"id": map[string]any{"eq": uid}}
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[initiativeRow]], error) {
 		vars := map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived}
 		if len(filter) > 0 {
 			vars["filter"] = filter
 		}
 		raw, err := queryExec(ctx, client, initiativeListQuery, vars)
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[initiativeRow]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                    `json:"organization"`
-			Initiatives  Connection[map[string]any] `json:"initiatives"`
+			Organization orgMeta                             `json:"organization"`
+			Initiatives  Connection[passNode[initiativeRow]] `json:"initiatives"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid initiatives response.", "", err)
+			return Connection[passNode[initiativeRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid initiatives response.", "", err)
 		}
 		org = d.Organization
 		return d.Initiatives, nil
@@ -103,16 +116,17 @@ func (c *InitiativeListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
-		return strField(n, "id")
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[initiativeRow]) string {
+		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
-		for _, n := range nodes {
-			owner := nestedStr(n, "owner", "displayName")
+		for _, node := range nodes {
+			n := &node.View
+			owner := n.Owner.DisplayName
 			if owner == "" {
-				owner = nestedStr(n, "owner", "name")
+				owner = n.Owner.Name
 			}
-			rows = append(rows, []string{strField(n, "slugId"), strField(n, "name"), strField(n, "status"), owner, strField(n, "targetDate")})
+			rows = append(rows, []string{n.SlugID, n.Name, n.Status, owner, n.TargetDate})
 		}
 		s.RenderTable(w, []string{"SLUG", "NAME", "STATUS", "OWNER", "TARGET"}, rows, []int{14, 36, 14, 18, 12})
 	})
@@ -144,12 +158,12 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 			return err
 		}
 		var d struct {
-			Initiative map[string]any `json:"initiative"`
+			Initiative *passNode[linearNode] `json:"initiative"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Initiative == nil {
 			return clierr.NotFound(fmt.Sprintf("Initiative %q not found.", c.ID), "")
 		}
-		u := strField(d.Initiative, "url")
+		u := d.Initiative.View.URL
 		if err := openBrowser(u); err != nil {
 			return err
 		}
@@ -189,7 +203,9 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 		return clierr.Wrap(clierr.GraphQLError, "Invalid initiative payload.", "", err)
 	}
 	initObj := decodeRawMap(d.Initiative)
-	iid := strField(initObj, "id")
+	var view enumStatusNode
+	_ = json.Unmarshal(d.Initiative, &view)
+	iid := view.ID
 	// Each sub-connection continues independently without re-fetching `content`
 	// or resetting finished connections' cursors.
 	for _, sub := range []struct{ key, field, sel string }{
@@ -216,37 +232,40 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 	return emitSingleEntity(rt, initObj, meta, iid, func(s ui.Style, w io.Writer) {
 		fields := [][2]string{
 			{"ID", iid},
-			{"Slug", strField(initObj, "slugId")},
-			{"Status", strField(initObj, "status")},
-			{"Owner", nestedStr(initObj, "owner", "displayName")},
-			{"Target", strField(initObj, "targetDate")},
-			{"Summary", strField(initObj, "description")},
+			{"Slug", view.SlugID},
+			{"Status", view.Status},
+			{"Owner", view.Owner.DisplayName},
+			{"Target", view.TargetDate},
+			{"Summary", view.Description},
 		}
-		s.RenderCard(w, strField(initObj, "name"), strField(initObj, "url"), fields, strField(initObj, "content"))
+		s.RenderCard(w, view.Name, view.URL, fields, view.Content)
 		renderIncludedSections(s, w, initObj, inc, []includedSection{
 			{
 				key: "projects", connField: "projects", title: "Projects",
 				headers: []string{"SLUG", "NAME", "STATUS"}, maxWidths: []int{14, 40, 18},
-				row: func(st ui.Style, n map[string]any) []string {
-					return []string{strField(n, "slugId"), strField(n, "name"), st.StatusBadge(nestedStr(n, "status", "type"), nestedStr(n, "status", "name"))}
+				row: func(st ui.Style, m map[string]any) []string {
+					n := viewOf[objectStatusNode](m)
+					return []string{n.SlugID, n.Name, st.StatusBadge(n.Status.Type, n.Status.Name)}
 				},
 			},
 			{
 				key: "updates", connField: "initiativeUpdates", title: "Updates",
 				headers: []string{"CREATED", "HEALTH", "AUTHOR", "BODY"}, maxWidths: []int{24, 12, 18, 60},
-				row: func(_ ui.Style, n map[string]any) []string {
-					author := nestedStr(n, "user", "displayName")
+				row: func(_ ui.Style, m map[string]any) []string {
+					n := viewOf[linearNode](m)
+					author := n.User.DisplayName
 					if author == "" {
-						author = nestedStr(n, "user", "name")
+						author = n.User.Name
 					}
-					return []string{strField(n, "createdAt"), strField(n, "health"), author, strField(n, "body")}
+					return []string{n.CreatedAt, n.Health, author, n.Body}
 				},
 			},
 			{
 				key: "documents", connField: "documents", title: "Documents",
 				headers: []string{"SLUG", "TITLE", "UPDATED"}, maxWidths: []int{14, 44, 24},
-				row: func(_ ui.Style, n map[string]any) []string {
-					return []string{strField(n, "slugId"), strField(n, "title"), strField(n, "updatedAt")}
+				row: func(_ ui.Style, m map[string]any) []string {
+					n := viewOf[linearNode](m)
+					return []string{n.SlugID, n.Title, n.UpdatedAt}
 				},
 			},
 		})
@@ -583,12 +602,12 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", readBackDiff{}, snap.ID, fmt.Sprintf("No changes for initiative %s.", snap.Name))
 	}
 	var rcpt struct {
-		Initiative map[string]any `json:"initiative"`
+		Initiative passNode[linearNode] `json:"initiative"`
 	}
 	if err := mutate(rt, client, initiativeUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "initiativeUpdate", "Initiative update", &rcpt); err != nil {
 		return err
 	}
-	if strField(rcpt.Initiative, "id") == "" {
+	if rcpt.Initiative.View.ID == "" {
 		return receiptMismatch("Initiative update")
 	}
 	verStatus, rb := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, readBackDiff) {
@@ -631,5 +650,5 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		chk("ownerId", "owner", ao)
 		return d.status(), d
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Initiative, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated initiative %s.", strField(rcpt.Initiative, "name")))
+	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Initiative, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated initiative %s.", rcpt.Initiative.View.Name))
 }
