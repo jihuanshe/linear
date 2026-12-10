@@ -14,6 +14,7 @@ import (
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/graphql"
 	"github.com/jihuanshe/linear/internal/output"
+	"github.com/jihuanshe/linear/internal/types"
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
@@ -182,35 +183,13 @@ func checkBaseIDSet(baseDoc *basis.BaseDocument, field string, currentIDs []stri
 			baseIDs = append(baseIDs, n.ID)
 		}
 	}
-	if !equalIDSet(baseIDs, currentIDs) {
+	if !types.SetEqual(baseIDs, currentIDs) {
 		return clierr.Conflict(
 			fmt.Sprintf("Field %q changed since `--base-file` was captured.", field),
 			"Re-read the object with `--json` and retry.",
 		).WithDetails(map[string]any{"fields": []string{field}})
 	}
 	return nil
-}
-
-func equalIDSet(a, b []string) bool {
-	sa := dedupSorted(a)
-	sb := dedupSorted(b)
-	return slices.Equal(sa, sb)
-}
-
-func dedupSorted(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, v := range in {
-		if _, ok := seen[v]; !ok {
-			seen[v] = struct{}{}
-			out = append(out, v)
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 func applyIDSetDelta(current, add, remove []string) []string {

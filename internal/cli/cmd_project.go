@@ -945,14 +945,14 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	var wantTeams []string
 	if needTeams {
 		if hasTeam {
-			wantTeams = dedupSorted(teamSet)
+			wantTeams = types.UniqueSorted(teamSet)
 			if wantTeams == nil {
 				wantTeams = []string{}
 			}
 		} else {
 			wantTeams = applyIDSetDelta(snap.TeamIDs, addTeamIDs, remTeamIDs)
 		}
-		if !equalIDSet(snap.TeamIDs, wantTeams) {
+		if !types.SetEqual(snap.TeamIDs, wantTeams) {
 			input["teamIds"] = wantTeams
 			addChange("teams", "write")
 		} else {
@@ -962,11 +962,11 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	var wantLabels []string
 	var labelsToAdd, labelsToRemove []string
 	if hasLabel {
-		wantLabels = dedupSorted(labelSet)
+		wantLabels = types.UniqueSorted(labelSet)
 		if wantLabels == nil {
 			wantLabels = []string{}
 		}
-		if !equalIDSet(snap.LabelIDs, wantLabels) {
+		if !types.SetEqual(snap.LabelIDs, wantLabels) {
 			input["labelIds"] = wantLabels
 			addChange("labels", "write")
 		} else {
@@ -980,7 +980,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			remSet[id] = true
 		}
 		if hasAddLabel {
-			for _, id := range dedupSorted(addLabelIDs) {
+			for _, id := range types.UniqueSorted(addLabelIDs) {
 				if !remSet[id] && !slices.Contains(snap.LabelIDs, id) {
 					labelsToAdd = append(labelsToAdd, id)
 				}
@@ -992,7 +992,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			}
 		}
 		if hasRemLabel {
-			for _, id := range dedupSorted(remLabelIDs) {
+			for _, id := range types.UniqueSorted(remLabelIDs) {
 				if slices.Contains(snap.LabelIDs, id) {
 					labelsToRemove = append(labelsToRemove, id)
 				}
@@ -1093,10 +1093,10 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 				diff = append(diff, "lead")
 			}
 		}
-		if _, exists := input["teamIds"]; exists && !equalIDSet(after.TeamIDs, wantTeams) {
+		if _, exists := input["teamIds"]; exists && !types.SetEqual(after.TeamIDs, wantTeams) {
 			diff = append(diff, "teams")
 		}
-		if _, exists := input["labelIds"]; exists && !equalIDSet(after.LabelIDs, wantLabels) {
+		if _, exists := input["labelIds"]; exists && !types.SetEqual(after.LabelIDs, wantLabels) {
 			diff = append(diff, "labels")
 		}
 		for _, lid := range labelsToAdd {
