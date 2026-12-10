@@ -41,9 +41,8 @@ type favoriteRow struct {
 	} `json:"project"`
 }
 
-func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]passNode[favoriteRow], PageInfo, error) {
-	return fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[favoriteRow]], error) {
-		raw, err := queryExec(ctx, client, `query FavoritesPage($first: Int, $after: String) {
+const favoritesPageQuery = `query FavoritesPage($first: Int, $after: String) {
+  organization { id name urlKey }
   favorites(first: $first, after: $after) {
     nodes {
       id type folderName url sortOrder createdAt updatedAt
@@ -53,18 +52,51 @@ func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]passNode[
     }
     pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
   }
-}`, map[string]any{"first": first, "after": after})
+}`
+
+func fetchFavorites(
+	ctx context.Context,
+	client *graphql.Client,
+	limit int,
+	fetchAll bool,
+	defaultPage int,
+	filterType string,
+) ([]passNode[favoriteRow], PageInfo, orgMeta, error) {
+	var org orgMeta
+	nodes, pi, err := fetchAllPages(ctx, limit, fetchAll, defaultPage, func(ctx context.Context, after *string, first int) (Connection[passNode[favoriteRow]], error) {
+		reqFirst := first
+		if filterType != "" && reqFirst < defaultPage {
+			reqFirst = defaultPage
+		}
+		raw, err := queryExec(ctx, client, favoritesPageQuery, map[string]any{"first": reqFirst, "after": after})
 		if err != nil {
 			return Connection[passNode[favoriteRow]]{}, err
 		}
 		var d struct {
-			Favorites Connection[passNode[favoriteRow]] `json:"favorites"`
+			Organization orgMeta                           `json:"organization"`
+			Favorites    Connection[passNode[favoriteRow]] `json:"favorites"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
 			return Connection[passNode[favoriteRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid favorites response.", "", err)
 		}
+		org = d.Organization
+		if filterType != "" {
+			filtered := make([]passNode[favoriteRow], 0, len(d.Favorites.Nodes))
+			for _, n := range d.Favorites.Nodes {
+				if strings.EqualFold(n.View.Type, filterType) {
+					filtered = append(filtered, n)
+				}
+			}
+			d.Favorites.Nodes = filtered
+		}
 		return d.Favorites, nil
 	})
+	return nodes, pi, org, err
+}
+
+func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]passNode[favoriteRow], PageInfo, error) {
+	nodes, pi, _, err := fetchFavorites(ctx, client, 0, true, 100, "")
+	return nodes, pi, err
 }
 
 func validateFavoriteType(t string) (string, error) {
@@ -155,7 +187,9 @@ func resolveFavoriteTarget(ctx context.Context, client *graphql.Client, raw, exp
 }
 
 type FavoriteListCmd struct {
-	Type string `name:"type" help:"Filter by favorite type: issue or project."`
+	Type  string `name:"type" help:"Filter by favorite type: issue or project."`
+	Limit int    `name:"limit" default:"50" help:"Maximum favorites to return."`
+	All   bool   `name:"all" help:"Fetch all pages."`
 }
 
 func (c *FavoriteListCmd) Run(rt *Runtime) error {
@@ -163,24 +197,19 @@ func (c *FavoriteListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
+	if err != nil {
+		return err
+	}
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
 	}
-	all, pi, err := fetchAllFavorites(rt.InflightCtx, client)
+	nodes, pi, org, err := fetchFavorites(rt.InflightCtx, client, limit, fetchAll, 50, ft)
 	if err != nil {
 		return err
 	}
-	nodes := all
-	if ft != "" {
-		nodes = make([]passNode[favoriteRow], 0, len(all))
-		for _, n := range all {
-			if strings.EqualFold(n.View.Type, ft) {
-				nodes = append(nodes, n)
-			}
-		}
-	}
-	return emitList(rt, nodes, pi, nil,
+	return emitList(rt, nodes, pi, &listMeta{Organization: org},
 		func(n passNode[favoriteRow]) string { return n.View.ID },
 		func(st ui.Style, w io.Writer) {
 			rows := make([][]string, 0, len(nodes))
@@ -211,6 +240,12 @@ type FavoriteAddCmd struct {
 }
 
 func (c *FavoriteAddCmd) Run(rt *Runtime) error {
+	if err := validateBatchWriteFlags(rt, len(c.Targets) > 1); err != nil {
+		return err
+	}
+	if rt.flagSet("folder") && strings.TrimSpace(c.Folder) == "" {
+		return clierr.Validation("`--folder` cannot be empty.", "")
+	}
 	ft, err := validateFavoriteType(c.Type)
 	if err != nil {
 		return err
@@ -225,9 +260,6 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 	}
 	var parentFolderID string
 	var matchedFolders []string
-	if rt.flagSet("folder") && strings.TrimSpace(c.Folder) == "" {
-		return clierr.Validation("`--folder` cannot be empty.", "")
-	}
 	if c.Folder != "" {
 		for _, n := range existing {
 			if n.View.Type == "folder" && strings.EqualFold(n.View.FolderName, c.Folder) {
@@ -330,6 +362,9 @@ type FavoriteRemoveCmd struct {
 }
 
 func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
+	if err := validateBatchWriteFlags(rt, len(c.Targets) > 1); err != nil {
+		return err
+	}
 	ft, err := validateFavoriteType(c.Type)
 	if err != nil {
 		return err
@@ -374,12 +409,28 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 	return runFavoriteTargets(rt, c.Targets, "Removed favorite", doOne)
 }
 
+func favoriteQuietIdentifier(t string, data any) string {
+	if n, ok := data.(passNode[favoriteRow]); ok {
+		if iss, ok := n.Raw["issue"].(map[string]any); ok {
+			if ident, _ := iss["identifier"].(string); ident != "" {
+				return ident
+			}
+		}
+		if proj, ok := n.Raw["project"].(map[string]any); ok {
+			if slug, _ := proj["slugId"].(string); slug != "" {
+				return slug
+			}
+		}
+	}
+	return t
+}
+
 // runFavoriteTargets prints a single target's receipt directly and streams
 // several targets (or any --jsonl run) through runTargets.
 func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(string) (any, clierr.Effect, error)) error {
 	textLine := func(t string, eff clierr.Effect) string { return fmt.Sprintf("%s: %s (%s)", verb, t, eff) }
 	if len(targets) > 1 || rt.Root.JSONL {
-		return runTargets(rt, targets, doOne, textLine)
+		return runTargets(rt, targets, doOne, textLine, favoriteQuietIdentifier)
 	}
 	data, eff, err := doOne(targets[0])
 	rt.recordEffect(eff)
@@ -389,8 +440,12 @@ func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(s
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: eff, Data: data})
 	}
-	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintln(rt.Stdout, textLine(targets[0], eff))
+	if rt.Root.Quiet {
+		if eff == clierr.EffectApplied {
+			_, _ = fmt.Fprintln(rt.Stdout, favoriteQuietIdentifier(targets[0], data))
+		}
+		return nil
 	}
+	_, _ = fmt.Fprintln(rt.Stdout, textLine(targets[0], eff))
 	return nil
 }

@@ -239,12 +239,28 @@ func extractMarkdownSection(body, target string) (string, bool) {
 }
 
 func (c *GuideCmd) Run(rt *Runtime) error {
+	hasSection := rt.flagSet("section")
+	if c.List && c.Name != "" {
+		return clierr.Validation(
+			"Cannot combine `--list` with a guide name.",
+			"Run `linear guide --list` to list all guides, or `linear guide <name>` to read one.",
+		)
+	}
+	if c.TOC && hasSection {
+		return clierr.Validation(
+			"Flags `--toc` and `--section` are mutually exclusive.",
+			"Use `--toc` to list headings or `--section <heading>` to read one section.",
+		)
+	}
+	if hasSection && strings.TrimSpace(c.Section) == "" {
+		return clierr.Validation("`--section` must not be empty.", "Pass a heading name from `linear guide <name> --toc`.")
+	}
 	guides, err := loadBundledGuides()
 	if err != nil {
 		return err
 	}
 	if c.List || c.Name == "" {
-		if c.TOC || c.Section != "" {
+		if c.TOC || hasSection {
 			return clierr.Validation("`--toc` and `--section` require a guide name.", "Run `linear guide --list` to see available guides.")
 		}
 		if rt.Root.JSON {
@@ -453,6 +469,12 @@ func (c *UsageCmd) Run(rt *Runtime) error {
 		return clierr.New(clierr.InternalError, "Command tree metadata unavailable.", "")
 	}
 	if c.Summary {
+		if len(c.Path) > 0 {
+			return clierr.Validation(
+				"Cannot combine `--summary` with a command path.",
+				"Run `linear usage --summary` for the full command directory, or `linear usage <path>` to inspect one command.",
+			)
+		}
 		leaves := collectAllLeaves(rt.KongApp, false)
 		summary := map[string]any{
 			"distribution": Distribution,

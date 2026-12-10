@@ -43,7 +43,22 @@ linear favorite list --json
     {"id": "{{*}}", "createdAt": "{{*}}", "...": true}
   ],
   "pageInfo": {"hasNextPage": false, "...": true},
-  "...": true
+  "meta": {
+    "organization": {"id": "{{*}}", "name": "{{*}}", "urlKey": "kadoraba"}
+  }
+}
+-- run --
+linear favorite list --limit 2 --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "{{*}}", "createdAt": "{{*}}", "...": true},
+    {"id": "{{*}}", "createdAt": "{{*}}", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": true, "...": true},
+  "meta": {
+    "organization": {"id": "{{*}}", "name": "{{*}}", "urlKey": "kadoraba"}
+  }
 }
 -- run --
 linear favorite remove ENG-1 proj11111111 --jsonl

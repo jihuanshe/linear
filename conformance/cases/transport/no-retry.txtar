@@ -86,6 +86,18 @@ linear api 'mutation Probe { issueDelete(id: "x") { success } }' --unprotected
 -- request-count --
 1
 -- faults.json --
+[{"on": "mutation", "action": "status", "status": 429, "body": "Too Many Requests"}]
+-- run --
+linear api 'mutation Probe { issueDelete(id: "x") { success } }' --unprotected
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "RateLimited", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}RateLimited{{*}}
+-- exit --
+5
+-- request-count --
+1
+-- faults.json --
 [{"on": "mutation", "action": "status", "status": 200, "body": "<html>upstream failed</html>"}]
 -- run --
 linear api 'mutation Probe { issueDelete(id: "x") { success } }' --unprotected

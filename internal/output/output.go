@@ -149,8 +149,8 @@ func EmitBytes(stdout io.Writer, data []byte, opts Options) error {
 
 // ParseFields splits a comma-separated --fields flag and validates non-empty paths.
 func ParseFields(spec string) ([]string, error) {
-	if spec == "" {
-		return nil, nil
+	if strings.TrimSpace(spec) == "" {
+		return nil, clierr.Validation("`--fields` must not be empty.", "Use comma-separated paths such as `--fields id,title,state.name`.")
 	}
 	parts := strings.Split(spec, ",")
 	out := make([]string, 0, len(parts))
@@ -169,11 +169,37 @@ func ParseFields(spec string) ([]string, error) {
 	return out, nil
 }
 
+// ValidateEnvelopedFields rejects --fields paths whose first segment is an
+// envelope key (`data`, `nodes`, or `meta`) on enveloped commands.
+func ValidateEnvelopedFields(fields []string) error {
+	for _, p := range fields {
+		first, rest, hasDot := strings.Cut(p, ".")
+		switch first {
+		case "data", "nodes":
+			suggestion := fmt.Sprintf("Omit `%s` and pass payload field paths directly (e.g. `--fields id,title`); envelope keys are always preserved.", first)
+			if hasDot && rest != "" {
+				suggestion = fmt.Sprintf("Drop the `%s.` prefix (use `%s` instead); paths are relative to the payload object and envelope keys are always preserved.", first, rest)
+			}
+			return clierr.Validation(
+				fmt.Sprintf("Invalid `--fields` path %q: envelope key %q must not be used as a prefix.", p, first),
+				suggestion,
+			)
+		case "meta":
+			return clierr.Validation(
+				fmt.Sprintf("Invalid `--fields` path %q: envelope key `meta` is always preserved and cannot be projected.", p),
+				"Remove `meta` from `--fields`; paths select fields inside the payload object and envelope keys (`meta`, `ok`, `effect`, `pageInfo`, etc.) are always preserved.",
+			)
+		}
+	}
+	return nil
+}
+
 // Project crops a JSON-serializable value to the requested dot-separated paths.
-// When the top-level object is an entity envelope `{data, meta}`, only `data`
-// is projected and `meta.fields` is recorded so `--base-file` refuses it.
-// When the top-level object is a list envelope `{nodes, pageInfo, ...}`, each
-// node in `nodes` is projected.
+// For enveloped outputs (`{data, meta}`, `{ok, effect, data, ...}`, and
+// `{nodes, pageInfo, ...}`), paths are relative to the payload object (`data`
+// or each element of `nodes`) and envelope keys are always preserved.
+// For flat top-level JSON objects (or arrays of objects), paths are relative to
+// the top-level object.
 func Project(v any, fields []string) (any, error) {
 	raw, err := MarshalJSON(v, false)
 	if err != nil {
@@ -185,6 +211,17 @@ func Project(v any, fields []string) (any, error) {
 	if err := dec.Decode(&decoded); err != nil {
 		return nil, err
 	}
+	if arr, isArr := decoded.([]any); isArr {
+		projected := make([]any, len(arr))
+		for i, item := range arr {
+			if m, isObj := item.(map[string]any); isObj {
+				projected[i] = pickPaths(m, fields)
+			} else {
+				projected[i] = item
+			}
+		}
+		return projected, nil
+	}
 	obj, ok := decoded.(map[string]any)
 	if !ok {
 		return decoded, nil
@@ -192,6 +229,9 @@ func Project(v any, fields []string) (any, error) {
 	if dataVal, hasData := obj["data"]; hasData {
 		if metaVal, hasMeta := obj["meta"].(map[string]any); hasMeta {
 			if dataObj, isObj := dataVal.(map[string]any); isObj {
+				if err := ValidateEnvelopedFields(fields); err != nil {
+					return nil, err
+				}
 				obj["data"] = pickPaths(dataObj, fields)
 				metaCopy := make(map[string]any, len(metaVal)+1)
 				for k, mv := range metaVal {
@@ -202,18 +242,34 @@ func Project(v any, fields []string) (any, error) {
 				return obj, nil
 			}
 		}
-	}
-	if nodes, hasNodes := obj["nodes"].([]any); hasNodes {
-		projectedNodes := make([]any, len(nodes))
-		for i, item := range nodes {
-			if m, isObj := item.(map[string]any); isObj {
-				projectedNodes[i] = pickPaths(m, fields)
-			} else {
-				projectedNodes[i] = item
+		if _, hasOK := obj["ok"].(bool); hasOK {
+			if _, hasEffect := obj["effect"].(string); hasEffect {
+				if err := ValidateEnvelopedFields(fields); err != nil {
+					return nil, err
+				}
+				if dataObj, isObj := dataVal.(map[string]any); isObj {
+					obj["data"] = pickPaths(dataObj, fields)
+				}
+				return obj, nil
 			}
 		}
-		obj["nodes"] = projectedNodes
-		return obj, nil
+	}
+	if nodes, hasNodes := obj["nodes"].([]any); hasNodes {
+		if _, hasPI := obj["pageInfo"]; hasPI {
+			if err := ValidateEnvelopedFields(fields); err != nil {
+				return nil, err
+			}
+			projectedNodes := make([]any, len(nodes))
+			for i, item := range nodes {
+				if m, isObj := item.(map[string]any); isObj {
+					projectedNodes[i] = pickPaths(m, fields)
+				} else {
+					projectedNodes[i] = item
+				}
+			}
+			obj["nodes"] = projectedNodes
+			return obj, nil
+		}
 	}
 	return pickPaths(obj, fields), nil
 }

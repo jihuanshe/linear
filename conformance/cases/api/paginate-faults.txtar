@@ -1,4 +1,4 @@
-api --paginate concatenates every page under the aliased connection and keeps top-level extensions; without --paginate a remaining page is reported on stderr only. Incomplete pagination exits 1 instead of reporting success: a repeated or empty next cursor, missing pageInfo, non-array nodes, or errors on a later page.
+api --paginate concatenates every page under the aliased connection and keeps top-level extensions; without --paginate a remaining page is reported on stderr only. Multiple connections are rejected locally (exit 2); incomplete pagination (repeated or empty cursor, missing pageInfo, non-array nodes) emits a single CLI failure envelope without partial page data (exit 1); errors on a later page pass through the raw GraphQL error envelope on stdout with a stderr diagnostic.
 -- faults.json --
 [
   {"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [{"id": "one"}], "pageInfo": {"hasNextPage": true, "endCursor": "cursor-1"}}}, "extensions": {"trace": "keep"}}},
@@ -33,50 +33,35 @@ linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after)
 {{*}}picked{{*}}more pages{{*}}
 -- request-count --
 1
+-- run --
+linear api 'query Two($after: String) { a: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } b: issues(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}ValidationError{{*}}
+-- exit --
+2
+-- no-requests --
 -- faults.json --
 [{"on": "query", "action": "status", "status": 200, "times": 2, "body": {"data": {"picked": {"nodes": [{"id": "one"}], "pageInfo": {"hasNextPage": true, "endCursor": "cursor-1"}}}}}]
 -- run --
 linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
 -- stdout.json --
-{
-  "data": {
-    "picked": {
-      "nodes": [
-        {
-          "id": "one"
-        }
-      ],
-      "pageInfo": {
-        "endCursor": "cursor-1",
-        "hasNextPage": true
-      }
-    }
-  }
-}
+{"ok": false, "effect": "none", "error": {"code": "GraphQLError", "message": "{{*}}repeated cursor{{*}}", "suggestion": "{{*}}"}}
 -- stderr --
-{{*}}
+{{*}}GraphQLError{{*}}
 -- exit --
 1
 -- request-count --
 2
 -- faults.json --
-[{"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": ""}}}}}]
+[{"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": null}}}}}]
 -- run --
 linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
 -- stdout.json --
-{
-  "data": {
-    "picked": {
-      "nodes": [],
-      "pageInfo": {
-        "endCursor": "",
-        "hasNextPage": true
-      }
-    }
-  }
-}
+{"ok": false, "effect": "none", "error": {"code": "GraphQLError", "message": "{{*}}empty `endCursor`{{*}}", "suggestion": "{{*}}"}}
 -- stderr --
-{{*}}
+{{*}}GraphQLError{{*}}
 -- exit --
 1
 -- request-count --
@@ -86,15 +71,9 @@ linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after)
 -- run --
 linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
 -- stdout.json --
-{
-  "data": {
-    "picked": {
-      "nodes": []
-    }
-  }
-}
+{"ok": false, "effect": "none", "error": {"code": "GraphQLError", "message": "{{*}}pageInfo{{*}}", "suggestion": "{{*}}"}}
 -- stderr --
-{{*}}
+{{*}}GraphQLError{{*}}
 -- exit --
 1
 -- request-count --
@@ -104,18 +83,9 @@ linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after)
 -- run --
 linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
 -- stdout.json --
-{
-  "data": {
-    "picked": {
-      "nodes": {},
-      "pageInfo": {
-        "hasNextPage": false
-      }
-    }
-  }
-}
+{"ok": false, "effect": "none", "error": {"code": "GraphQLError", "message": "{{*}}nodes{{*}}", "suggestion": "{{*}}"}}
 -- stderr --
-{{*}}
+{{*}}GraphQLError{{*}}
 -- exit --
 1
 -- request-count --
@@ -145,7 +115,7 @@ linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after)
   ]
 }
 -- stderr --
-{{*}}
+{{*}}page two failed{{*}}
 -- exit --
 1
 -- request-count --

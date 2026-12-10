@@ -231,11 +231,17 @@ func FieldInfo(spec string) (map[string]any, string, error) {
 	}
 	def := schema.Types[parts[0]]
 	if def == nil {
-		return nil, "", clierr.NotFound(fmt.Sprintf("GraphQL type %q not found.", parts[0]), "")
+		return nil, "", clierr.NotFound(
+			fmt.Sprintf("GraphQL type %q not found.", parts[0]),
+			fmt.Sprintf("Search with `linear schema --search %s`.", parts[0]),
+		)
 	}
 	f := def.Fields.ForName(parts[1])
 	if f == nil {
-		return nil, "", clierr.NotFound(fmt.Sprintf("Field %q not found on type %q.", parts[1], parts[0]), "")
+		return nil, "", clierr.NotFound(
+			fmt.Sprintf("Field %q not found on type %q.", parts[1], parts[0]),
+			fmt.Sprintf("Inspect fields with `linear schema %s` or search with `linear schema --search %s`.", parts[0], parts[1]),
+		)
 	}
 	m := formatFieldMap(f)
 	m["parentType"] = def.Name

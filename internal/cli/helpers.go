@@ -203,14 +203,52 @@ type stopBatch struct{ error }
 
 func (e stopBatch) Unwrap() error { return e.error }
 
-// runTargets applies doOne to each target in order (SPEC §4.6). Machine modes
-// stream one NDJSON receipt per target, flushed before the next dispatch; text
-// mode prints textLine for each success and a diagnostic for each failure on
-// stderr. A failure continues with the next target; an unknown effect or a
-// signal stops dispatching and reports the rest as unattempted, as does a
-// stopBatch failure.
-func runTargets(rt *Runtime, targets []string, doOne func(string) (any, clierr.Effect, error), textLine func(string, clierr.Effect) string) error {
-	machine := rt.Root.JSON || rt.Root.JSONL
+// validateBatchWriteFlags rejects flags incompatible with multi-ID or streaming
+// batch writes before any auth, network, or remote mutation occurs.
+func validateBatchWriteFlags(rt *Runtime, multiID bool) error {
+	if multiID && rt.Root.JSON {
+		return clierr.Validation(
+			"Multi-target batch writes do not support `--json`.",
+			"Use `--jsonl` for streaming NDJSON output.",
+		)
+	}
+	if multiID || rt.Root.JSONL {
+		if rt.flagSet("output") || rt.Root.Output != "" {
+			return clierr.Validation(
+				"Batch writes do not support `--output` (`-o`).",
+				"Read streamed output directly from stdout.",
+			)
+		}
+		if rt.flagSet("spill") || rt.Root.Spill != "" {
+			return clierr.Validation(
+				"Batch writes do not support `--spill`.",
+				"Read streamed output directly from stdout.",
+			)
+		}
+		if rt.flagSet("fields") || len(rt.Fields) > 0 {
+			return clierr.Validation(
+				"Batch writes do not support `--fields`.",
+				"Omit `--fields` when running multi-target or `--jsonl` batch writes.",
+			)
+		}
+	}
+	return nil
+}
+
+// runTargets applies doOne to each target in order (SPEC §4.6). `--jsonl` mode
+// streams one NDJSON receipt per target, flushed before the next dispatch;
+// `--quiet` prints one identifier per applied target; text mode prints textLine
+// for each success and a diagnostic for each failure on stderr. A failure
+// continues with the next target; an unknown effect or a signal stops
+// dispatching and reports the rest as unattempted, as does a stopBatch failure.
+func runTargets(
+	rt *Runtime,
+	targets []string,
+	doOne func(string) (any, clierr.Effect, error),
+	textLine func(string, clierr.Effect) string,
+	quietLine func(string, any) string,
+) error {
+	machine := rt.Root.JSONL
 	unattempted := func(rest []string) {
 		if machine {
 			for _, t := range rest {
@@ -218,7 +256,6 @@ func runTargets(rt *Runtime, targets []string, doOne func(string) (any, clierr.E
 			}
 		}
 	}
-	var anyOK bool
 	var firstErr *clierr.Error
 	for i, t := range targets {
 		if rt.DispatchCtx.Err() != nil {
@@ -228,12 +265,15 @@ func runTargets(rt *Runtime, targets []string, doOne func(string) (any, clierr.E
 		data, eff, err := doOne(t)
 		rt.recordEffect(eff)
 		if err == nil {
-			anyOK = true
 			if machine {
 				if wErr := emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "completed", Effect: eff, Data: data}); wErr != nil {
 					return wErr
 				}
-			} else if !rt.Root.Quiet {
+			} else if rt.Root.Quiet {
+				if eff == clierr.EffectApplied {
+					_, _ = fmt.Fprintln(rt.Stdout, quietLine(t, data))
+				}
+			} else {
 				_, _ = fmt.Fprintln(rt.Stdout, textLine(t, eff))
 			}
 			continue
@@ -266,15 +306,13 @@ func runTargets(rt *Runtime, targets []string, doOne func(string) (any, clierr.E
 			break
 		}
 	}
-	switch {
-	case firstErr == nil:
+	if firstErr == nil {
 		return nil
-	case anyOK || rt.effect == clierr.EffectApplied:
-		return &rawExitError{code: 8}
-	case machine:
-		return &rawExitError{code: firstErr.ExitCode()}
 	}
-	return firstErr
+	if rt.effect == clierr.EffectApplied {
+		return &rawExitError{code: 8}
+	}
+	return &rawExitError{code: firstErr.ExitCode()}
 }
 
 // emitBatchLine serializes one compact NDJSON receipt and immediately flushes
