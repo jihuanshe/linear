@@ -117,11 +117,6 @@ def cases(*, include_slow: bool = False) -> list[Case]:
         require(listed.stdout.strip(), "empty guide --list output")
         guides = s.run("guide", "--json").array()
         require(guides, "missing bundled guides")
-        names = {guide["name"] for guide in guides}
-        require("doctor" not in names, "removed doctor guide still bundled")
-        require(
-            "issue-delivery" not in names, "removed issue-delivery guide still bundled"
-        )
         for guide in guides:
             doc = s.run("guide", guide["name"], "--json").document()
             equal(doc["name"], guide["name"])

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
 import {
   appendFile,
   lstat,
@@ -715,7 +716,13 @@ test("installer supports platform aliases, login files and raised minimum argume
               "sleep",
             ]
           ) {
-            await symlink(`/usr/bin/${command}`, join(f.mocks, command))
+            // Coreutils live in /bin on macOS and /usr/bin on merged-/usr
+            // Linux. macOS tar reads xz itself and ships no xz binary.
+            const found = [`/usr/bin/${command}`, `/bin/${command}`]
+              .find((path) => existsSync(path))
+            if (found != null) {
+              await symlink(found, join(f.mocks, command))
+            }
           }
           env.PATH = f.mocks
         }

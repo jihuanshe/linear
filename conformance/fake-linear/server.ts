@@ -77,8 +77,6 @@ export interface OAuthSummary {
  */
 export interface FaultRule {
   on: string
-  /** Also require the document to select a field with this name anywhere. */
-  selects?: string
   /** Count only requests after the step's first mutation. */
   after?: "mutation"
   nth?: number
@@ -87,26 +85,11 @@ export interface FaultRule {
    * `status` returns `status`/`body` without executing.
    * `partial` executes and merges `errors` into the GraphQL response (for
    *   example complexity errors alongside partial `data`).
-   * `drop-before` closes the connection without executing.
    * `drop-after` executes, then closes the connection without a response.
-   * `stall` executes, sends headers and part of the body, then stalls.
    * `stale` answers from the data as it was before the latest mutation, like
    * a read replica that has not caught up.
-   * `patch` applies `seed` to the data, as a concurrent edit, then proceeds.
-   * `patch-after` answers the request first, then applies `seed`: an edit
-   * made right after the executable read something.
    */
-  action:
-    | "status"
-    | "partial"
-    | "drop-before"
-    | "drop-after"
-    | "stall"
-    | "stale"
-    | "patch"
-    | "patch-after"
-  /** Records merged into the data by the `patch` action. */
-  seed?: Seed
+  action: "status" | "partial" | "drop-after" | "stale"
   /** GraphQL errors appended by the `partial` action. */
   errors?: unknown[]
   /** Optional root response keys nulled out by `partial`. */
@@ -144,9 +127,6 @@ export class FakeLinear {
   #beforeMutation?: Store
   #server?: Server
   #port?: number
-  #stalls = new Set<ReadableStreamDefaultController<Uint8Array>>()
-  /** Responses withheld by upload stalls, released when the fake stops. */
-  #pending = new Set<() => void>()
   #oauthCounter = 0
   #oauthIssued = 0
   #oauthRevoked = 0
@@ -206,12 +186,6 @@ export class FakeLinear {
   }
 
   async stop(): Promise<void> {
-    for (const release of this.#pending) release()
-    for (const controller of this.#stalls) {
-      try {
-        controller.error(new Error("stopped"))
-      } catch { /* already closed */ }
-    }
     const server = this.#server
     if (server == null || !server.listening) return
     // Let in-flight responses finish, then close every connection.
@@ -241,17 +215,12 @@ export class FakeLinear {
     return this.store.snapshot()
   }
 
-  #fault(
-    operation: string,
-    fields: string[],
-    selected: Set<string>,
-  ): FaultRule | undefined {
+  #fault(operation: string, fields: string[]): FaultRule | undefined {
     for (const rule of this.#faults) {
       const [kind, field] = rule.on.split(":")
       if (kind !== operation || (field != null && !fields.includes(field))) {
         continue
       }
-      if (rule.selects != null && !selected.has(rule.selects)) continue
       if (rule.after === "mutation" && !this.#mutatedSinceFaults) continue
       const seen = (this.#seen.get(rule) ?? 0) + 1
       this.#seen.set(rule, seen)
@@ -371,7 +340,7 @@ export class FakeLinear {
       },
     })
     const selectedList = [...selected].sort()
-    const fault = this.#fault(kind, fields, selected)
+    const fault = this.#fault(kind, fields)
     if (fault?.action === "status") {
       return this.#log(
         kind,
@@ -382,20 +351,6 @@ export class FakeLinear {
         authScheme,
         json(fault.status ?? 500, fault.body ?? {}, fault.headers),
       )
-    }
-    if (fault?.action === "drop-before") {
-      return this.#log(
-        kind,
-        "/graphql",
-        fields,
-        selectedList,
-        variables,
-        authScheme,
-        dropped(),
-      )
-    }
-    if (fault?.action === "patch" && fault.seed != null) {
-      this.store.patch(fault.seed)
     }
 
     if (kind === "mutation") {
@@ -457,9 +412,6 @@ export class FakeLinear {
         dropped(),
       )
     }
-    if (fault?.action === "patch-after" && fault.seed != null) {
-      this.store.patch(fault.seed)
-    }
     const formattedErrors: unknown[] = errors.map((error) => ({
       message: error.message,
       path: error.path,
@@ -484,27 +436,6 @@ export class FakeLinear {
       ...(result as object),
       errors: formattedErrors.length > 0 ? formattedErrors : undefined,
     }
-    if (fault?.action === "stall") {
-      const text = JSON.stringify(payload)
-      const stream = new ReadableStream<Uint8Array>({
-        start: (controller) => {
-          this.#stalls.add(controller)
-          controller.enqueue(new TextEncoder().encode(text.slice(0, 8)))
-        },
-      })
-      return this.#log(
-        kind,
-        "/graphql",
-        fields,
-        selectedList,
-        variables,
-        authScheme,
-        streamed(stream, {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
-      )
-    }
     return this.#log(
       kind,
       "/graphql",
@@ -527,17 +458,6 @@ export class FakeLinear {
   async #upload(id: string, request: Request): Promise<Response> {
     const upload = this.store.find("Upload", id)
     const body = new Uint8Array(await request.arrayBuffer())
-    const fault = this.#fault("upload", [], new Set())
-    if (fault?.action === "status") {
-      return json(fault.status ?? 500, fault.body ?? {}, fault.headers)
-    }
-    if (fault?.action === "patch" && fault.seed != null) {
-      this.store.patch(fault.seed)
-    }
-    // A dropped upload response is not modeled; refuse rather than pretend.
-    if (fault?.action === "drop-before" || fault?.action === "drop-after") {
-      throw new Error(`fake: ${fault.action} is not supported for uploads`)
-    }
     if (upload == null || upload.received === true) {
       return new Response("Forbidden", { status: 403 })
     }
@@ -550,14 +470,6 @@ export class FakeLinear {
     upload.sentAuthorization = request.headers.has("authorization")
     upload.sha256 = createHash("sha256").update(body).digest("hex")
     upload.text = new TextDecoder("utf-8", { fatal: false }).decode(body)
-    if (fault?.action === "patch-after" && fault.seed != null) {
-      this.store.patch(fault.seed)
-    }
-    if (fault?.action === "stall") {
-      // The upload is stored, but no response ever arrives.
-      await new Promise<void>((resolve) => this.#pending.add(resolve))
-      return new Response(null, { status: 504 })
-    }
     return new Response(null, { status: 200 })
   }
 
@@ -575,29 +487,6 @@ export class FakeLinear {
 
   async #oauthToken(request: Request): Promise<Response> {
     const params = await this.#parseOAuthParams(request)
-    const fault = this.#fault("oauth", ["token"], new Set())
-    if (fault?.action === "status") {
-      return this.#log(
-        "oauth",
-        "/oauth/token",
-        ["token"],
-        [],
-        { grant_type: params.grant_type ?? "", scope: params.scope ?? "" },
-        "none",
-        json(fault.status ?? 500, fault.body ?? {}, fault.headers),
-      )
-    }
-    if (fault?.action === "drop-before") {
-      return this.#log(
-        "oauth",
-        "/oauth/token",
-        ["token"],
-        [],
-        {},
-        "none",
-        dropped(),
-      )
-    }
     if (params.grant_type !== "client_credentials") {
       return this.#log(
         "oauth",
@@ -632,17 +521,6 @@ export class FakeLinear {
     this.#oauthIssued++
     const token = `lin_oauth_fake_${this.#oauthCounter}`
     this.#activeTokens.add(token)
-    if (fault?.action === "drop-after") {
-      return this.#log(
-        "oauth",
-        "/oauth/token",
-        ["token"],
-        [],
-        {},
-        "none",
-        dropped(),
-      )
-    }
     return this.#log(
       "oauth",
       "/oauth/token",
@@ -664,18 +542,6 @@ export class FakeLinear {
     const authHeader = request.headers.get("authorization")
     const token = params.token ||
       (authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : "")
-    const fault = this.#fault("oauth", ["revoke"], new Set())
-    if (fault?.action === "status") {
-      return this.#log(
-        "oauth",
-        "/oauth/revoke",
-        ["revoke"],
-        [],
-        {},
-        authHeader?.startsWith("Bearer ") ? "bearer" : "none",
-        json(fault.status ?? 500, fault.body ?? {}, fault.headers),
-      )
-    }
     if (token !== "" && this.#activeTokens.delete(token)) {
       this.#oauthRevoked++
     }

@@ -388,9 +388,10 @@ if [[ -n "\${LINEAR_API_KEY+set}" ]]; then
   echo "LINEAR_API_KEY should have been unset" >&2
   exit 9
 fi
-tok="$(curl -sS -X POST "$LINEAR_ORIGIN/oauth/token" -d "grant_type=client_credentials&client_id=$LINEAR_CLIENT_ID&client_secret=$LINEAR_CLIENT_SECRET" | sed -n 's/.*"access_token":"\\([^"]*\\)".*/\\1/p')"
+origin="\${LINEAR_GRAPHQL_ENDPOINT%/graphql}"
+tok="$(curl -sS -X POST "$origin/oauth/token" -d "grant_type=client_credentials&client_id=$LINEAR_CLIENT_ID&client_secret=$LINEAR_CLIENT_SECRET" | sed -n 's/.*"access_token":"\\([^"]*\\)".*/\\1/p')"
 curl -sS -X POST "$LINEAR_GRAPHQL_ENDPOINT" -H "content-type: application/json" -H "authorization: Bearer $tok" -d '{"query":"query ($first: Int) { teams(first: $first) { nodes { key } } }","variables":{"first":1}}' >/dev/null
-curl -sS -X POST "$LINEAR_ORIGIN/oauth/revoke" -d "token=$tok" >/dev/null
+curl -sS -X POST "$origin/oauth/revoke" -d "token=$tok" >/dev/null
 printf '{"id":"ENG-1","status":"completed"}\\n{"id":"ENG-2","status":"unattempted"}\\n'
 `,
     { mode: 0o755 },
@@ -401,7 +402,6 @@ printf '{"id":"ENG-1","status":"completed"}\\n{"id":"ENG-2","status":"unattempte
 !LINEAR_API_KEY
 LINEAR_CLIENT_ID=${OAUTH_CLIENT_ID}
 LINEAR_CLIENT_SECRET=${OAUTH_CLIENT_SECRET}
-LINEAR_ORIGIN={{ORIGIN}}
 -- run --
 linear stub-batch
 -- stdout.jsonl --
@@ -424,7 +424,6 @@ linear stub-batch
     const res = await runCase(parsed, {
       binary: stub,
       world,
-      vars: { TEAM: "ENG", RUN: "zrun" },
       update: false,
       timeoutMs: 10_000,
     })

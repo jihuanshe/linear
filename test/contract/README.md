@@ -4,14 +4,14 @@ These tests execute an arbitrary `linear` binary from outside its source tree. T
 
 The contract protects observable behavior, rather than help-text spelling or implementation choices. Before extending it, identify the failure to catch and choose an independent oracle:
 
-| Failure                                                                                                     | Oracle                                                                              |
-| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| A successful command prints progress into JSON, accepts invalid input, or unexpectedly accesses the network | Exit status, complete stdout/stderr, and the HTTP request log                       |
-| A query drops partial data, skips a page, repeats a cursor, or silently truncates results                   | Explicit HTTP response sequences, outgoing variables, and the complete JSON result  |
-| A mutation is retried, or a lost response is reported as a known failure                                    | Actual HTTP dispatch count and the public `effect` value                            |
-| A write reports success without changing Linear, updates the wrong object, or loses Markdown                | Real Kadoraba objects, checked by independent read-only GraphQL requests            |
-| A protected update overwrites a concurrent edit, or delivery replay duplicates a write                      | Real remote state, actual mutation counts, comments, and the saved execution ledger |
-| A packaged binary depends on the source checkout                                                            | Bundled guides and recipes read from an isolated working directory                  |
+| Failure                                                                                                     | Oracle                                                                             |
+| ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| A successful command prints progress into JSON, accepts invalid input, or unexpectedly accesses the network | Exit status, complete stdout/stderr, and the HTTP request log                      |
+| A query drops partial data, skips a page, repeats a cursor, or silently truncates results                   | Explicit HTTP response sequences, outgoing variables, and the complete JSON result |
+| A mutation is retried, or a lost response is reported as a known failure                                    | Actual HTTP dispatch count and the public `effect` value                           |
+| A write reports success without changing Linear, updates the wrong object, or loses Markdown                | Real Kadoraba objects, checked by independent read-only GraphQL requests           |
+| A protected update overwrites a concurrent edit                                                             | Real remote state and actual mutation counts                                       |
+| A packaged binary depends on the source checkout                                                            | Bundled guides read from an isolated working directory                             |
 
 The local HTTP service only returns the supplied response sequence in order; extra requests fail. Business acceptance uses the real API.
 
@@ -34,7 +34,7 @@ Offline cases run concurrently with isolated homes, working directories, credent
 
 When `--live` is requested, every selected offline case must pass first. A failure preserves the offline report, records `liveSkippedReason: "offline-failures"`, and skips credential prompting and the live phase.
 
-The PR gate also checks eight portable POSIX defective executable wrappers and two Linux lock wrappers: polluted JSON, false success, lost partial data, duplicate mutations, dropped pages, dropped variables, an unknown write reported as having no effect, unexpected GET traffic, bypassing the fixed delivery lock, and opening its file without locking. Each must fail its corresponding production-entry scenario for the intended reason. This proves these specific oracles can detect regressions. The wrappers run only against the offline fault service, never Kadoraba.
+The PR gate also checks nine portable POSIX defective executable wrappers: polluted JSON, false success, lost partial data, duplicate mutations, dropped pages, dropped variables, an unknown write reported as having no effect, unexpected GET traffic, and batch receipts buffered until exit instead of flushed before the next mutation. Each must fail its corresponding production-entry scenario for the intended reason. This proves these specific oracles can detect regressions. The wrappers run only against the offline fault service, never Kadoraba.
 
 `--slow` adds real wall-clock body-read deadline checks. The service sends headers and the start of a JSON body, then stalls; query failure and unknown mutation outcome must finish within 65 seconds with one dispatch. These take about a minute and are excluded from the fast PR gate. Include them, together with live business acceptance, when accepting a replacement implementation:
 
@@ -63,11 +63,7 @@ The gateway starts read-only. Both the target binary and the independent oracle 
 
 The live gateway forwards one root response key per mutation and refuses mutation batches and root fragments before forwarding to Linear.
 
-Delivery acceptance also launches two CLI processes against the same manifest. It requires one remote comment, one actual mutation, nonempty completed execution items with the exact comment receipt, and a retained lock file. Sequential replay of that same concurrent manifest must preserve the saved ledger and produce no further mutation.
-
-The Linux offline lock scenario holds the fixed checkpoint lock from another process and observes the target at that exact lock before releasing it. Reading the invalid ledger and returning the expected refusal are permitted only after release. The lock contention case runs only on Linux, where kernel lock waiters show actual blocking; macOS and Windows skip the case and its two canaries. Git supplies the VCS scenario.
-
-Live runs save a credential-free `.live-progress.json` journal beside the report before dedicated `create` calls and after receiving identities. Writable command scopes wait for their already-started gateway requests to settle before reconciling creations, even when the executable has exited with an unknown outcome. Closing the gateway also waits for its request handlers. All captured creation receipts, including duplicate writes rejected by request accounting, enter the cleanup inventory. Unresolved creation receipts fail the run and remain in its journal. Cleanup checks the run's unique namespace before deleting through the target CLI. If the process is interrupted, use that journal to reconcile the named objects and any intent with an unknown outcome; do not automatically repeat a creation. The final report also retains exported originals, drafts, and delivery checkpoints after temporary working directories have been removed.
+Live runs save a credential-free `.live-progress.json` journal beside the report before dedicated `create` calls and after receiving identities. Writable command scopes wait for their already-started gateway requests to settle before reconciling creations, even when the executable has exited with an unknown outcome. Closing the gateway also waits for its request handlers. All captured creation receipts, including duplicate writes rejected by request accounting, enter the cleanup inventory. Unresolved creation receipts fail the run and remain in its journal. Cleanup checks the run's unique namespace before deleting through the target CLI. If the process is interrupted, use that journal to reconcile the named objects and any intent with an unknown outcome; do not automatically repeat a creation.
 
 The pagination success path uses an independently-read user catalog.
 

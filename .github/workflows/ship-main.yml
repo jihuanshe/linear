@@ -24,53 +24,9 @@ env:
   NO_COLOR: "1"
 
 jobs:
-  keyring:
-    name: Verify Linux Keyring integration
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Install Secret Service tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            dbus-x11 gnome-keyring libsecret-tools
-
-      - name: Run keyring integration test
-        run: |
-          set -euo pipefail
-          dbus-run-session -- bash -euo pipefail -c '
-            eval "$(printf "test-password\n" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)"
-            LINEAR_KEYRING_INTEGRATION=1 go test -v -run TestLinuxSecretToolInterop ./internal/keyring/...
-          '
-
-  windows-keyring:
-    name: Verify Windows Keyring integration
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Run Windows keyring integration test
-        shell: pwsh
-        env:
-          LINEAR_KEYRING_INTEGRATION: "1"
-        run: go test -v -run TestWindowsWincredInterop ./internal/keyring/...
+  verify:
+    name: Verify merged tree
+    uses: ./.github/workflows/verify-pull-request.yml
 
   build:
     name: Build ${{ matrix.target }}
@@ -178,15 +134,10 @@ jobs:
           assert usage["command"]["path"] == "linear", usage
           sub_paths = {c["path"] for c in usage["subcommands"]}
           assert {"linear issue", "linear favorite", "linear guide", "linear schema"} <= sub_paths, sub_paths
-          assert "linear recipe" not in sub_paths, sub_paths
-
-          summary = run_json("usage", "--summary", "--json")
-          assert summary["leafCount"] == 44, summary
 
           guides = run_json("guide", "--json")
           guide_names = {g["name"] for g in guides}
           assert "core" in guide_names, guide_names
-          assert "doctor" not in guide_names and "issue-delivery" not in guide_names, guide_names
           core = run_json("guide", "core", "--json")
           assert core["name"] == "core" and core["body"].strip(), core
 
@@ -215,8 +166,7 @@ jobs:
   release:
     name: Publish GitHub rolling release
     needs:
-      - keyring
-      - windows-keyring
+      - verify
       - build
     runs-on: ubuntu-latest
     timeout-minutes: 10
