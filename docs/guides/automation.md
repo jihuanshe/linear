@@ -85,7 +85,7 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 | `applied`（失败） |          `8` | 写入已确认但读回不一致／不可用或后续步骤失败，勿重发                                   |
 | `none`            |   其他错误码 | 无远端写入：`2` 校验、`3` 不存在／歧义、`4` 认证、`5` 网络／限流、`6` 冲突、`124` 超时 |
 
-`issue update` 写后读回对 `description` 使用有方向 Markdown 等价比较，其余实体均做精确比较；遇到短暂旧值按 `[250ms, 500ms, 1000ms, 2000ms]` 退避重读（总上限 `10s`）。
+写后读回对 Markdown 长文本（Issue `description`、Document／Project／Initiative `content`、Comment `body`）使用有方向 Markdown 等价比较，Linear 的等价改写列入 `verification.normalizedFields`，其余字段做精确比较；遇到短暂旧值按 `[250ms, 500ms, 1000ms, 2000ms]` 退避重读（总上限 `10s`）。
 
 ## 限流与重试
 

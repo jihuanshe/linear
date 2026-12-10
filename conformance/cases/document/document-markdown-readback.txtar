@@ -1,0 +1,40 @@
+Document update read-back accepts Linear's Markdown rewrites of stored content ("- " bullets become "* ", non-ASCII link URLs are percent-encoded): the write verifies with `content` reported as normalized instead of failing with exit 8.
+-- seed.json --
+{
+  "Document": [
+    {
+      "id": "50000000-0000-4000-8000-000000000002",
+      "slugId": "doc222222222",
+      "title": "Release checklist",
+      "content": "旧正文"
+    }
+  ]
+}
+-- run --
+linear document get doc222222222 --json > base.json
+-- file last.md --
+# 发布清单
+
+- 第一步
+- 第二步：见 [反馈](https://example.com/反馈)
+-- run --
+linear document update doc222222222 --body-file last.md --base-file base.json --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "50000000-0000-4000-8000-000000000002", "...": true},
+  "changes": [{"field": "content", "verdict": "write"}],
+  "verification": {"status": "verified", "normalizedFields": ["content"]}
+}
+-- mutations.json --
+{"documentUpdate": 1}
+-- state.json --
+{
+  "Document": [
+    {
+      "id": "50000000-0000-4000-8000-000000000002",
+      "content": "# 发布清单\n\n* 第一步\n* 第二步：见 [反馈](<https://example.com/%E5%8F%8D%E9%A6%88>)"
+    }
+  ]
+}

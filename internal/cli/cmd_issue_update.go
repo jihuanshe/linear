@@ -11,7 +11,6 @@ import (
 	"github.com/jihuanshe/linear/internal/basis"
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/graphql"
-	"github.com/jihuanshe/linear/internal/markdown"
 	"github.com/jihuanshe/linear/internal/types"
 )
 
@@ -882,9 +881,9 @@ func issueSummary(r *issueRecord) map[string]any {
 
 // issueReadBack is one read-back attempt of an issue update.
 type issueReadBack struct {
-	normalized, different []string
-	snap                  *issueSnapshot
-	err                   error
+	readBackDiff
+	snap *issueSnapshot
+	err  error
 }
 
 // checkIssueWrite compares one read-back against the written values; the
@@ -896,27 +895,14 @@ func checkIssueWrite(ctx context.Context, client *graphql.Client, issueID string
 	}
 	r := issueReadBack{snap: s}
 	if expectedDesc != nil {
-		if s.Record.Description == nil {
-			r.different = append(r.different, "description")
-		} else {
-			switch markdown.Compare(*expectedDesc, *s.Record.Description) {
-			case markdown.Exact:
-			case markdown.Normalized:
-				r.normalized = append(r.normalized, "description")
-			default:
-				r.different = append(r.different, "description")
-			}
-		}
+		r.checkMarkdown("description", *expectedDesc, s.Record.Description)
 	}
 	for k, want := range expectedScalars {
 		if !matchesExpectedIssueField(&s.Record, k, want) {
 			r.different = append(r.different, k)
 		}
 	}
-	if len(r.different) > 0 {
-		return "different", r
-	}
-	return "verified", r
+	return r.status(), r
 }
 
 func matchesExpectedIssueField(r *issueRecord, key string, want any) bool {

@@ -1,5 +1,6 @@
 // Package markdown implements directional read-back equivalence comparison for
-// Linear Issue descriptions. Original-value write guards must stay byte-exact
+// Markdown long text Linear stores (Issue descriptions, Document, Project and
+// Initiative content, Comment bodies). Original-value write guards must stay byte-exact
 // and must never call Compare.
 package markdown
 

@@ -556,26 +556,29 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 	if err := mutate(rt, client, `mutation UpdateComment($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success comment { id updatedAt editedAt } } }`, map[string]any{"id": cs.ID, "input": map[string]any{"body": desired}}, "commentUpdate", "Comment update", &rcpt); err != nil {
 		return err
 	}
-	// Exact read-back with bounded backoff (Comments are stored verbatim).
-	verStatus, lastReadErr := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, error) {
+	// Markdown round-trip read-back with bounded backoff.
+	type commentReadBack struct {
+		readBackDiff
+		err error
+	}
+	verStatus, rb := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, commentReadBack) {
 		after, err := fetchCommentSnap(ctx, client, cs.ID)
 		if err != nil {
-			return "unavailable", err
+			return "unavailable", commentReadBack{err: err}
 		}
-		if after.Body != nil && *after.Body == desired {
-			return "verified", nil
-		}
-		return "different", nil
+		var r commentReadBack
+		r.checkMarkdown("body", desired, after.Body)
+		return r.status(), r
 	})
 	if verStatus != "verified" {
-		msg := "Comment updated, but exact read-back verification failed."
-		if lastReadErr != nil {
-			msg = fmt.Sprintf("Comment updated, but exact read-back verification failed: %v", lastReadErr)
+		msg := "Comment updated, but read-back verification failed."
+		if rb.err != nil {
+			msg = fmt.Sprintf("Comment updated, but read-back verification failed: %v", rb.err)
 		}
 		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment, Changes: []changeEntry{{Field: "body", Verdict: "write"}}, Verification: &verification{Status: "verified"}})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment, Changes: []changeEntry{{Field: "body", Verdict: "write"}}, Verification: &verification{Status: "verified", NormalizedFields: rb.normalized}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Updated comment %s\n", cs.ID)

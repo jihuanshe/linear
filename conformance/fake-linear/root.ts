@@ -41,7 +41,10 @@ function refs(ctx: Context, typename: string, ids: unknown): string[] {
   return (ids as unknown[]).map((id) => lookup(ctx, typename, String(id)).id)
 }
 
-/** Linear rewrites issue descriptions (not comment bodies); see markdown.ts. */
+/**
+ * Linear rewrites issue descriptions and document content (not comment
+ * bodies); see markdown.ts.
+ */
 export function normalizeMarkdown(value: unknown): unknown {
   return typeof value === "string" ? normalizeLinearMarkdown(value) : value
 }
@@ -774,7 +777,7 @@ const documentCreate: RootField = ({ input }, ctx) => {
     slugId: id.replace(/-/g, "").slice(-12),
     documentContentId: ctx.store.newId(),
     title: String(data.title ?? ""),
-    content: data.content === undefined ? "" : data.content,
+    content: data.content === undefined ? "" : normalizeMarkdown(data.content),
     icon: data.icon ?? null,
     color: data.color ?? null,
     sortOrder: data.sortOrder ?? 0,
@@ -833,7 +836,9 @@ const documentUpdate: RootField = ({ id, input }, ctx) => {
       "sortOrder",
     ] as const
   ) {
-    if (key in data) next[key] = data[key]
+    if (key in data) {
+      next[key] = key === "content" ? normalizeMarkdown(data[key]) : data[key]
+    }
   }
   resolveDocumentParent(ctx, next, data)
   if (next.trashed === true) next.archivedAt = ctx.store.now()

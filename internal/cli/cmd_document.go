@@ -696,7 +696,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	}
 
 	if len(input) == 0 {
-		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "title": snap.Title}, changes, "", nil, snap.ID, fmt.Sprintf("No changes for document %s.", snap.Title))
+		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "title": snap.Title}, changes, "", readBackDiff{}, snap.ID, fmt.Sprintf("No changes for document %s.", snap.Title))
 	}
 	var rcpt struct {
 		Document map[string]any `json:"document"`
@@ -707,17 +707,17 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if strField(rcpt.Document, "id") == "" {
 		return receiptMismatch("Document update")
 	}
-	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, rb := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, readBackDiff) {
 		after, err := fetchDocumentSnapshot(ctx, client, snap.ID)
 		if err != nil {
-			return "unavailable", nil
+			return "unavailable", readBackDiff{}
 		}
-		var diff []string
+		var d readBackDiff
 		if v, ok := input["title"].(string); ok && after.Title != v {
-			diff = append(diff, "title")
+			d.different = append(d.different, "title")
 		}
-		if v, ok := input["content"].(string); ok && (after.Content == nil || *after.Content != v) {
-			diff = append(diff, "content")
+		if v, ok := input["content"].(string); ok {
+			d.checkMarkdown("content", v, after.Content)
 		}
 		if v, exists := input["icon"]; exists {
 			var wp *string
@@ -725,7 +725,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 				wp = &s
 			}
 			if !strPtrEqual(after.Icon, wp) {
-				diff = append(diff, "icon")
+				d.different = append(d.different, "icon")
 			}
 		}
 		if v, exists := input["projectId"]; exists {
@@ -735,13 +735,10 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 			}
 			want, _ := v.(string)
 			if got != want {
-				diff = append(diff, "project")
+				d.different = append(d.different, "project")
 			}
 		}
-		if len(diff) > 0 {
-			return "different", diff
-		}
-		return "verified", nil
+		return d.status(), d
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Document, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated document %s.", strField(rcpt.Document, "title")))
+	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Document, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated document %s.", strField(rcpt.Document, "title")))
 }

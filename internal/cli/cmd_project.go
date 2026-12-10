@@ -1006,7 +1006,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	}
 
 	if len(input) == 0 && len(labelsToAdd) == 0 && len(labelsToRemove) == 0 {
-		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", nil, snap.ID, fmt.Sprintf("No changes for project %s.", snap.Name))
+		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", readBackDiff{}, snap.ID, fmt.Sprintf("No changes for project %s.", snap.Name))
 	}
 	var updatedProj map[string]any
 	if len(input) > 0 {
@@ -1044,23 +1044,24 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
-	// Exact read-back (no Issue Markdown normalization). For incremental labels,
-	// verify target label membership so concurrent collaborators' labels stay intact.
+	// Read-back: `content` uses the Markdown round-trip comparator, other fields
+	// compare exactly. For incremental labels, verify target label membership so
+	// concurrent collaborators' labels stay intact.
 	checkLabelsAfter := input["labelIds"] != nil || len(labelsToAdd) > 0 || len(labelsToRemove) > 0
-	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, rb := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, readBackDiff) {
 		after, err := fetchProjectSnapshot(ctx, client, snap.ID, input["teamIds"] != nil, checkLabelsAfter)
 		if err != nil {
-			return "unavailable", nil
+			return "unavailable", readBackDiff{}
 		}
-		var diff []string
+		var d readBackDiff
 		if v, ok := input["name"].(string); ok && after.Name != v {
-			diff = append(diff, "name")
+			d.different = append(d.different, "name")
 		}
 		if v, ok := input["description"].(string); ok && (after.Desc == nil || *after.Desc != v) {
-			diff = append(diff, "description")
+			d.different = append(d.different, "description")
 		}
-		if v, ok := input["content"].(string); ok && (after.Content == nil || *after.Content != v) {
-			diff = append(diff, "content")
+		if v, ok := input["content"].(string); ok {
+			d.checkMarkdown("content", v, after.Content)
 		}
 		if v, exists := input["startDate"]; exists {
 			var wp *string
@@ -1068,7 +1069,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 				wp = &s
 			}
 			if !strPtrEqual(after.Start, wp) {
-				diff = append(diff, "startDate")
+				d.different = append(d.different, "startDate")
 			}
 		}
 		if v, exists := input["targetDate"]; exists {
@@ -1077,11 +1078,11 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 				wp = &s
 			}
 			if !strPtrEqual(after.Target, wp) {
-				diff = append(diff, "targetDate")
+				d.different = append(d.different, "targetDate")
 			}
 		}
 		if v, ok := input["statusId"].(string); ok && (after.Status == nil || after.Status.ID != v) {
-			diff = append(diff, "status")
+			d.different = append(d.different, "status")
 		}
 		if v, exists := input["leadId"]; exists {
 			got := ""
@@ -1090,31 +1091,28 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			}
 			want, _ := v.(string)
 			if got != want {
-				diff = append(diff, "lead")
+				d.different = append(d.different, "lead")
 			}
 		}
 		if _, exists := input["teamIds"]; exists && !types.SetEqual(after.TeamIDs, wantTeams) {
-			diff = append(diff, "teams")
+			d.different = append(d.different, "teams")
 		}
 		if _, exists := input["labelIds"]; exists && !types.SetEqual(after.LabelIDs, wantLabels) {
-			diff = append(diff, "labels")
+			d.different = append(d.different, "labels")
 		}
 		for _, lid := range labelsToAdd {
 			if !slices.Contains(after.LabelIDs, lid) {
-				diff = append(diff, "addedLabels")
+				d.different = append(d.different, "addedLabels")
 				break
 			}
 		}
 		for _, lid := range labelsToRemove {
 			if slices.Contains(after.LabelIDs, lid) {
-				diff = append(diff, "removedLabels")
+				d.different = append(d.different, "removedLabels")
 				break
 			}
 		}
-		if len(diff) > 0 {
-			return "different", diff
-		}
-		return "verified", nil
+		return d.status(), d
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, updatedProj, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated project %s.", strField(updatedProj, "name")))
+	return emitUpdateResult(rt, clierr.EffectApplied, updatedProj, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated project %s.", strField(updatedProj, "name")))
 }
