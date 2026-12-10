@@ -1241,7 +1241,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	}
 	if baseDoc != nil {
 		var checkFields []string
-		if fullBodyChange {
+		if fullBodyChange || hasReplaceOld {
 			checkFields = append(checkFields, "description")
 		}
 		if hasLabel {
