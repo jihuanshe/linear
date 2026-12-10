@@ -1,6 +1,6 @@
 ---
 name: graphql
-description: 查询 GraphQL schema、传递变量、完整分页与拆分复杂查询
+description: 查询 GraphQL schema、传递变量、完整分页与长尾写入
 commands:
   - api
   - schema
@@ -67,7 +67,7 @@ GRAPHQL
 
 ## 未覆盖的写入
 
-已由专用命令覆盖的写入优先使用专用命令。对于已裁剪的长尾写入（如创建／删除 Project、Initiative、Label 或发布进展更新），使用 `linear api --unprotected`：
+已由专用命令覆盖的写入优先使用专用命令。对于专用命令未覆盖的长尾写入（如创建／删除 Project、Initiative、Label 或发布进展更新），使用 `linear api --unprotected`：
 
 - `query` 传入 `--unprotected` 会被拒绝（退出码 `2`）。
 - `mutation` 缺少 `--unprotected` 或搭配 `--paginate` 会被拒绝（退出码 `2`）。

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -51,8 +52,8 @@ func nextCursorStrict(hasNextPage bool, endCursor *string, seen map[string]struc
 // PageInfo matches the GraphQL connection PageInfo object without renaming fields.
 type PageInfo struct {
 	HasNextPage     bool    `json:"hasNextPage"`
-	HasPreviousPage bool    `json:"hasPreviousPage,omitempty"`
-	StartCursor     *string `json:"startCursor,omitempty"`
+	HasPreviousPage bool    `json:"hasPreviousPage"`
+	StartCursor     *string `json:"startCursor"`
 	EndCursor       *string `json:"endCursor"`
 }
 
@@ -724,4 +725,36 @@ func validateCalendarDate(flag, val string) error {
 		fmt.Sprintf("Invalid `%s` %q: expected a valid YYYY-MM-DD calendar date.", flag, val),
 		"Pass a real calendar date in YYYY-MM-DD format, e.g. 2026-03-15.",
 	)
+}
+
+func emitWebOpen(rt *Runtime, u string, data map[string]any, org orgMeta) error {
+	if err := openBrowser(u); err != nil {
+		return err
+	}
+	if rt.Root.JSON {
+		return output.EmitJSON(rt.Stdout, entityEnvelope{
+			Data: data,
+			Meta: entityMeta{Organization: org},
+		}, rt.outputOptions(false))
+	}
+	if !rt.Root.Quiet {
+		_, err := fmt.Fprintln(rt.Stdout, u)
+		return err
+	}
+	return nil
+}
+
+func verificationFailureError(msg, suggestion, verStatus string, fields []string, cause error) *clierr.Error {
+	details := map[string]any{"verification": verStatus}
+	if len(fields) > 0 {
+		sorted := slices.Clone(fields)
+		slices.Sort(sorted)
+		details["fields"] = sorted
+	}
+	if cause != nil {
+		details["cause"] = cause.Error()
+	}
+	return clierr.New(clierr.VerificationError, msg, suggestion).
+		WithEffect(clierr.EffectApplied).
+		WithDetails(details)
 }

@@ -194,11 +194,11 @@ linear issue get ENG-1 --include relations --json
 -- run --
 linear issue relation delete ENG-1 blocks ENG-2 --json
 -- stdout.json --
-{"ok": true, "effect": "applied", "...": true}
+{"ok": true, "effect": "applied", "data": {"id": "{{*}}", "deleted": true}}
 -- run --
 linear issue relation delete ENG-1 blocks ENG-2 --json
 -- stdout.json --
-{"ok": true, "effect": "none", "...": true}
+{"ok": true, "effect": "none", "data": {"deleted": false}}
 -- mutations.json --
 {}
 -- run --

@@ -28,13 +28,13 @@ linear                       # 根领域导航
 linear issue                 # 领域子命令导航
 linear issue comment         # 嵌套命令组导航
 linear issue create --help   # 单命令参考
-linear usage --json          # 实时命令树（顶层 {command, subcommands}）与能力元数据
-linear usage --summary -j    # 精简目录（顶层 {commands, ...}）与写回执样例
+linear usage --json          # 实时命令树（顶层 {distribution, contract, command, subcommands}）与能力元数据
+linear usage --summary -j    # 精简目录（顶层 {distribution, contract, commands, ...}）与写回执样例
 ```
 
 ## 选择入口
 
-常见操作用专用命令；精确字段、少见筛选和跨实体查询用 `linear api`。只有专用命令未覆盖的写入才用原生 mutation（需显式 `--unprotected`），不绕过已有命令的名称解析、输入校验、原始值比较或读回。GraphQL 用法见 `linear guide graphql`。
+常见操作用专用命令；精确字段、少见筛选和跨实体查询用 `linear api`。只有专用命令未覆盖的写入才用原生 mutation（需显式 `--unprotected`），不绕过已有命令的名称解析、输入校验、原值比较或读回。GraphQL 用法见 `linear guide graphql`。
 
 受保护更新、批量 NDJSON 写入与效果码说明见 `linear guide automation`。
 
@@ -43,7 +43,7 @@ linear usage --summary -j    # 精简目录（顶层 {commands, ...}）与写回
 - `project update` 修改项目（Project），读取项目进展用 `project get <id> --include updates`；`initiative get <id> --include updates` 同理。发布进展或未覆盖的增删改走 `linear api`。
 - 项目的短简介是 `description`（上限 255 字符），长正文是 `content`（Overview）。正文更新用 `--content`／`--content-file` 或 `--replace-old`／`--replace-new`；先用 `project get <id> --json` 取 `meta.hashes` 或保存 `--base-file`。
 - `issue update --label` 和 `project update --label` 替换完整标签集（需 `--base-file` 或 `--unprotected`）；日常增删标签优先用原生增量 `--add-label`／`--remove-label`，不覆盖他人并发修改。
-- `issue attach` 上传本地文件并创建侧栏附件（Attachment）；如需在正文或评论中内联文件链接，先运行 `linear upload <file>` 再写入返回的 `assetUrl`。材料放置见 `linear guide issue-authoring`。
+- `issue attach` 上传本地文件并创建侧栏附件（Attachment）；如需在正文或评论中内联文件链接，先运行 `linear upload <file>`（或 `--json` 取 `data.assetUrl`）再写入返回的 `assetUrl`。材料放置见 `linear guide issue-authoring`。
 
 ## 授权与身份
 
@@ -51,11 +51,11 @@ linear usage --summary -j    # 精简目录（顶层 {commands, ...}）与写回
 
 `writes: true` 表示命令能修改远端状态。能力元数据、跳过删除确认的 `--yes`（`-y`）和 JSON 输出都不构成授权。
 
-用与后续命令相同的凭据和工作区参数运行 `auth whoami --json`，核对工作区短名 `organization.urlKey` 与稳定 `organization.id`：
+用与后续命令相同的凭据和工作区参数运行 `auth whoami --json`，核对工作区 slug `organization.urlKey` 与稳定 `organization.id`：
 
 - 使用已存凭据时，`auth list` 仅查看本地凭据库存，不触碰密钥环与网络。`--workspace <slug>` 选择单次命令身份，无需改默认工作区。
 - `LINEAR_API_KEY` 与 `--workspace` 互斥；使用环境密钥时，不带 `--workspace` 核对身份。
-- 缺凭据或 401 时，通过 `auth login` 或 `auth login --key-stdin` 写入凭据，不把密钥粘贴进命令行参数；无系统密钥环时用 `--plaintext`。
+- 缺凭据或 401 时，通过 `auth login`（交互终端）或 `auth login --key-stdin`（无交互）写入凭据，不把密钥粘贴进命令行参数；无系统密钥环时用 `--plaintext`。
 
 身份不匹配、凭据损坏或密钥环锁定时，CLI 直接返回 `AuthError`（退出码 `4`），不会静默回退到其他工作区或 OAuth 客户端凭据。
 
@@ -63,7 +63,7 @@ linear usage --summary -j    # 精简目录（顶层 {commands, ...}）与写回
 
 ## 从 URL 定位对象
 
-已知 Issue 或 Project URL 时可直接传给 `issue get`、`issue update`、`issue delete`、`project get`、`project update` 或 `favorite add`；CLI 会解析标识并核对 URL 中的工作区短名，与当前凭据所属组织不一致时返回 `ConflictError`（退出码 `6`），防止跨工作区误操作。
+已知 Issue、Project、Initiative 或 Document URL 时可直接传给对应的 `get`、`update`、`delete` 或 `favorite add`；CLI 会解析标识并核对 URL 中的工作区 slug，与当前凭据所属组织不一致时返回 `ConflictError`（退出码 `6`），防止跨工作区误操作。
 
 ## 确定查询范围
 

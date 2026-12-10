@@ -63,7 +63,7 @@ linear team states Engineering --limit 2 --json
   }
 }
 -- run --
-linear user list --include-disabled --with-teams --json
+linear user list --include-disabled --include teams --json
 -- stdout.json --
 {
   "nodes": [
@@ -75,7 +75,7 @@ linear user list --include-disabled --with-teams --json
   "...": true
 }
 -- run --
-linear user list --include-disabled --with-teams
+linear user list --include-disabled --include teams
 -- stdout --
 {{*}}ASSIGNABLE{{*}}TEAMS{{*}}ENG{{*}}
 -- run --
@@ -141,14 +141,23 @@ linear upload sample.txt --spill spilldir --json
 2
 -- no-requests --
 -- run --
+linear guide --list --json
+-- stdout.json --
+{"guides": [{"name": "automation", "...": true}, {"name": "core", "...": true}, {"...": true}, {"...": true}, {"...": true}]}
+-- no-requests --
+-- run --
 linear upload sample.txt --json
 -- stdout.json --
 {
-  "assetUrl": "https://uploads.linear.app/{{*}}",
-  "filename": "sample.txt",
-  "contentType": "{{*}}",
-  "size": 21,
-  "public": false
+  "ok": true,
+  "effect": "applied",
+  "data": {
+    "assetUrl": "https://uploads.linear.app/{{*}}",
+    "filename": "sample.txt",
+    "contentType": "{{*}}",
+    "size": 21,
+    "public": false
+  }
 }
 -- requests.json --
 [

@@ -22,7 +22,7 @@ type entityEnvelope struct {
 
 type entityMeta struct {
 	Organization orgMeta           `json:"organization"`
-	Hashes       map[string]string `json:"hashes"`
+	Hashes       map[string]string `json:"hashes,omitempty"`
 	Omitted      []string          `json:"omitted,omitempty"`
 }
 

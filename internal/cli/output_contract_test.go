@@ -581,7 +581,7 @@ func TestFieldsUnifiedProjectionAndPrefixRejection(t *testing.T) {
 		t.Fatalf("expected projected node {key:ENG}, got %#v", n0)
 	}
 
-	// 4. Flat commands project relative to top-level object (and array elements for guide --list).
+	// 4. Flat commands project relative to top-level object.
 	rc, out, errOut = runCLI("", "auth", "whoami", "--json", "--fields", "actor,organization.urlKey")
 	if rc != 0 || strings.TrimSpace(out) != `{"actor":"user","organization":{"urlKey":"kadoraba"}}` {
 		t.Fatalf("auth whoami --fields: rc=%d stdout=%q stderr=%q", rc, out, errOut)
@@ -590,9 +590,17 @@ func TestFieldsUnifiedProjectionAndPrefixRejection(t *testing.T) {
 	if rc != 0 || strings.TrimSpace(out) != `{"kind":"api"}` {
 		t.Fatalf("rate-limit --fields: rc=%d stdout=%q stderr=%q", rc, out, errOut)
 	}
-	rc, out, errOut = runCLI("", "guide", "--list", "--json", "--fields", "name")
+	rc, out, errOut = runCLI("", "guide", "--list", "--json", "--fields", "guides.name")
 	if rc != 0 || !strings.Contains(out, `{"name":"core"}`) || strings.Contains(out, `"description"`) {
 		t.Fatalf("guide --list --fields: rc=%d stdout=%q stderr=%q", rc, out, errOut)
+	}
+
+	// 5. Enveloped commands reject all envelope keys in --fields before side effects.
+	for _, bad := range []string{"ok", "effect", "pageInfo", "changes", "verification", "resolutions", "reconciliation"} {
+		rc, out, errOut = runCLI("", "team", "list", "--json", "--fields", bad)
+		if rc != 2 || !strings.Contains(out, `"code":"ValidationError"`) {
+			t.Fatalf("team list --fields %s: expected exit 2 ValidationError, got rc=%d stdout=%q stderr=%q", bad, rc, out, errOut)
+		}
 	}
 }
 
@@ -1198,5 +1206,141 @@ func TestSchemaDumpJSONValidationMessage(t *testing.T) {
 	}
 	if !strings.Contains(out, "SDL") || !strings.Contains(out, "--search") {
 		t.Fatalf("schema --json should explain raw SDL and suggest type/field or --search: stdout=%q stderr=%q", out, errOut)
+	}
+}
+
+func TestFinalPolishContractConsistency(t *testing.T) {
+	binDir := t.TempDir()
+	for _, opener := range []string{"open", "xdg-open"} {
+		p := filepath.Join(binDir, opener)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	const (
+		issUUID = "20000000-0000-4000-8000-000000000001"
+		prjUUID = "30000000-0000-4000-8000-000000000001"
+		iniUUID = "40000000-0000-4000-8000-000000000001"
+		docUUID = "50000000-0000-4000-8000-000000000001"
+		cmtUUID = "60000000-0000-4000-8000-000000000001"
+		orgJSON = `"organization":{"id":"org1","name":"Kadoraba","urlKey":"kadoraba"}`
+	)
+	var gotSearchComments bool
+	var clearedAssignee atomic.Bool
+	var commentUpdated atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(body.Query, "IssueURL"):
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"issue":{"id":"` + issUUID + `","identifier":"ENG-1","url":"https://linear.app/kadoraba/issue/ENG-1"}}}`))
+		case strings.Contains(body.Query, "ProjectWeb"):
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"project":{"id":"` + prjUUID + `","slugId":"p1","name":"Alpha","url":"https://linear.app/kadoraba/project/p1"}}}`))
+		case strings.Contains(body.Query, "InitiativeWeb"):
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"initiative":{"id":"` + iniUUID + `","slugId":"i1","name":"Init","url":"https://linear.app/kadoraba/initiative/i1"}}}`))
+		case strings.Contains(body.Query, "DocumentWeb"):
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"document":{"id":"` + docUUID + `","slugId":"d1","title":"Spec","url":"https://linear.app/kadoraba/document/d1"}}}`))
+		case strings.Contains(body.Query, "SearchIssues"):
+			if v, ok := body.Variables["includeComments"].(bool); ok && v {
+				gotSearchComments = true
+			}
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"searchIssues":{"nodes":[{"id":"` + issUUID + `","identifier":"ENG-1","title":"T","priority":2,"priorityLabel":"High","url":"https://linear.app/kadoraba/issue/ENG-1"}],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}}}}`))
+		case strings.Contains(body.Query, "BatchIssues") || strings.Contains(body.Query, "ListIssues"):
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"issues":{"nodes":[{"id":"` + issUUID + `","identifier":"ENG-1","title":"T","priority":2,"priorityLabel":"High","url":"https://linear.app/kadoraba/issue/ENG-1"}],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}}}}`))
+		case strings.Contains(body.Query, "issueUpdate"):
+			clearedAssignee.Store(true)
+			_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + issUUID + `","identifier":"ENG-1","title":"T","priority":2,"updatedAt":"2026-01-01T00:00:01Z"}}}}`))
+		case strings.Contains(body.Query, "GetIssue"):
+			assignee := `{"id":"user-1","name":"Alex","displayName":"alex"}`
+			if clearedAssignee.Load() {
+				assignee = `null`
+			}
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"issue":{"id":"` + issUUID + `","identifier":"ENG-1","title":"T","description":"d","priority":2,"updatedAt":"2026-01-01T00:00:00Z","assignee":` + assignee + `,"team":{"id":"team-1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		case strings.Contains(body.Query, "ProjectSnap"):
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"project":{"id":"` + prjUUID + `","slugId":"p1","name":"Alpha","description":"d","content":"c"}}}`))
+		case strings.Contains(body.Query, "GetComment"):
+			b := "old"
+			if commentUpdated.Load() {
+				b = "new"
+			}
+			_, _ = w.Write([]byte(`{"data":{` + orgJSON + `,"comment":{"id":"` + cmtUUID + `","body":"` + b + `","url":"https://linear.app/kadoraba/issue/ENG-1#comment-1"}}}`))
+		case strings.Contains(body.Query, "commentUpdate"):
+			commentUpdated.Store(true)
+			_, _ = w.Write([]byte(`{"data":{"commentUpdate":{"success":true,"comment":{"id":"` + cmtUUID + `","updatedAt":"2026-01-01T00:00:01Z"}}}}`))
+		default:
+			t.Errorf("unexpected query: %s", body.Query)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	// 1. All four get --web commands emit entity envelope under --json and stay silent under --quiet.
+	for _, cmd := range [][]string{
+		{"issue", "get", "ENG-1"},
+		{"project", "get", "p1"},
+		{"initiative", "get", "i1"},
+		{"document", "get", "d1"},
+	} {
+		rc, out, errOut := runCLI("", append(append([]string(nil), cmd...), "--web", "--json", "--fields", "url")...)
+		if rc != 0 || !strings.Contains(out, `"data":{"url":"https://linear.app/kadoraba/`) || !strings.Contains(out, `"organization":{"id":"org1"`) {
+			t.Fatalf("%v --web --json --fields url: rc=%d out=%q err=%q", cmd, rc, out, errOut)
+		}
+		rc, out, errOut = runCLI("", append(append([]string(nil), cmd...), "--web", "--quiet")...)
+		if rc != 0 || out != "" {
+			t.Fatalf("%v --web --quiet: rc=%d out=%q err=%q", cmd, rc, out, errOut)
+		}
+	}
+
+	// 2. Duplicate identical --id does not mislabel aliasOf; cursors are null; meta.organization is present.
+	rc, out, errOut := runCLI("", "issue", "list", "--id", "ENG-1", "--id", "ENG-1", "--json")
+	if rc != 0 {
+		t.Fatalf("duplicate --id: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+	if strings.Contains(out, `"aliasOf"`) || !strings.Contains(out, `"duplicates":1`) || !strings.Contains(out, `"startCursor":null,"endCursor":null`) || !strings.Contains(out, `"urlKey":"kadoraba"`) {
+		t.Fatalf("unexpected duplicate --id output: %s", out)
+	}
+
+	// 3. issue list -p and issue search --include-comments include meta.organization and explicit PageInfo fields.
+	rc, out, errOut = runCLI("", "issue", "list", "-p", "high", "--json")
+	if rc != 0 || !strings.Contains(out, `"hasPreviousPage":false`) || !strings.Contains(out, `"urlKey":"kadoraba"`) {
+		t.Fatalf("issue list -p high: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+	rc, out, errOut = runCLI("", "issue", "search", "foo", "--include-comments", "--json")
+	if rc != 0 || !gotSearchComments || !strings.Contains(out, `"urlKey":"kadoraba"`) {
+		t.Fatalf("issue search --include-comments: rc=%d gotSearchComments=%v out=%q err=%q", rc, gotSearchComments, out, errOut)
+	}
+
+	// 4. issue update --clear-assignee works and --unassign is rejected.
+	rc, out, errOut = runCLI("", "issue", "update", "ENG-1", "--clear-assignee", "--json")
+	if rc != 0 || !strings.Contains(out, `"effect":"applied"`) {
+		t.Fatalf("issue update --clear-assignee: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+	rc, _, _ = runCLI("", "issue", "update", "ENG-1", "--unassign", "--json")
+	if rc != 2 {
+		t.Fatalf("expected --unassign to fail with exit 2, got %d", rc)
+	}
+
+	// 5. --quiet consistency: project update no-op is silent; comment update applied prints comment ID.
+	rc, out, errOut = runCLI("", "project", "update", "p1", "--name", "Alpha", "--quiet")
+	if rc != 0 || out != "" {
+		t.Fatalf("project update no-op --quiet should be silent: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+	rc, out, errOut = runCLI("", "issue", "comment", "update", cmtUUID, "--body", "new", "--unprotected", "--quiet")
+	if rc != 0 || strings.TrimSpace(out) != cmtUUID {
+		t.Fatalf("comment update applied --quiet should print ID: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+
+	// 6. usage api --json reports writes: true for linear api.
+	rc, out, errOut = runCLI("", "usage", "api", "--json")
+	if rc != 0 || !strings.Contains(out, `"writes":true`) {
+		t.Fatalf("usage api --json: expected writes:true, got rc=%d out=%q err=%q", rc, out, errOut)
 	}
 }

@@ -35,7 +35,7 @@ type BuildInfo struct {
 	BuiltAt string
 }
 
-// Root defines global options and all 53 canonical v2 leaves (52 excluding `usage`).
+// Root defines global options and all canonical v2 CLI commands.
 type Root struct {
 	Workspace string `name:"workspace" help:"Use saved credentials for this workspace slug."`
 	JSON      bool   `name:"json" short:"j" help:"Emit machine-readable JSON."`
@@ -58,7 +58,7 @@ type Root struct {
 	Label      LabelCmd      `cmd:"" help:"List issue labels."`
 	Auth       AuthCmd       `cmd:"" help:"Manage credentials and inspect active identity."`
 	Schema     SchemaCmd     `cmd:"" outputs:"raw,text,json" help:"Inspect the embedded Linear GraphQL schema."`
-	API        APICmd        `cmd:"" outputs:"json" help:"Execute a raw GraphQL query or mutation."`
+	API        APICmd        `cmd:"" outputs:"json" writes:"true" help:"Execute a raw GraphQL query or mutation."`
 	Guide      GuideCmd      `cmd:"" outputs:"text,json" help:"Read embedded Linear CLI workflow guides."`
 	Usage      UsageCmd      `cmd:"" outputs:"text,json" help:"Inspect live command capability metadata."`
 	Upload     UploadCmd     `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Upload a local file via presigned URL."`
@@ -644,13 +644,15 @@ func isEnvelopedCommand(n *kong.Node) bool {
 	switch nodePath(n) {
 	case "linear version",
 		"linear rate-limit",
+		"linear auth login",
+		"linear auth logout",
+		"linear auth default",
 		"linear auth whoami",
 		"linear auth list",
 		"linear auth key",
 		"linear schema",
 		"linear guide",
 		"linear usage",
-		"linear upload",
 		"linear download",
 		"linear api":
 		return false

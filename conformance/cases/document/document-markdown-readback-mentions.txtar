@@ -19,7 +19,7 @@ linear document get doc333333333 --json > base.json
 
 见 https://linear.app/jihuanshe/profiles/alex 处理，请[朱思远](https://linear.app/jihuanshe/profiles/zhusiyuan)看
 -- run --
-linear document update doc333333333 --body-file last.md --base-file base.json --json
+linear document update doc333333333 --content-file last.md --base-file base.json --json
 -- stdout.json --
 {
   "ok": true,

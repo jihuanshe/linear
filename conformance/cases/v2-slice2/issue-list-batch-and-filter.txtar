@@ -40,7 +40,8 @@ linear issue list --id ENG-1 --json
   "nodes": [
     {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true}
   ],
-  "pageInfo": {"hasNextPage": false, "...": true},
+  "pageInfo": {"hasNextPage": false, "hasPreviousPage": false, "startCursor": null, "endCursor": null},
+  "meta": {"organization": {"id": "0a000000-0000-4000-8000-000000000001", "name": "Kadoraba", "urlKey": "kadoraba"}},
   "resolutions": [
     {"input": "ENG-1", "status": "found", "id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1"}
   ],
@@ -54,7 +55,8 @@ linear issue list --id-file ids.txt --json
     {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true},
     {"id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2", "...": true}
   ],
-  "pageInfo": {"hasNextPage": false, "...": true},
+  "pageInfo": {"hasNextPage": false, "hasPreviousPage": false, "startCursor": null, "endCursor": null},
+  "meta": {"organization": {"id": "0a000000-0000-4000-8000-000000000001", "name": "Kadoraba", "urlKey": "kadoraba"}},
   "resolutions": [
     {"input": "ENG-1", "status": "found", "id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1"},
     {"input": "OLD-9", "status": "found", "id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "aliasOf": "ENG-1"},
@@ -82,7 +84,8 @@ linear issue list --id ENG-1 --id ENG-2 --json
     {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true},
     {"id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2", "...": true}
   ],
-  "pageInfo": {"hasNextPage": false, "...": true},
+  "pageInfo": {"hasNextPage": false, "hasPreviousPage": false, "startCursor": null, "endCursor": null},
+  "meta": {"organization": {"id": "0a000000-0000-4000-8000-000000000001", "name": "Kadoraba", "urlKey": "kadoraba"}},
   "resolutions": [
     {"input": "ENG-1", "status": "found", "id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1"},
     {"input": "ENG-2", "status": "found", "id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2"}

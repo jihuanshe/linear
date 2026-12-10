@@ -13,9 +13,9 @@ import (
 // issue create
 
 type IssueCreateCmd struct {
-	Team                 string   `name:"team" help:"Team key or UUID (defaults to configured team_key)."`
+	Team                 string   `name:"team" help:"Team key, name, or UUID (defaults to configured team_key)."`
 	Title                string   `name:"title" required:"" help:"Issue title."`
-	Body                 string   `name:"body" help:"Issue description verbatim (never expands @file or -)."`
+	Body                 string   `name:"body" help:"Issue description verbatim (maps to description; never expands @file or -)."`
 	BodyFile             string   `name:"body-file" help:"Read issue description from file path or '-' (stdin)."`
 	Edit                 bool     `name:"edit" help:"Compose issue description in configured editor."`
 	Priority             string   `name:"priority" short:"p" help:"Priority (0-4 or none|urgent|high|medium|low)."`

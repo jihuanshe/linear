@@ -171,23 +171,25 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 	}
 	if c.Web {
 		raw, err := queryExec(rt.InflightCtx, client, `query DocumentWeb($id: String!) {
+  organization { id name urlKey }
   document(id: $id) { id slugId title url }
 }`, map[string]any{"id": ref})
 		if err != nil {
 			return err
 		}
 		var d struct {
-			Document *passNode[linearNode] `json:"document"`
+			Organization orgMeta               `json:"organization"`
+			Document     *passNode[linearNode] `json:"document"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Document == nil {
 			return clierr.NotFound(fmt.Sprintf("Document %q not found.", c.ID), "")
 		}
-		u := d.Document.View.URL
-		if err := openBrowser(u); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(rt.Stdout, u)
-		return err
+		return emitWebOpen(rt, d.Document.View.URL, map[string]any{
+			"id":     d.Document.View.ID,
+			"slugId": d.Document.View.SlugID,
+			"title":  d.Document.View.Title,
+			"url":    d.Document.View.URL,
+		}, d.Organization)
 	}
 	extra := ""
 	if inc["comments"] {
@@ -274,14 +276,14 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 }
 
 type DocumentCreateCmd struct {
-	Title      string `name:"title" required:"" help:"Document title."`
-	Body       string `name:"body" help:"Markdown body (literal text; does not read @file or '-')."`
-	BodyFile   string `name:"body-file" help:"Read Markdown body from file or '-'."`
-	Edit       bool   `name:"edit" help:"Compose Markdown body in external editor."`
-	Icon       string `name:"icon" help:"Optional icon name."`
-	Project    string `name:"project" help:"Attach to project (exactly one of --project, --issue, or --initiative is required)."`
-	Issue      string `name:"issue" help:"Attach to issue (exactly one of --project, --issue, or --initiative is required)."`
-	Initiative string `name:"initiative" help:"Attach to initiative (exactly one of --project, --issue, or --initiative is required)."`
+	Title       string `name:"title" required:"" help:"Document title."`
+	Content     string `name:"content" help:"Markdown content (literal text; does not read @file or '-')."`
+	ContentFile string `name:"content-file" help:"Read Markdown content from file or '-'."`
+	Edit        bool   `name:"edit" help:"Compose Markdown content in external editor."`
+	Icon        string `name:"icon" help:"Optional icon name."`
+	Project     string `name:"project" help:"Attach to project (exactly one of --project, --issue, or --initiative is required)."`
+	Issue       string `name:"issue" help:"Attach to issue (exactly one of --project, --issue, or --initiative is required)."`
+	Initiative  string `name:"initiative" help:"Attach to initiative (exactly one of --project, --issue, or --initiative is required)."`
 }
 
 const documentCreateMutation = `mutation CreateDocument($input: DocumentCreateInput!) {
@@ -326,7 +328,7 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 			"A document must belong to exactly one parent entity.",
 		)
 	}
-	body, hasBody, err := readTextInput(rt, "body", rt.flagSet("body"), c.Body, rt.flagSet("body-file"), c.BodyFile, c.Edit, "")
+	content, hasContent, err := readTextInput(rt, "content", rt.flagSet("content"), c.Content, rt.flagSet("content-file"), c.ContentFile, c.Edit, "")
 	if err != nil {
 		return err
 	}
@@ -335,8 +337,8 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 		return err
 	}
 	input := map[string]any{"title": c.Title}
-	if hasBody {
-		input["content"] = body
+	if hasContent {
+		input["content"] = content
 	}
 	if c.Icon != "" {
 		input["icon"] = c.Icon
@@ -506,8 +508,8 @@ func findActiveDocumentCommentAnchors(ctx context.Context, client *graphql.Clien
 type DocumentUpdateCmd struct {
 	ID              string   `arg:"" help:"Document UUID, slug, or URL."`
 	Title           string   `name:"title" help:"New document title."`
-	Body            string   `name:"body" help:"New Markdown content (literal text; protected)."`
-	BodyFile        string   `name:"body-file" help:"Read Markdown content from file or '-'."`
+	Content         string   `name:"content" help:"New Markdown content (literal text; protected)."`
+	ContentFile     string   `name:"content-file" help:"Read Markdown content from file or '-'."`
 	Edit            bool     `name:"edit" help:"Edit Markdown content in external editor."`
 	ReplaceOld      string   `name:"replace-old" help:"Unique literal substring in content to replace."`
 	ReplaceNew      string   `name:"replace-new" help:"Replacement text for --replace-old."`
@@ -515,11 +517,11 @@ type DocumentUpdateCmd struct {
 	ClearIcon       bool     `name:"clear-icon" help:"Clear icon."`
 	Project         string   `name:"project" help:"Move document to project."`
 	AllowAnchorLoss bool     `name:"allow-anchor-loss" help:"Allow replacing content even when active inline comment anchors exist."`
-	IfMatch         []string `name:"if-match" help:"Opaque observed-value token: field=token (e.g. content=v2:...; repeatable)."`
+	IfMatch         []string `name:"if-match" help:"Basis token for observed-value check: field=token (e.g. content=v2:...; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
 	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
-	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (NEVER skips inline comment anchor guard)."`
+	Unprotected     bool     `name:"unprotected" help:"Skip observed-value check (never skips inline comment anchor guard)."`
 }
 
 const documentUpdateMutation = `mutation UpdateDocument($id: String!, $input: DocumentUpdateInput!) {
@@ -531,8 +533,8 @@ const documentUpdateMutation = `mutation UpdateDocument($id: String!, $input: Do
 
 func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	hasTitle := rt.flagSet("title")
-	hasBody := rt.flagSet("body")
-	hasBodyFile := rt.flagSet("body-file")
+	hasContent := rt.flagSet("content")
+	hasContentFile := rt.flagSet("content-file")
 	hasRepOld := rt.flagSet("replace-old")
 	hasRepNew := rt.flagSet("replace-new")
 	hasIcon := rt.flagSet("icon")
@@ -544,7 +546,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if hasIcon && c.ClearIcon {
 		return clierr.Validation("Cannot combine a field flag with its matching `--clear-*` flag.", "")
 	}
-	if err := checkReplacePair(hasRepOld, hasRepNew, c.ReplaceOld, hasBody, hasBodyFile, c.Edit); err != nil {
+	if err := checkReplacePair(hasRepOld, hasRepNew, c.ReplaceOld, hasContent, hasContentFile, c.Edit); err != nil {
 		return err
 	}
 	allExpects := append(append([]string(nil), c.Expect...), c.ExpectField...)
@@ -559,7 +561,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	newCont, wantCont, err := readTextInput(rt, "body", hasBody, c.Body, hasBodyFile, c.BodyFile, false, "")
+	newCont, wantCont, err := readTextInput(rt, "content", hasContent, c.Content, hasContentFile, c.ContentFile, false, "")
 	if err != nil {
 		return err
 	}
@@ -594,7 +596,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if c.Edit {
 		_, cPres := snap.Raw["content"]
 		editTok = basis.TextToken(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content)
-		edited, _, err := readTextInput(rt, "body", false, "", false, "", true, strPtrVal(snap.Content))
+		edited, _, err := readTextInput(rt, "content", false, "", false, "", true, strPtrVal(snap.Content))
 		if err != nil {
 			return err
 		}

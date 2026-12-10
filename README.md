@@ -38,7 +38,7 @@ linear issue get ENG-123 --json > original.json
 linear issue update ENG-123 --base-file original.json --expect-field state --state "In Progress"
 ```
 
-`--base-file` 保存的是讨论前读到的原值；`--expect-field state` 要求状态在写入前仍与原值一致，否则以冲突退出、不派发写入。多行 Markdown 用 `--description-file`、`--body-file` 或 `--content-file`（`-` 表示 stdin）传入，避免 shell 改写正文。
+`--base-file` 保存的是讨论前读到的原值；`--expect-field state` 要求状态在写入前仍与原值一致，否则以冲突退出、不派发写入。多行 Markdown 正文建议经文件或 stdin（`-`）传入，避免 shell 改写：Issue 与评论用 `--body-file`，Project、Initiative 与 Document 的长正文用 `--content-file`。
 
 无人值守执行时分离 stdout 与 stderr，并显式选择 `--json`（`-j`）、`--jsonl` 或 `--quiet`：
 
@@ -51,9 +51,10 @@ NO_COLOR=1 linear issue get ENG-123 --json >issue.json 2>error.log
 | 任务                                 | 入口                                                         |
 | ------------------------------------ | ------------------------------------------------------------ |
 | 安装、登录、切换工作区、AI 应用身份  | [安装、认证与配置](docs/setup.md)                            |
+| 命令选择、核对工作区、查询范围与授权 | `linear guide core`                                          |
 | 自动化输出、分页、写入效果与并发保护 | `linear guide automation`                                    |
 | 编写可独立交接的 Issue               | `linear guide issue-authoring`                               |
-| Markdown 往返规范化与替换语义        | `linear guide markdown`                                      |
+| 成员提及、可折叠正文与 Markdown 读回 | `linear guide markdown`                                      |
 | 查询专用命令未覆盖的字段             | `linear guide graphql`、`linear schema`、`linear api --help` |
 | 完整 `contract: 2` 规范              | [SPEC.md](SPEC.md)                                           |
 | 开发、测试与发布                     | [仓库维护规则](AGENTS.md)                                    |

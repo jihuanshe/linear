@@ -25,18 +25,21 @@ var allIssueOmitted = []string{
 	"attachments",
 	"documents",
 	"children",
-	"context",
 }
 
 // parseIssueIncludeSet expands `context` into the connections it stands for, so
-// selection, hydration, rendering, and meta.omitted all see the same set.
+// selection, hydration, rendering, and meta.omitted all see the same real keys.
 func parseIssueIncludeSet(spec string, full bool) (map[string]bool, error) {
-	inc, err := parseIncludeSet(spec, full, allIssueOmitted)
-	if err != nil || !inc["context"] {
-		return inc, err
+	allowed := append(slices.Clone(allIssueOmitted), "context")
+	inc, err := parseIncludeSet(spec, full, allowed)
+	if err != nil {
+		return nil, err
 	}
-	for _, k := range []string{"comments", "history", "relations", "attachments", "children"} {
-		inc[k] = true
+	if inc["context"] {
+		delete(inc, "context")
+		for _, k := range []string{"comments", "history", "relations", "attachments", "children"} {
+			inc[k] = true
+		}
 	}
 	return inc, nil
 }
