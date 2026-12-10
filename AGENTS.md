@@ -1,12 +1,12 @@
 # Linear CLI 维护规则
 
-本仓维护 `jihuanshe/linear`：面向人类、AI Agent 和无人值守自动化的 Linear CLI，冻结契约为 `contract: 2`，不为旧契约保留兼容代码。用户入口与安装见 [README](README.md) 和 [docs/setup.md](docs/setup.md)，契约见 [SPEC.md](SPEC.md)；本文件只记录代码、文档、测试和发布的维护约束。
+本仓维护 `jihuanshe/linear`：面向人类、AI Agent 和无人值守自动化的 Linear CLI，冻结契约为 `contract: 2`。命令和机器输出不兼容 v1，也不为它们保留兼容代码；已保存的凭据文件与密钥环条目仍按 SPEC 第 7 节读取，升级用户无需重新登录。用户入口与安装见 [README](README.md) 和 [docs/setup.md](docs/setup.md)，契约见 [SPEC.md](SPEC.md)；本文件只记录代码、文档、测试和发布的维护约束。
 
 `CLAUDE.md` 是指向本文件的符号链接，不单独维护。
 
 ## 语言与事实归属
 
-产品代码只有 Go，编译坚持 `CGO_ENABLED=0`。TypeScript 由 Node.js 直接执行 `.ts`、不经构建，只用于 conformance runner、fake Linear、schema 同步和 harness 测试。Bash 只用于发布资产 `install.sh` 与 Orb 的 `.agents/setup`、`.agents/resume`，CI 只对它们做 `bash -n`；安装器行为由 `test/install.test.ts` 覆盖。
+产品代码只有 Go，编译坚持 `CGO_ENABLED=0`。TypeScript 由 Node.js 直接执行 `.ts`、不经构建，只用于 conformance runner、fake Linear、schema 同步和 harness 测试。Bash 只用于发布资产 `install.sh` 与 Orb 的 `.agents/setup`、`.agents/resume`，CI 对三个脚本逐一做 `bash -n`；安装器行为由 `test/install.test.ts` 覆盖。
 
 | 事实                                   | 唯一事实来源                                                                                            |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -41,7 +41,7 @@
 ## 原始读取与写入
 
 - Issue、Comment、Project、Initiative、Document 的字段替换通过 `internal/basis` 共用原值比较；读取保留 `{organization, <API 对象>}`、稳定 ID，以及字段缺失与显式 `null` 的区别。透传给用户的 Linear 数据、GraphQL 变量与过滤条件保持原始 JSON，不为读取方便改成结构体。
-- 原始读取在讨论或编辑前保存，提交前再做最终窄读，不能临时读取新值冒充原值。只提交判定为写入的字段，一个字段冲突就拒绝整个更新；长文本按 `internal/markdown` 的往返等价比较，只有明确的 ID 集合按集合比较。
+- 原始读取在讨论或编辑前保存，提交前再做最终窄读，不能临时读取新值冒充原值。只提交判定为写入的字段，一个字段冲突就拒绝整个更新。写前比较按原始字节进行，只有明确的 ID 集合按集合比较；写后读回才对 Markdown 字段按 `internal/markdown` 的往返等价验证（SPEC 第 6.2 节），不要把等价比较用在写前，否则会覆盖并发编辑。
 - 默认缺依据就拒绝；`--unprotected` 只跳过原值比较，保留领域校验。Document 行内评论锚点检查是独立守卫，只有 `--allow-anchor-loss` 能放行。原生增量 mutation（如 `projectAddLabel`）不改成整集合替换，读回按目标成员关系核验。
 - 实际 mutation 使用解析后的同一 UUID；按名解析里程碑或团队作用域字段后，最终窄读核验所依赖的项目或团队没有漂移。
 - 原生 `api` 是明确例外：mutation 要求 `--unprotected`，原样保留 GraphQL 响应，自动分页只处理 query。
@@ -83,10 +83,10 @@ mise run hooks:install
    git diff --check
    ```
 
-pre-commit hook 检查暂存文件的 `gofmt`、dprint、Markdown 结构和中英文排版。PR 门禁 `verify-pull-request.yml` 跑 Go 竞态测试与五平台交叉编译、Linux Secret Service 集成测试、文档与 harness 测试、全部 conformance 用例，以及 Windows 上唯一的 `TestWindowsWincredInterop`；ruleset 只要求汇总作业 `Source gate`。另有 `company-commit-identity.yml` 要求提交的 author 与 committer 都是 `@jihuanshe.com` 邮箱，提交前用 `git config --show-origin --get user.email` 核对。
+pre-commit hook 检查暂存文件的 `gofmt`、dprint、Markdown 结构和中英文排版。PR 门禁 `verify-pull-request.yml` 跑 Go 竞态测试与五平台交叉编译、Linux Secret Service 集成测试、文档与 harness 测试、全部 conformance 用例，以及 Windows 上唯一的 `TestWindowsWincredInterop`。`main` 的生效规则要求必需状态检查 `Source gate` 通过、评审线程全部解决。组织另外要求 `company-commit-identity.yml` 通过：author 与 committer 须为 `@jihuanshe.com` 邮箱或该 workflow 允许名单里的自动化邮箱（如每周 schema 同步用的 Actions 邮箱），网页提交的 committer 可以是 `noreply@github.com`。人工提交前用 `git config --show-origin --get user.email` 核对，不要重写允许名单内的自动化提交。
 
 ## 合并即发布
 
-`main` 受保护，只接受 squash 合并。每次合并都会触发 `ship-main.yml`：先用 `workflow_call` 对合并后的提交复跑整套 PR 门禁，再发布滚动版本 `0.0.<提交时间戳>-g<短 SHA>` 的 GitHub Release，仍是 `main` 最新提交时标记为 `latest`，并记录同版本的 Linear Release。所以合并 PR 就是发布，合并前取得用户授权；其他分支可直接 push。不手工改版本、打 tag 或另建发布流程，发布步骤与发布后验证见 `.agents/skills/releasing/SKILL.md`。
+`main` 受保护，只接受 squash 合并。每次合并都会触发 `ship-main.yml`：先用 `workflow_call` 对合并后的提交复跑 `verify-pull-request.yml`，再发布滚动版本 `0.0.<提交时间戳>-g<短 SHA>` 的 GitHub Release，仍是 `main` 最新提交时标记为 `latest`，并记录同版本的 Linear Release。所以合并 PR 就是发布，合并前取得用户授权；其他分支可直接 push。不手工改版本、打 tag 或另建发布流程，发布步骤与发布后验证见 `.agents/skills/releasing/SKILL.md`。
 
 本仓是 `schpet/linear-cli` 的 GitHub fork，`gh repo clone` 会把 `upstream` 记为 gh 的默认仓库，不带 `-R` 的 `gh pr`、`gh issue` 会读写上游。gh 命令一律带 `-R jihuanshe/linear`，或 clone 后先运行 `gh repo set-default jihuanshe/linear`。

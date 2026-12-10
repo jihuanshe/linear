@@ -4,7 +4,7 @@
 
 ## 1. 适用范围
 
-契约只约束可观察行为：参数、stdin、环境变量和文件进，stdout、stderr、退出码、写入效果和 Linear 状态出。[conformance/](conformance/) 黑盒用例是语言无关的验收依据。`contract: 2` 不兼容 v1，也不为 v1 保留兼容代码；第 2.12 节列出已移除的 v1 命令及替代路径。
+契约只约束可观察行为：参数、stdin、环境变量和文件进，stdout、stderr、退出码、写入效果和 Linear 状态出。[conformance/](conformance/) 黑盒用例是语言无关的验收依据。`contract: 2` 的命令和机器输出不兼容 v1，第 2.12 节列出已移除的 v1 命令及替代路径；已保存的凭据文件与系统密钥环条目继续按第 7 节读取。
 
 ## 2. Canonical 命令表（45 个叶子）
 
