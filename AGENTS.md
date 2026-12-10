@@ -19,7 +19,7 @@
 | 结构化输出、`--spill` 与终端渲染       | `internal/output/`、`internal/ui/`、`internal/editor/`                                                              |
 | 语言无关的行为用例与 fake Linear       | `conformance/`（格式与校准见 `conformance/README.md`）                                                              |
 | 独立 Python 可执行文件验收             | `test/contract/`（只依赖 Python 标准库，运行方式见 `test/contract/README.md`）                                      |
-| 开发工具版本与任务                     | `go.mod`、`mise.toml`、`mise.lock`、`deno.json`、`deno.lock`                                                        |
+| 开发工具版本与任务                     | `go.mod`、`mise.toml`、`mise.lock`、`package.json`、`package-lock.json`、`tsconfig.json`、`dprint.json`             |
 | 提交前检查与 Markdown 规则             | `prek.toml`、`.markdownlint-cli2.jsonc`、`.autocorrectrc`                                                           |
 | Orb 工具链                             | `.agents/setup`、`.agents/resume`                                                                                   |
 | PR 门禁与滚动发布                      | `.github/workflows/verify-pull-request.yml`、`.github/workflows/ship-main.yml`、`.agents/skills/releasing/SKILL.md` |
@@ -61,15 +61,15 @@
 
 ## 开发与验证
 
-1. `go.mod` 与 `mise.toml` 固定 Go、Deno（供 conformance runner、fake Linear、安装脚本测试与文档格式化使用）、Node.js、Python、uv、markdownlint-cli2、AutoCorrect 和 prek 版本。非 Orb 环境按 [README 开发入口](README.md#开发)安装工具和 hook；Orb 只在工具链缺失或损坏时运行 `.agents/setup`，平时由 `.agents/resume` 维护包装脚本和 pre-commit hook。
+1. `go.mod` 与 `mise.toml` 固定 Go、Node.js（运行 conformance runner、fake Linear 与 TypeScript 测试，直接执行 `.ts`，不经构建）、dprint（格式化 TypeScript、JSON、Markdown 与 YAML）、Python、uv、markdownlint-cli2、AutoCorrect 和 prek 版本；`package.json` 与 `package-lock.json` 固定 graphql、TypeScript 等 npm 依赖，克隆后与锁文件变化后运行 `npm ci`。非 Orb 环境按 [README 开发入口](README.md#开发)安装工具和 hook；Orb 只在工具链缺失或损坏时运行 `.agents/setup`，平时由 `.agents/resume` 维护包装脚本和 pre-commit hook。
 2. 修改前读取负责该行为的模块及其测试。
-3. 行为变化时修改对应层级测试。开发中先跑最窄的相关 `go test -race -run ...`、单条 `conformance/runner/main.ts --filter ...` 或 Python 契约用例；测试固定 `TZ=UTC`。
+3. 行为变化时修改对应层级测试。开发中先跑最窄的相关 `go test -race -run ...`、单条 `mise run conformance -- --binary ... --filter ...` 或 Python 契约用例；测试固定 `TZ=UTC`。
 4. 修改 `graphql/schema.graphql` 或内嵌指南后，运行 `go test -race ./...` 确认 schema 校验与指南命令树校验通过，并验证编译产物离开源码目录后仍可离线读取。
 5. 修改 Markdown 时检查相对链接；修改 Mermaid 时用目标渲染器解析并实际渲染。
 6. 开 Pull Request 前运行完整本地检查：
 
    ```bash
-   mise exec -- deno task verify-release
+   mise run verify-release
    mise run test:contract:build
    mise run test:contract -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-offline.json
    mise run test:contract:canaries -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-canaries.json
@@ -77,7 +77,7 @@
    git diff --check
    ```
 
-pre-commit hook 检查暂存文件的 `gofmt`、Deno 格式化、Markdown 结构、中英文排版以及 `test/contract/` 的 Python 静态检查（`ruff` 与 `ty`）。`verify-pull-request.yml` 同时执行 Go 竞态测试与五平台交叉编译、文档与 harness 测试、可执行文件验收、conformance（`conformance/cases/` 全部用例）、Linux Secret Service 密钥环集成测试与 Windows Credential Manager（`wincred`）集成测试。
+pre-commit hook 检查暂存文件的 `gofmt`、dprint 格式化、Markdown 结构、中英文排版以及 `test/contract/` 的 Python 静态检查（`ruff` 与 `ty`）。`verify-pull-request.yml` 同时执行 Go 竞态测试与五平台交叉编译、文档与 harness 测试、可执行文件验收、conformance（`conformance/cases/` 全部用例）、Linux Secret Service 密钥环集成测试与 Windows Credential Manager（`wincred`）集成测试。
 
 本仓是 `schpet/linear-cli` 的 GitHub fork。`gh repo clone` 会把 `upstream` 记为 gh 的默认仓库（`remote.upstream.gh-resolved=base`），不带 `-R` 的 `gh pr`、`gh issue` 会读写上游仓库。gh 命令一律带 `-R jihuanshe/linear`，或者 clone 后先运行 `gh repo set-default jihuanshe/linear`。
 

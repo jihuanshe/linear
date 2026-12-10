@@ -17,7 +17,7 @@ if [[ "$repo_root" != "$expected_repo_root" ]]; then
   exit 1
 fi
 
-# .agents/resume resolves mise, go, deno and linear through PATH, and the mise
+# .agents/resume resolves mise, go and linear through PATH, and the mise
 # installer writes to this directory. Fail before downloading anything instead
 # of finishing the install and then reporting mise as missing.
 if [[ ":$PATH:" != *":$path_bin_dir:"* ]]; then
@@ -42,12 +42,12 @@ if ! MISE_CONFIG_FILE=/dev/null "$mise_bin" self-update -y --no-plugins --minimu
 fi
 
 "$mise_bin" trust "$repo_root/mise.toml"
-"$mise_bin" -C "$repo_root" install --locked go deno node python uv npm:markdownlint-cli2 github:huacnlee/autocorrect prek
+"$mise_bin" -C "$repo_root" install --locked go node dprint python uv npm:markdownlint-cli2 github:huacnlee/autocorrect prek
 "$repo_root/.agents/resume"
 
 echo "Caching locked dependencies"
 cd "$repo_root"
 "$bin_dir/go" mod download
-"$bin_dir/deno" install --frozen --quiet
+"$mise_bin" -C "$repo_root" exec -- npm ci --no-audit --no-fund --silent
 
 echo "The pinned toolchain, pre-commit checks and linear source wrapper are ready"

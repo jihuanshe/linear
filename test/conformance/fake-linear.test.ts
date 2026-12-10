@@ -3,7 +3,9 @@
  * mutation counts and faults follow what GraphQL executes, rejected inputs
  * leave the store unchanged, and every HTTP attempt is counted.
  */
-import { assertEquals } from "@std/assert"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
 import {
   API_KEY,
   FakeLinear,
@@ -12,8 +14,9 @@ import {
 import { Store } from "../../conformance/fake-linear/store.ts"
 
 const world = JSON.parse(
-  Deno.readTextFileSync(
+  readFileSync(
     new URL("../../conformance/world.json", import.meta.url),
+    "utf8",
   ),
 )
 const TEAM = "0c000000-0000-4000-8000-000000000001"
@@ -42,7 +45,7 @@ async function withFake(
     }],
   })
   const fake = new FakeLinear(store)
-  fake.start()
+  await fake.start()
   try {
     await run(fake)
   } finally {
@@ -67,7 +70,7 @@ async function post(
 const titles = (fake: FakeLinear) =>
   fake.snapshot().Issue.map((issue) => issue.title)
 
-Deno.test("fake-linear - faults and mutation counts see root fields selected through fragments", async () => {
+test("fake-linear - faults and mutation counts see root fields selected through fragments", async () => {
   const update = `issueUpdate(id: "ENG-7", input: {title: "T"}) { success }`
   const fault: FaultRule = {
     on: "mutation:issueUpdate",
@@ -91,8 +94,8 @@ Deno.test("fake-linear - faults and mutation counts see root fields selected thr
     await withFake(async (fake) => {
       fake.faults = [fault]
       const status = await post(fake, query, variables)
-      assertEquals(status, expected === 1 ? 503 : 200, query)
-      assertEquals(
+      assert.deepEqual(status, expected === 1 ? 503 : 200, query)
+      assert.deepEqual(
         fake.mutationCounts(),
         expected === 1 ? { issueUpdate: 1 } : {},
         query,
@@ -101,7 +104,7 @@ Deno.test("fake-linear - faults and mutation counts see root fields selected thr
   }
 })
 
-Deno.test("fake-linear - a rejected issue input leaves the store unchanged", async () => {
+test("fake-linear - a rejected issue input leaves the store unchanged", async () => {
   await withFake(async (fake) => {
     await post(
       fake,
@@ -111,11 +114,11 @@ Deno.test("fake-linear - a rejected issue input leaves the store unchanged", asy
       fake,
       `mutation { issueCreate(input: {teamId: "${TEAM}", title: "Ghost", labelIds: ["${UNKNOWN_LABEL}"]}) { success } }`,
     )
-    assertEquals(titles(fake), ["Old title"])
+    assert.deepEqual(titles(fake), ["Old title"])
   })
 })
 
-Deno.test("fake-linear - attempts count requests rejected before GraphQL", async () => {
+test("fake-linear - attempts count requests rejected before GraphQL", async () => {
   await withFake(async (fake) => {
     for (
       const init of [
@@ -127,6 +130,6 @@ Deno.test("fake-linear - attempts count requests rejected before GraphQL", async
       const response = await fetch(fake.endpoint, init)
       await response.body?.cancel()
     }
-    assertEquals(fake.attempts, 3)
+    assert.deepEqual(fake.attempts, 3)
   })
 })

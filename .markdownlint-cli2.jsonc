@@ -2,7 +2,7 @@
   "gitignore": true,
   "ignores": ["CLAUDE.md"],
   "config": {
-    // Deno owns wrapping; deno.json deliberately uses proseWrap: never.
+    // dprint owns wrapping; dprint.json deliberately uses textWrap: never.
     "MD013": false
   }
 }

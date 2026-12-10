@@ -126,24 +126,25 @@ jq -e '.meta.organization.id and .data.id' issue.json >/dev/null
 
 ## 开发
 
-`go.mod` 与 `mise.toml` 固定 Go、Deno（供 conformance runner、fake Linear 与文档检查使用）、Node.js、Python、uv、markdownlint-cli2、AutoCorrect 和 prek 版本，`mise.lock` 记录各平台下载地址与校验和：
+`go.mod` 与 `mise.toml` 固定 Go、Node.js（供 conformance runner 与 fake Linear 使用）、dprint（格式化检查）、Python、uv、markdownlint-cli2、AutoCorrect 和 prek 版本，`mise.lock` 记录各平台下载地址与校验和；`package-lock.json` 固定 npm 依赖：
 
 ```bash
 git clone https://github.com/jihuanshe/linear
 cd linear
 mise trust
-mise install --locked go deno node python uv npm:markdownlint-cli2 github:huacnlee/autocorrect prek
+mise install --locked go node dprint python uv npm:markdownlint-cli2 github:huacnlee/autocorrect prek
+mise exec -- npm ci
 mise run hooks:install
-mise exec -- deno task verify-release
+mise run verify-release
 ```
 
-`mise.toml` 升级 prek 后重新运行 `mise run hooks:install`。门禁范围、模块约束、实时 API 实验和发布规则见 [`AGENTS.md`](AGENTS.md#开发与验证)；`main` 的滚动发布按[发布 Skill](.agents/skills/releasing/SKILL.md)执行。
+`mise.toml` 升级 prek 后重新运行 `mise run hooks:install`；`package-lock.json` 变化后重新运行 `mise exec -- npm ci`。门禁范围、模块约束、实时 API 实验和发布规则见 [`AGENTS.md`](AGENTS.md#开发与验证)；`main` 的滚动发布按[发布 Skill](.agents/skills/releasing/SKILL.md)执行。
 
 [Conformance 用例](conformance/README.md)以纯文本描述命令输入和可观察结果，对编译后的二进制并行运行：
 
 ```bash
-mise exec -- deno task conformance:build
-mise exec -- deno task conformance --binary "$PWD/outputs/conformance/linear" --filter version/contract-2
+mise run conformance:build
+mise run conformance -- --binary "$PWD/outputs/conformance/linear" --filter version/contract-2
 ```
 
 [可执行文件验收](test/contract/README.md)直接运行编译后的 CLI 二进制，测试程序只依赖 Python 标准库：

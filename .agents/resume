@@ -57,37 +57,22 @@ if [[ -z "$mise_bin" || ! -x "$mise_bin" ]]; then
   exit 1
 fi
 
-for tool in go deno node python uv markdownlint-cli2 autocorrect prek; do
+for tool in go node dprint python uv markdownlint-cli2 autocorrect prek; do
   if ! resolved_tool="$("$mise_bin" -C "$repo_root" which "$tool")" || [[ ! -x "$resolved_tool" ]]; then
     echo "$tool is missing; run .agents/setup to install the pinned toolchain" >&2
     exit 1
   fi
 done
 go_bin="$("$mise_bin" -C "$repo_root" which go)"
-deno_bin="$("$mise_bin" -C "$repo_root" which deno)"
 
 mkdir -p "$bin_dir" "$path_bin_dir"
-rm -f "$bin_dir/go" "$bin_dir/deno" "$bin_dir/linear"
+rm -f "$bin_dir/go" "$bin_dir/linear"
 
 cat > "$bin_dir/go" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
 exec "$go_bin" "\$@"
-EOF
-
-cat > "$bin_dir/deno" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-
-# Deno treats FORCE_COLOR as enabled whenever it exists, including when its
-# value is "0". Preserve an explicit opt-in while honoring environments that
-# use FORCE_COLOR=0 to request machine-clean output.
-if [[ "\${FORCE_COLOR-}" == "0" ]]; then
-  unset FORCE_COLOR
-fi
-
-exec "$deno_bin" "\$@"
 EOF
 
 cat > "$bin_dir/linear" <<EOF
@@ -103,9 +88,8 @@ trap - EXIT
 exec "\$out" "\$@"
 EOF
 
-chmod 0755 "$bin_dir/go" "$bin_dir/deno" "$bin_dir/linear"
+chmod 0755 "$bin_dir/go" "$bin_dir/linear"
 ln -sfn "$bin_dir/go" "$path_bin_dir/go"
-ln -sfn "$bin_dir/deno" "$path_bin_dir/deno"
 ln -sfn "$bin_dir/linear" "$path_bin_dir/linear"
 
 assert_resolution() {
@@ -127,11 +111,9 @@ assert_resolution() {
 }
 
 assert_resolution go
-assert_resolution deno
 assert_resolution linear
 
 "$path_bin_dir/go" version >/dev/null
-"$path_bin_dir/deno" --version >/dev/null
 
 # prek install records the absolute path of the prek binary that wrote the
 # hook. Reinstall on every resume so a checkout that moved to another pinned

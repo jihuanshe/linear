@@ -3,8 +3,8 @@
 These cases describe the CLI only through what a user can observe: arguments, stdin, environment and files go in; stdout, stderr, the exit code, written files and the resulting Linear state come out. They run against any `linear` executable, whatever language implements it.
 
 ```bash
-deno task conformance:build
-deno task conformance --binary "$PWD/outputs/conformance/linear"
+mise run conformance:build
+mise run conformance -- --binary "$PWD/outputs/conformance/linear"
 ```
 
 `--filter <text>` selects cases by path and fails when it selects none, `--jobs <n>` sets parallelism (default: CPU count), and `--update` rewrites only the stdout, stderr and exit expectations that failed; any other failure still fails the case. Expectations from a `tty` run and expectations that bind variables are never rewritten. Cases marked `slow: true` (for example waiting out a two-minute deadline) run only with `--slow`. Review every rewritten expectation before committing it: `--update` records what the executable did, not what it should do.
@@ -37,7 +37,7 @@ When the executable uses something the fake does not implement yet, the case rep
 A fake is only useful while it behaves like Linear. Cases marked `live: true` also run unchanged against the disposable Kadoraba workspace:
 
 ```bash
-deno task conformance --binary "$PWD/outputs/conformance/linear" --live kadoraba
+mise run conformance -- --binary "$PWD/outputs/conformance/linear" --live kadoraba
 ```
 
 Live mode needs `LINEAR_KADORABA_API_KEY` and explicit authorization for the experiment (see the repository's AGENTS.md). Before running any case, it runs `auth whoami --json` with the target executable and refuses to continue unless the organization `name` is `Kadoraba` or its `urlKey` is `kadoraba`. Live cases may only use objects they create themselves, and their `cleanup` sections delete them. A `readback` after the cleanup confirms the result, for example that a deleted issue reads back with `trashed: true`. Live titles start with `{{RUN}}`; when a cleanup cannot run because the step that binds its object failed, the case fails and reports that prefix so leftovers can be found. A live case that passes offline but fails live means the fake has drifted: fix the fake first. [world.json](world.json) mirrors Kadoraba's ENG team so the same expectations hold on both sides.

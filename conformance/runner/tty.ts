@@ -4,9 +4,13 @@
  * A `tty` section is a script of `expect <text>` lines, which wait until the
  * terminal shows the text, and `send <keys>` lines, which type keys. Keys may
  * use \r, \n, \t, \e (escape), \xHH and \\. The pseudo-terminal comes from the
- * system `script` utility (util-linux or BSD); stdout and stderr share it, so
- * the transcript is reported as stdout with terminal control sequences removed.
+ * system `script` utility (util-linux or BSD), started through bash; stdout
+ * and stderr share it, so the transcript is reported as stdout with terminal
+ * control sequences removed.
  */
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { collect, exitCode } from "./process.ts"
 
 export interface TtyOutput {
   code: number
@@ -50,7 +54,7 @@ function shellQuote(word: string): string {
 }
 
 export function ttySupported(): boolean {
-  return Deno.build.os === "linux" || Deno.build.os === "darwin"
+  return process.platform === "linux" || process.platform === "darwin"
 }
 
 export async function executeTty(
@@ -65,21 +69,30 @@ export async function executeTty(
   const command = `stty cols 120 rows 40; exec ${
     [binary, ...argv].map(shellQuote).join(" ")
   }`
-  const args = Deno.build.os === "linux"
+  const args = process.platform === "linux"
     ? ["-qec", command, "/dev/null"]
     : ["-q", "/dev/null", "sh", "-c", command]
   const signal = AbortSignal.timeout(timeoutMs)
-  const child = new Deno.Command("script", {
-    args,
-    cwd,
-    // A pseudo-terminal advertises a real terminal type, whatever the pipes had.
-    env: { ...env, TERM: "xterm-256color" },
-    clearEnv: true,
-    stdin: "piped",
-    stdout: "piped",
-    stderr: "piped",
-    signal,
-  }).spawn()
+  // Node connects a child's stdin through a socket, which BSD script rejects
+  // ("tcgetattr/ioctl: Operation not supported on socket"; FIFOs fail the
+  // same way). bash relays stdin through an anonymous pipe and then becomes
+  // script, so killing the child still kills script.
+  const child = spawn(
+    "bash",
+    ["-c", 'exec script "$@" < <(exec cat)', "bash", ...args],
+    {
+      cwd,
+      // A pseudo-terminal advertises a real terminal type, whatever the pipes had.
+      env: { ...env, TERM: "xterm-256color" },
+      stdio: ["pipe", "pipe", "pipe"],
+      signal,
+    },
+  )
+  child.stdin.on("error", () => {})
+  // A child that cannot start fails this step instead of the whole run.
+  await once(child, "spawn")
+  const status = exitCode(child)
+  const stderr = collect(child.stderr)
 
   let raw = ""
   const decoder = new TextDecoder()
@@ -88,7 +101,6 @@ export async function executeTty(
       raw += decoder.decode(chunk, { stream: true })
     }
   })()
-  const writer = child.stdin.getWriter()
   let problem: string | undefined
   let cursor = 0
   for (const line of script.split("\n")) {
@@ -111,7 +123,16 @@ export async function executeTty(
       await new Promise((resolve) => setTimeout(resolve, 50))
     } else if (verb === "send") {
       try {
-        await writer.write(new TextEncoder().encode(decodeKeys(text)))
+        // The relay outlives script, so a write alone would not fail.
+        if (child.exitCode != null || child.signalCode != null) {
+          throw new Error("exited")
+        }
+        await new Promise<void>((resolve, reject) =>
+          child.stdin.write(
+            decodeKeys(text),
+            (error) => error == null ? resolve() : reject(error),
+          )
+        )
         // One key per terminal read, as when a person types.
         await new Promise((resolve) => setTimeout(resolve, 30))
       } catch {
@@ -130,11 +151,12 @@ export async function executeTty(
       child.kill("SIGKILL")
     } catch { /* already exited */ }
   }
-  await writer.close().catch(() => {})
-  const status = await child.status
+  child.stdin.end()
+  const code = await status
   await reading
+  await stderr
   return {
-    code: status.code,
+    code,
     stdout: cleanTranscript(raw),
     stderr: "",
     timedOut: signal.aborted,

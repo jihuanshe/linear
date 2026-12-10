@@ -8,7 +8,7 @@ description: 通过仓库的滚动 GitHub Release 工作流验证并发布当前
 ## 发布契约
 
 - `main` 受保护，发布必须经 PR squash 合并；不能直接推送或绕过保护规则。
-- 版本控制中的 `deno.json` 保持为 `0.0.0-dev`。
+- 版本控制中的 `package.json` 保持为 `0.0.0-dev`。
 - `.github/workflows/ship-main.yml` 根据目标提交生成 `0.0.<commit timestamp>-g<short commit>`（通过 Go `-ldflags` 注入）。
 - 每次 `main` 更新都会进入串行发布队列。运行成功后会自动创建 tag 和 GitHub Release。
 - `workflow_dispatch` 支持 `prerelease: true`（`--prerelease=true --latest=false`），用于在不覆盖 `latest` 的前提下发布预发布验证构建。
@@ -30,7 +30,7 @@ description: 通过仓库的滚动 GitHub Release 工作流验证并发布当前
 5. 针对最终提交运行完整的本地发布门禁：
 
    ```bash
-   mise exec -- deno task verify-release
+   mise run verify-release
    mise run test:contract:build
    mise run test:contract -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-offline.json
    mise run test:contract:canaries -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-canaries.json

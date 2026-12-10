@@ -78,25 +78,29 @@ jobs:
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           version: "2026.10.6"
-          install_args: "--locked deno node npm:markdownlint-cli2 github:huacnlee/autocorrect prek"
+          install_args: "--locked node dprint npm:markdownlint-cli2 github:huacnlee/autocorrect prek"
 
-      - name: Cache Deno dependencies
+      - name: Cache npm and dprint downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ hashFiles('mise.lock', 'deno.lock') }}
+          path: |
+            ~/.npm
+            ~/.cache/dprint
+          key: npm-dprint-${{ runner.os }}-${{ hashFiles('mise.lock', 'package-lock.json', 'dprint.json') }}
           restore-keys: |
-            deno-${{ runner.os }}-
+            npm-dprint-${{ runner.os }}-
+
+      - name: Install locked npm dependencies
+        run: npm ci --no-audit --no-fund
 
       - name: Run documentation, formatting, and harness checks
         run: |
-          deno fmt --check
-          deno lint
-          deno task check-types
-          deno test --allow-all test/conformance/ test/install.test.ts test/toolchain-version.test.ts
+          dprint check
+          mise run check-types
+          node --test --test-concurrency=1 test/conformance/*.test.ts test/install.test.ts test/toolchain-version.test.ts
           mise exec -- prek validate-config prek.toml
-          deno task lint:markdown
-          deno task lint:copy
+          mise run lint:markdown
+          mise run lint:copy
           bash -n install.sh .agents/setup .agents/resume
 
       - name: Check checkout left clean
@@ -267,18 +271,21 @@ jobs:
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           version: "2026.10.6"
-          install_args: "--locked deno"
+          install_args: "--locked node"
 
-      - name: Cache Deno dependencies
+      - name: Cache npm downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ hashFiles('mise.lock', 'deno.lock') }}
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('mise.lock', 'package-lock.json') }}
           restore-keys: |
-            deno-${{ runner.os }}-
+            npm-${{ runner.os }}-
+
+      - name: Install locked npm dependencies
+        run: npm ci --no-audit --no-fund
 
       - name: Test fake-linear harness
-        run: deno test --allow-all conformance/fake-linear/server_test.ts
+        run: node --test conformance/fake-linear/server_test.ts
 
       - name: Build v2 Go executable
         run: |
@@ -286,7 +293,7 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o outputs/conformance/linear ./cmd/linear
 
       - name: Run conformance cases
-        run: deno run --allow-all conformance/runner/main.ts --binary "$PWD/outputs/conformance/linear"
+        run: mise run conformance -- --binary "$PWD/outputs/conformance/linear"
 
       - name: Check conformance left the checkout unchanged
         run: |
