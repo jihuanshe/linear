@@ -60,6 +60,20 @@ jobs:
           ls -lh "$tmp"
           rm -rf "$tmp"
 
+      - name: Install Secret Service tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus-x11 gnome-keyring libsecret-tools
+
+      - name: Run Linux Secret Service integration test
+        run: |
+          set -euo pipefail
+          dbus-run-session -- bash -euo pipefail -c '
+            eval "$(printf "test-password\n" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)"
+            LINEAR_KEYRING_INTEGRATION=1 go test -v -run TestLinuxSecretToolInterop ./internal/keyring/...
+          '
+
       - name: Check checkout left clean
         run: |
           git diff --exit-code
@@ -106,59 +120,6 @@ jobs:
         run: |
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
-
-  linux-keyring:
-    name: Verify Linux Keyring integration
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Install Secret Service tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            dbus-x11 gnome-keyring libsecret-tools
-
-      - name: Run Linux Secret Service integration test
-        run: |
-          set -euo pipefail
-          dbus-run-session -- bash -euo pipefail -c '
-            eval "$(printf "test-password\n" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)"
-            LINEAR_KEYRING_INTEGRATION=1 go test -v -run TestLinuxSecretToolInterop ./internal/keyring/...
-          '
-
-  windows-keyring:
-    name: Verify Windows Keyring integration
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Run Windows Credential Manager integration test
-        shell: pwsh
-        env:
-          CGO_ENABLED: "0"
-          LINEAR_KEYRING_INTEGRATION: "1"
-        run: |
-          go test -v -run TestWindowsWincredInterop ./internal/keyring/...
-          go build -trimpath -o "$env:TEMP\linear.exe" ./cmd/linear
-          & "$env:TEMP\linear.exe" version --json
-          Remove-Item -Force "$env:TEMP\linear.exe"
 
   contract:
     name: Executable acceptance
@@ -236,6 +197,17 @@ jobs:
           version: "2026.10.6"
           install_args: "--locked python uv"
 
+      - name: Run Windows Credential Manager integration test and version smoke
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          LINEAR_KEYRING_INTEGRATION: "1"
+        run: |
+          go test -v -run TestWindowsWincredInterop ./internal/keyring/...
+          go build -trimpath -o "$env:TEMP\linear.exe" ./cmd/linear
+          & "$env:TEMP\linear.exe" version --json
+          Remove-Item -Force "$env:TEMP\linear.exe"
+
       - name: Build v2 Go executable
         run: mise run test:contract:build
 
@@ -303,8 +275,6 @@ jobs:
     needs: [
       go-check,
       quality,
-      linux-keyring,
-      windows-keyring,
       contract,
       contract-windows,
       conformance,
@@ -316,18 +286,14 @@ jobs:
         if: >-
           ${{ needs.go-check.result != 'success' ||
               needs.quality.result != 'success' ||
-              needs.linux-keyring.result != 'success' ||
-              needs.windows-keyring.result != 'success' ||
               needs.contract.result != 'success' ||
               needs.contract-windows.result != 'success' ||
               needs.conformance.result != 'success' }}
         run: |
-          echo "Go checks: ${{ needs.go-check.result }}"
+          echo "Go checks and Linux keyring: ${{ needs.go-check.result }}"
           echo "Quality checks: ${{ needs.quality.result }}"
-          echo "Linux keyring: ${{ needs.linux-keyring.result }}"
-          echo "Windows keyring: ${{ needs.windows-keyring.result }}"
           echo "Executable acceptance: ${{ needs.contract.result }}"
-          echo "Executable acceptance (Windows): ${{ needs.contract-windows.result }}"
+          echo "Executable acceptance and Windows keyring: ${{ needs.contract-windows.result }}"
           echo "Conformance cases: ${{ needs.conformance.result }}"
           exit 1
 
