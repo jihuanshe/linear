@@ -591,31 +591,14 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if len(input) == 0 {
 		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", nil, snap.ID, fmt.Sprintf("No changes for initiative %s.", snap.Name))
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     initiativeUpdateMutation,
-		Variables: map[string]any{"id": snap.ID, "input": input},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Initiative map[string]any `json:"initiative"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, initiativeUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "initiativeUpdate", "Initiative update", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		InitiativeUpdate *struct {
-			Success    bool           `json:"success"`
-			Initiative map[string]any `json:"initiative"`
-		} `json:"initiativeUpdate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.InitiativeUpdate == nil || !mData.InitiativeUpdate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Initiative update receipt was not confirmed.", "Inspect the initiative before retrying.").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if len(raw.Errors) > 0 || mData.InitiativeUpdate.Initiative == nil || strField(mData.InitiativeUpdate.Initiative, "id") == "" {
-		return clierr.New(clierr.VerificationError, "Initiative updated, but receipt payload was incomplete.", "").WithEffect(clierr.EffectApplied)
+	if strField(rcpt.Initiative, "id") == "" {
+		return receiptMismatch("Initiative update")
 	}
 	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
 		after, err := fetchInitiativeSnapshot(ctx, client, snap.ID)
@@ -660,5 +643,5 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		}
 		return "verified", nil
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, mData.InitiativeUpdate.Initiative, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated initiative %s.", strField(mData.InitiativeUpdate.Initiative, "name")))
+	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Initiative, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated initiative %s.", strField(rcpt.Initiative, "name")))
 }

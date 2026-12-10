@@ -96,8 +96,8 @@ func TestIssueAttachURLRejectsInvalidInputAndMissingReceiptID(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	rc := Run([]string{"issue", "attach", "ENG-1", "https://example.com", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
-	if rc != 7 {
-		t.Fatalf("expected exit 7 for empty attachment id, got rc=%d stdout=%s", rc, out.String())
+	if rc != 8 || !strings.Contains(out.String(), `"effect":"applied"`) {
+		t.Fatalf("expected exit 8 (applied, receipt lacks id) for empty attachment id, got rc=%d stdout=%s", rc, out.String())
 	}
 }
 

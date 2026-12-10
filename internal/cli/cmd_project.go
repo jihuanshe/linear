@@ -1019,60 +1019,28 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	}
 	var updatedProj map[string]any
 	if len(input) > 0 {
-		raw, err := client.Do(rt.InflightCtx, graphql.Request{
-			Query:     projectUpdateMutation,
-			Variables: map[string]any{"id": snap.ID, "input": input},
-		})
-		if err != nil {
-			ce := clierr.As(err)
-			rt.recordEffect(ce.Effect)
-			return ce
-		}
-		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			return mutationErrorWithoutData(rt, raw)
-		}
-		var mData struct {
-			ProjectUpdate *struct {
-				Success bool           `json:"success"`
-				Project map[string]any `json:"project"`
-			} `json:"projectUpdate"`
-		}
-		if err := raw.DecodeData(&mData); err != nil || mData.ProjectUpdate == nil || !mData.ProjectUpdate.Success {
-			rt.recordEffect(clierr.EffectUnknown)
-			return clierr.New(clierr.GraphQLError, "Project update receipt was not confirmed.", "Inspect the project before retrying.").WithEffect(clierr.EffectUnknown)
-		}
-		rt.recordEffect(clierr.EffectApplied)
-		if len(raw.Errors) > 0 || mData.ProjectUpdate.Project == nil || strField(mData.ProjectUpdate.Project, "id") == "" {
-			return clierr.New(clierr.VerificationError, "Project updated, but receipt payload was incomplete.", "").WithEffect(clierr.EffectApplied)
-		}
-		updatedProj = mData.ProjectUpdate.Project
-	}
-	runLabelMut := func(query, field, labelID string) error {
-		raw, err := client.Do(rt.InflightCtx, graphql.Request{
-			Query:     query,
-			Variables: map[string]any{"id": snap.ID, "labelId": labelID},
-		})
-		if err != nil {
-			ce := clierr.As(err)
-			rt.recordEffect(ce.Effect)
-			return ce
-		}
-		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			return mutationErrorWithoutData(rt, raw)
-		}
-		var mMap map[string]*struct {
-			Success bool           `json:"success"`
+		var rcpt struct {
 			Project map[string]any `json:"project"`
 		}
-		if err := raw.DecodeData(&mMap); err != nil || mMap[field] == nil || !mMap[field].Success {
-			rt.recordEffect(clierr.EffectUnknown)
-			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s receipt was not confirmed.", field), "Inspect the project before retrying.").WithEffect(clierr.EffectUnknown)
+		if err := mutate(rt, client, projectUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "projectUpdate", "Project update", &rcpt); err != nil {
+			return err
 		}
-		rt.recordEffect(clierr.EffectApplied)
-		if len(raw.Errors) > 0 || mMap[field].Project == nil || strField(mMap[field].Project, "id") == "" {
-			return clierr.New(clierr.VerificationError, fmt.Sprintf("%s succeeded, but receipt payload was incomplete.", field), "").WithEffect(clierr.EffectApplied)
+		if strField(rcpt.Project, "id") == "" {
+			return receiptMismatch("Project update")
 		}
-		updatedProj = mMap[field].Project
+		updatedProj = rcpt.Project
+	}
+	runLabelMut := func(query, field, labelID string) error {
+		var rcpt struct {
+			Project map[string]any `json:"project"`
+		}
+		if err := mutate(rt, client, query, map[string]any{"id": snap.ID, "labelId": labelID}, field, field, &rcpt); err != nil {
+			return err
+		}
+		if strField(rcpt.Project, "id") == "" {
+			return receiptMismatch(field)
+		}
+		updatedProj = rcpt.Project
 		return nil
 	}
 	for _, lid := range labelsToAdd {

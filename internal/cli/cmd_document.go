@@ -317,46 +317,23 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 		}
 		input["initiativeId"] = snap.ID
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     documentCreateMutation,
-		Variables: map[string]any{"input": input},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var created struct {
+		Document map[string]any `json:"document"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
-	}
-	var mData struct {
-		DocumentCreate *struct {
-			Success  bool           `json:"success"`
-			Document map[string]any `json:"document"`
-		} `json:"documentCreate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.DocumentCreate == nil || !mData.DocumentCreate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Document creation receipt was not confirmed.", "Check Linear before retrying.").
-			WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.DocumentCreate.Document == nil || strField(mData.DocumentCreate.Document, "id") == "" || len(raw.Errors) > 0 {
-		msg := "Document created, but receipt payload was incomplete or missing identity."
-		if len(raw.Errors) > 0 {
-			msg = raw.Errors[0].Message
-		}
-		return clierr.New(clierr.VerificationError, msg, "Inspect the workspace documents before retrying.").
-			WithEffect(clierr.EffectApplied)
-	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.DocumentCreate.Document})
-	}
-	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(mData.DocumentCreate.Document, "id"))
+	if err := mutate(rt, client, documentCreateMutation, map[string]any{"input": input}, "documentCreate", "Document creation", &created); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Created document %s (%s)\n", strField(mData.DocumentCreate.Document, "title"), strField(mData.DocumentCreate.Document, "id"))
+	if strField(created.Document, "id") == "" {
+		return receiptMismatch("Document creation")
+	}
+	if rt.Root.JSON {
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: created.Document})
+	}
+	if rt.Root.Quiet {
+		_, err = fmt.Fprintln(rt.Stdout, strField(created.Document, "id"))
+		return err
+	}
+	_, err = fmt.Fprintf(rt.Stdout, "Created document %s (%s)\n", strField(created.Document, "title"), strField(created.Document, "id"))
 	return err
 }
 
@@ -733,31 +710,14 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if len(input) == 0 {
 		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "title": snap.Title}, changes, "", nil, snap.ID, fmt.Sprintf("No changes for document %s.", snap.Title))
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     documentUpdateMutation,
-		Variables: map[string]any{"id": snap.ID, "input": input},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Document map[string]any `json:"document"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, documentUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "documentUpdate", "Document update", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		DocumentUpdate *struct {
-			Success  bool           `json:"success"`
-			Document map[string]any `json:"document"`
-		} `json:"documentUpdate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.DocumentUpdate == nil || !mData.DocumentUpdate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Document update receipt was not confirmed.", "Inspect the document before retrying.").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if len(raw.Errors) > 0 || mData.DocumentUpdate.Document == nil || strField(mData.DocumentUpdate.Document, "id") == "" {
-		return clierr.New(clierr.VerificationError, "Document updated, but receipt payload was incomplete.", "").WithEffect(clierr.EffectApplied)
+	if strField(rcpt.Document, "id") == "" {
+		return receiptMismatch("Document update")
 	}
 	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
 		after, err := fetchDocumentSnapshot(ctx, client, snap.ID)
@@ -795,5 +755,5 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		}
 		return "verified", nil
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, mData.DocumentUpdate.Document, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated document %s.", strField(mData.DocumentUpdate.Document, "title")))
+	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Document, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated document %s.", strField(rcpt.Document, "title")))
 }

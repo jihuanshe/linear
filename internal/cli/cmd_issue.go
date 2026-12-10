@@ -1542,51 +1542,20 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	}
 
 	// 6. Dispatch mutation using the resolved UUID.
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query: issueUpdateMutation,
-		Variables: map[string]any{
-			"id":    snap.Record.ID,
-			"input": inputMap,
-		},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var updated struct {
+		Issue *struct {
+			ID         string `json:"id"`
+			Identifier string `json:"identifier"`
+			Title      string `json:"title"`
+			Priority   int    `json:"priority"`
+			UpdatedAt  string `json:"updatedAt"`
+		} `json:"issue"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, issueUpdateMutation, map[string]any{"id": snap.Record.ID, "input": inputMap}, "issueUpdate", "Issue update", &updated); err != nil {
+		return err
 	}
-	var mData struct {
-		IssueUpdate *struct {
-			Success bool `json:"success"`
-			Issue   *struct {
-				ID         string `json:"id"`
-				Identifier string `json:"identifier"`
-				Title      string `json:"title"`
-				Priority   int    `json:"priority"`
-				UpdatedAt  string `json:"updatedAt"`
-			} `json:"issue"`
-		} `json:"issueUpdate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.IssueUpdate == nil || !mData.IssueUpdate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(
-			clierr.GraphQLError,
-			"Issue update mutation receipt was not confirmed.",
-			"Re-read the issue before retrying this write.",
-		).WithEffect(clierr.EffectUnknown)
-	}
-
-	// Mutation is confirmed on Linear from this point on.
-	rt.recordEffect(clierr.EffectApplied)
-
-	if mData.IssueUpdate.Issue == nil || mData.IssueUpdate.Issue.ID == "" || !strings.EqualFold(mData.IssueUpdate.Issue.ID, snap.Record.ID) || len(raw.Errors) > 0 {
-		msg := "Issue update succeeded, but the receipt payload was incomplete or mismatched."
-		if len(raw.Errors) > 0 {
-			msg = raw.Errors[0].Message
-		}
-		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
+	if updated.Issue == nil || !strings.EqualFold(updated.Issue.ID, snap.Record.ID) {
+		return receiptMismatch("Issue update")
 	}
 
 	// 7. Read-back verification with directional Markdown comparator for `description`.
@@ -1609,11 +1578,11 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	}
 
 	summary := map[string]any{
-		"id":         mData.IssueUpdate.Issue.ID,
-		"identifier": mData.IssueUpdate.Issue.Identifier,
-		"title":      mData.IssueUpdate.Issue.Title,
-		"priority":   mData.IssueUpdate.Issue.Priority,
-		"updatedAt":  mData.IssueUpdate.Issue.UpdatedAt,
+		"id":         updated.Issue.ID,
+		"identifier": updated.Issue.Identifier,
+		"title":      updated.Issue.Title,
+		"priority":   updated.Issue.Priority,
+		"updatedAt":  updated.Issue.UpdatedAt,
 	}
 	if verifySnap != nil {
 		summary = issueSummary(&verifySnap.Record)

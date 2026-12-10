@@ -232,44 +232,23 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return clierr.Wrap(clierr.InternalError, "Failed to encode IssueCreateInput.", "", err)
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     issueCreateMutation,
-		Variables: map[string]any{"input": inputMap},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Issue map[string]any `json:"issue"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
-	}
-	var mData struct {
-		IssueCreate *struct {
-			Success bool           `json:"success"`
-			Issue   map[string]any `json:"issue"`
-		} `json:"issueCreate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.IssueCreate == nil || !mData.IssueCreate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Issue creation receipt was not confirmed.", "Check Linear before retrying.").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.IssueCreate.Issue == nil || strField(mData.IssueCreate.Issue, "id") == "" || len(raw.Errors) > 0 {
-		msg := "Issue created, but receipt payload was incomplete."
-		if len(raw.Errors) > 0 {
-			msg = raw.Errors[0].Message
-		}
-		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
-	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.IssueCreate.Issue})
-	}
-	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(mData.IssueCreate.Issue, "identifier"))
+	if err := mutate(rt, client, issueCreateMutation, map[string]any{"input": inputMap}, "issueCreate", "Issue creation", &rcpt); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Created %s: %s\n", strField(mData.IssueCreate.Issue, "identifier"), strField(mData.IssueCreate.Issue, "title"))
+	if strField(rcpt.Issue, "id") == "" {
+		return receiptMismatch("Issue creation")
+	}
+	if rt.Root.JSON {
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Issue})
+	}
+	if rt.Root.Quiet {
+		_, err = fmt.Fprintln(rt.Stdout, strField(rcpt.Issue, "identifier"))
+		return err
+	}
+	_, err = fmt.Fprintf(rt.Stdout, "Created %s: %s\n", strField(rcpt.Issue, "identifier"), strField(rcpt.Issue, "title"))
 	return err
 }
 
@@ -308,32 +287,17 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 	if c.Permanent {
 		vars["permanentlyDelete"] = true
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     issueDeleteMutation,
-		Variables: vars,
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var deleted struct {
+		Entity *struct {
+			ID string `json:"id"`
+		} `json:"entity"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, issueDeleteMutation, vars, "issueDelete", "Issue deletion", &deleted); err != nil {
+		return err
 	}
-	var mData struct {
-		IssueDelete *struct {
-			Success bool `json:"success"`
-			Entity  *struct {
-				ID string `json:"id"`
-			} `json:"entity"`
-		} `json:"issueDelete"`
+	if deleted.Entity != nil && deleted.Entity.ID != "" && !strings.EqualFold(deleted.Entity.ID, snap.Record.ID) {
+		return receiptMismatch("Issue deletion")
 	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.IssueDelete == nil || !mData.IssueDelete.Success ||
-		(mData.IssueDelete.Entity != nil && mData.IssueDelete.Entity.ID != "" && !strings.EqualFold(mData.IssueDelete.Entity.ID, snap.Record.ID)) {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Issue deletion was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	data := map[string]any{
 		"id":         snap.Record.ID,
 		"identifier": snap.Record.Identifier,
@@ -420,35 +384,28 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	if c.Subtitle != "" {
 		attInp["subtitle"] = c.Subtitle
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query: `mutation AttachFile($input: AttachmentCreateInput!) {
+	var att struct {
+		Attachment map[string]any `json:"attachment"`
+	}
+	err = mutate(rt, client, `mutation AttachFile($input: AttachmentCreateInput!) {
   attachmentCreate(input: $input) {
     success
     attachment { id title subtitle url sourceType createdAt updatedAt }
   }
-}`,
-		Variables: map[string]any{"input": attInp},
-	})
+}`, map[string]any{"input": attInp}, "attachmentCreate", "Attachment creation", &att)
+	if err == nil && strField(att.Attachment, "id") == "" {
+		err = receiptMismatch("Attachment creation")
+	}
 	if err != nil {
+		// The upload itself already applied; keep the asset URL so callers can link it.
 		ce := clierr.As(err)
 		return ce.WithEffect(clierr.MergeEffect(ce.Effect, clierr.EffectApplied)).WithDetails(map[string]any{"assetUrl": uploaded.AssetURL})
 	}
-	var mData struct {
-		AttachmentCreate *struct {
-			Success    bool           `json:"success"`
-			Attachment map[string]any `json:"attachment"`
-		} `json:"attachmentCreate"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.AttachmentCreate == nil || !mData.AttachmentCreate.Success || strField(mData.AttachmentCreate.Attachment, "id") == "" {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "File uploaded, but attachment creation was not confirmed.", "Re-read issue attachments before linking the uploaded asset URL with `linear issue attach <id> <url>`.").
-			WithEffect(clierr.EffectUnknown).WithDetails(map[string]any{"assetUrl": uploaded.AssetURL})
-	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.AttachmentCreate.Attachment})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att.Attachment})
 	}
 	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(mData.AttachmentCreate.Attachment, "id"))
+		_, err = fmt.Fprintln(rt.Stdout, strField(att.Attachment, "id"))
 		return err
 	}
 	_, err = fmt.Fprintf(rt.Stdout, "Attached %s to %s (%s)\n", title, snap.Record.Identifier, uploaded.AssetURL)
@@ -481,7 +438,12 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 	if err := checkIssueWritable(snap); err != nil {
 		return err
 	}
-	var raw *graphql.RawResponse
+	query := `mutation LinkURL($issueId: String!, $url: String!, $title: String) { attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType createdAt updatedAt } } }`
+	field := "attachmentLinkURL"
+	vars := map[string]any{"issueId": snap.Record.ID, "url": c.Target}
+	if c.Title != "" {
+		vars["title"] = c.Title
+	}
 	if c.Subtitle != "" || meta != nil {
 		title := c.Title
 		if title == "" {
@@ -494,49 +456,20 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 		if meta != nil {
 			inp["metadata"] = meta
 		}
-		raw, err = client.Do(rt.InflightCtx, graphql.Request{
-			Query:     `mutation CreateAttachment($input: AttachmentCreateInput!) { attachmentCreate(input: $input) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt } } }`,
-			Variables: map[string]any{"input": inp},
-		})
-	} else {
-		vars := map[string]any{"issueId": snap.Record.ID, "url": c.Target}
-		if c.Title != "" {
-			vars["title"] = c.Title
-		}
-		raw, err = client.Do(rt.InflightCtx, graphql.Request{
-			Query:     `mutation LinkURL($issueId: String!, $url: String!, $title: String) { attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType createdAt updatedAt } } }`,
-			Variables: vars,
-		})
+		query = `mutation CreateAttachment($input: AttachmentCreateInput!) { attachmentCreate(input: $input) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt } } }`
+		field = "attachmentCreate"
+		vars = map[string]any{"input": inp}
 	}
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
-	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
-	}
-	var res map[string]*struct {
-		Success    bool           `json:"success"`
+	var linked struct {
 		Attachment map[string]any `json:"attachment"`
 	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&res) != nil {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Attachment link receipt was not confirmed.", "").WithEffect(clierr.EffectUnknown)
+	if err := mutate(rt, client, query, vars, field, "Attachment link", &linked); err != nil {
+		return err
 	}
-	var att map[string]any
-	confirmed := false
-	for _, p := range res {
-		if p != nil && p.Success && strField(p.Attachment, "id") != "" {
-			confirmed = true
-			att = p.Attachment
-		}
+	att := linked.Attachment
+	if strField(att, "id") == "" {
+		return receiptMismatch("Attachment link")
 	}
-	if !confirmed {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Attachment link receipt was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att})
 	}
@@ -724,44 +657,23 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 	if c.QuotedText != "" {
 		inp["quotedText"] = c.QuotedText
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation AddComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id url createdAt updatedAt issue { id identifier } parent { id } } } }`,
-		Variables: map[string]any{"input": inp},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Comment map[string]any `json:"comment"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
-	}
-	var mData struct {
-		CommentCreate *struct {
-			Success bool           `json:"success"`
-			Comment map[string]any `json:"comment"`
-		} `json:"commentCreate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.CommentCreate == nil || !mData.CommentCreate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment creation receipt was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.CommentCreate.Comment == nil || strField(mData.CommentCreate.Comment, "id") == "" || len(raw.Errors) > 0 {
-		msg := "Comment created, but receipt lacked id."
-		if len(raw.Errors) > 0 {
-			msg = raw.Errors[0].Message
-		}
-		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
-	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentCreate.Comment})
-	}
-	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(mData.CommentCreate.Comment, "id"))
+	if err := mutate(rt, client, `mutation AddComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id url createdAt updatedAt issue { id identifier } parent { id } } } }`, map[string]any{"input": inp}, "commentCreate", "Comment creation", &rcpt); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Added comment %s on %s\n", strField(mData.CommentCreate.Comment, "id"), snap.Record.Identifier)
+	if strField(rcpt.Comment, "id") == "" {
+		return receiptMismatch("Comment creation")
+	}
+	if rt.Root.JSON {
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
+	}
+	if rt.Root.Quiet {
+		_, err = fmt.Fprintln(rt.Stdout, strField(rcpt.Comment, "id"))
+		return err
+	}
+	_, err = fmt.Fprintf(rt.Stdout, "Added comment %s on %s\n", strField(rcpt.Comment, "id"), snap.Record.Identifier)
 	return err
 }
 
@@ -911,29 +823,12 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		}
 		return nil
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation UpdateComment($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success comment { id updatedAt editedAt } } }`,
-		Variables: map[string]any{"id": cs.ID, "input": map[string]any{"body": desired}},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Comment map[string]any `json:"comment"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation UpdateComment($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success comment { id updatedAt editedAt } } }`, map[string]any{"id": cs.ID, "input": map[string]any{"body": desired}}, "commentUpdate", "Comment update", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		CommentUpdate *struct {
-			Success bool           `json:"success"`
-			Comment map[string]any `json:"comment"`
-		} `json:"commentUpdate"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.CommentUpdate == nil || !mData.CommentUpdate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment update was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	// Exact read-back with bounded backoff (Comments are stored verbatim).
 	vCtx, vCancel := context.WithTimeout(rt.InflightCtx, 10*time.Second)
 	defer vCancel()
@@ -970,7 +865,7 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentUpdate.Comment, Changes: []changeEntry{{Field: "body", Verdict: "write"}}, Verification: &verification{Status: "verified"}})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment, Changes: []changeEntry{{Field: "body", Verdict: "write"}}, Verification: &verification{Status: "verified"}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Updated comment %s\n", cs.ID)
@@ -994,30 +889,15 @@ func (c *CommentDeleteCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation DeleteComment($id: String!) { commentDelete(id: $id) { success entityId } }`,
-		Variables: map[string]any{"id": c.ID},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var deleted struct {
+		EntityID string `json:"entityId"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation DeleteComment($id: String!) { commentDelete(id: $id) { success entityId } }`, map[string]any{"id": c.ID}, "commentDelete", "Comment deletion", &deleted); err != nil {
+		return err
 	}
-	var mData struct {
-		CommentDelete *struct {
-			Success  bool   `json:"success"`
-			EntityID string `json:"entityId"`
-		} `json:"commentDelete"`
+	if deleted.EntityID != "" && !strings.EqualFold(deleted.EntityID, c.ID) {
+		return receiptMismatch("Comment deletion")
 	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.CommentDelete == nil || !mData.CommentDelete.Success ||
-		(mData.CommentDelete.EntityID != "" && !strings.EqualFold(mData.CommentDelete.EntityID, c.ID)) {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment deletion was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": c.ID}})
 	}
@@ -1110,37 +990,20 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 	if resolvingID != "" {
 		vars["resolvingCommentId"] = resolvingID
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation ResolveComment($id: String!, $resolvingCommentId: String) { commentResolve(id: $id, resolvingCommentId: $resolvingCommentId) { success comment { id resolvedAt resolvingComment { id } } } }`,
-		Variables: vars,
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Comment map[string]any `json:"comment"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation ResolveComment($id: String!, $resolvingCommentId: String) { commentResolve(id: $id, resolvingCommentId: $resolvingCommentId) { success comment { id resolvedAt resolvingComment { id } } } }`, vars, "commentResolve", "Comment resolve", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		CommentResolve *struct {
-			Success bool           `json:"success"`
-			Comment map[string]any `json:"comment"`
-		} `json:"commentResolve"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.CommentResolve == nil || !mData.CommentResolve.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment resolve was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.CommentResolve.Comment == nil || strField(mData.CommentResolve.Comment, "resolvedAt") == "" {
+	if rcpt.Comment == nil || strField(rcpt.Comment, "resolvedAt") == "" {
 		return clierr.New(clierr.VerificationError, "Comment resolve succeeded, but returned comment lacked `resolvedAt`.", "").WithEffect(clierr.EffectApplied)
 	}
-	if cid := strField(mData.CommentResolve.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
+	if cid := strField(rcpt.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
 		return clierr.New(clierr.VerificationError, "Comment resolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
 	}
 	if resolvingID != "" {
-		if gotRC := nestedStr(mData.CommentResolve.Comment, "resolvingComment", "id"); gotRC != "" && !strings.EqualFold(gotRC, resolvingID) {
+		if gotRC := nestedStr(rcpt.Comment, "resolvingComment", "id"); gotRC != "" && !strings.EqualFold(gotRC, resolvingID) {
 			return clierr.New(clierr.VerificationError, "Comment resolve returned a different `resolvingComment` ID.", "").WithEffect(clierr.EffectApplied)
 		}
 	}
@@ -1148,7 +1011,7 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		return err
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentResolve.Comment})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Resolved comment %s\n", cs.ID)
@@ -1174,40 +1037,23 @@ func reopenComment(rt *Runtime, id string) error {
 		}
 		return nil
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation UnresolveComment($id: String!) { commentUnresolve(id: $id) { success comment { id resolvedAt } } }`,
-		Variables: map[string]any{"id": cs.ID},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Comment map[string]any `json:"comment"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation UnresolveComment($id: String!) { commentUnresolve(id: $id) { success comment { id resolvedAt } } }`, map[string]any{"id": cs.ID}, "commentUnresolve", "Comment unresolve", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		CommentUnresolve *struct {
-			Success bool           `json:"success"`
-			Comment map[string]any `json:"comment"`
-		} `json:"commentUnresolve"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.CommentUnresolve == nil || !mData.CommentUnresolve.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment unresolve was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.CommentUnresolve.Comment == nil || strField(mData.CommentUnresolve.Comment, "resolvedAt") != "" {
+	if rcpt.Comment == nil || strField(rcpt.Comment, "resolvedAt") != "" {
 		return clierr.New(clierr.VerificationError, "Comment unresolve succeeded, but comment still reports `resolvedAt`.", "").WithEffect(clierr.EffectApplied)
 	}
-	if cid := strField(mData.CommentUnresolve.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
+	if cid := strField(rcpt.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
 		return clierr.New(clierr.VerificationError, "Comment unresolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
 	}
 	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, false, ""); err != nil {
 		return err
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentUnresolve.Comment})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Reopened comment %s\n", cs.ID)
@@ -1420,37 +1266,20 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 			"Delete the existing relation explicitly before adding a different type or direction.",
 		)
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation AddRelation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } } } }`,
-		Variables: map[string]any{"input": map[string]any{"issueId": fromID, "relatedIssueId": toID, "type": apiType}},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		IssueRelation map[string]any `json:"issueRelation"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation AddRelation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } } } }`, map[string]any{"input": map[string]any{"issueId": fromID, "relatedIssueId": toID, "type": apiType}}, "issueRelationCreate", "Relation creation", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		IssueRelationCreate *struct {
-			Success       bool           `json:"success"`
-			IssueRelation map[string]any `json:"issueRelation"`
-		} `json:"issueRelationCreate"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.IssueRelationCreate == nil || !mData.IssueRelationCreate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Relation creation was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.IssueRelationCreate.IssueRelation == nil ||
-		strField(mData.IssueRelationCreate.IssueRelation, "id") == "" ||
-		!strings.EqualFold(nestedStr(mData.IssueRelationCreate.IssueRelation, "issue", "id"), fromID) ||
-		!strings.EqualFold(nestedStr(mData.IssueRelationCreate.IssueRelation, "relatedIssue", "id"), toID) {
+	if rcpt.IssueRelation == nil ||
+		strField(rcpt.IssueRelation, "id") == "" ||
+		!strings.EqualFold(nestedStr(rcpt.IssueRelation, "issue", "id"), fromID) ||
+		!strings.EqualFold(nestedStr(rcpt.IssueRelation, "relatedIssue", "id"), toID) {
 		return clierr.New(clierr.VerificationError, "Relation was created, but returned receipt did not match.", "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.IssueRelationCreate.IssueRelation})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.IssueRelation})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Added relation: %s %s %s\n", src.Record.Identifier, c.Type, dst.Record.Identifier)
@@ -1508,28 +1337,11 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 		}
 		return nil
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation DeleteRelation($id: String!) { issueRelationDelete(id: $id) { success entityId } }`,
-		Variables: map[string]any{"id": match.ID},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation DeleteRelation($id: String!) { issueRelationDelete(id: $id) { success entityId } }`, map[string]any{"id": match.ID}, "issueRelationDelete", "Relation deletion", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		IssueRelationDelete *struct {
-			Success bool `json:"success"`
-		} `json:"issueRelationDelete"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.IssueRelationDelete == nil || !mData.IssueRelationDelete.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Relation deletion was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": match.ID}})
 	}

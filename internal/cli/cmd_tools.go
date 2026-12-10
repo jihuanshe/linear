@@ -728,40 +728,24 @@ func performFileUpload(
 	if makePublic {
 		vars["makePublic"] = true
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     fileUploadMutation,
-		Variables: vars,
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return nil, ce
+	var slot struct {
+		UploadFile *struct {
+			AssetURL    string `json:"assetUrl"`
+			UploadURL   string `json:"uploadUrl"`
+			ContentType string `json:"contentType"`
+			Filename    string `json:"filename"`
+			Size        int    `json:"size"`
+			Headers     []struct {
+				Key   string `json:"key"`
+				Value string `json:"value"`
+			} `json:"headers"`
+		} `json:"uploadFile"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return nil, mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, fileUploadMutation, vars, "fileUpload", "Upload slot creation", &slot); err != nil {
+		return nil, err
 	}
-	var mData struct {
-		FileUpload *struct {
-			Success    bool `json:"success"`
-			UploadFile *struct {
-				AssetURL    string `json:"assetUrl"`
-				UploadURL   string `json:"uploadUrl"`
-				ContentType string `json:"contentType"`
-				Filename    string `json:"filename"`
-				Size        int    `json:"size"`
-				Headers     []struct {
-					Key   string `json:"key"`
-					Value string `json:"value"`
-				} `json:"headers"`
-			} `json:"uploadFile"`
-		} `json:"fileUpload"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.FileUpload == nil || !mData.FileUpload.Success || mData.FileUpload.UploadFile == nil {
-		rt.recordEffect(clierr.EffectUnknown)
-		return nil, clierr.New(clierr.GraphQLError, "Upload slot creation was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	uf := mData.FileUpload.UploadFile
-	if uf.UploadURL == "" || uf.AssetURL == "" {
+	uf := slot.UploadFile
+	if uf == nil || uf.UploadURL == "" || uf.AssetURL == "" {
 		rt.recordEffect(clierr.EffectUnknown)
 		return nil, clierr.New(clierr.GraphQLError, "Upload response missing uploadUrl or assetUrl.", "").WithEffect(clierr.EffectUnknown)
 	}

@@ -463,6 +463,52 @@ func mutationErrorWithoutData(rt *Runtime, raw *graphql.RawResponse) error {
 	return clierr.New(code, msg, "")
 }
 
+// mutate dispatches one mutation and judges its receipt the same way for every
+// command (SPEC §5, applied wins): a transport error keeps its classified
+// effect, errors without data go through mutationErrorWithoutData, a missing or
+// false `data.<field>.success` is unknown, and `success: true` is applied — any
+// GraphQL error next to it then becomes VerificationError. On success it
+// decodes `data.<field>` into receipt (when non-nil). what names the write in
+// messages, e.g. "Comment deletion".
+func mutate(rt *Runtime, client *graphql.Client, query string, vars map[string]any, field, what string, receipt any) error {
+	raw, err := client.Do(rt.InflightCtx, graphql.Request{Query: query, Variables: vars})
+	if err != nil {
+		ce := clierr.As(err)
+		rt.recordEffect(ce.Effect)
+		return ce
+	}
+	if len(raw.Errors) > 0 && !raw.DataNonNil {
+		return mutationErrorWithoutData(rt, raw)
+	}
+	var data map[string]json.RawMessage
+	var ack struct {
+		Success bool `json:"success"`
+	}
+	if raw.DecodeData(&data) != nil || json.Unmarshal(data[field], &ack) != nil || !ack.Success {
+		rt.recordEffect(clierr.EffectUnknown)
+		return clierr.New(clierr.GraphQLError, what+" was not confirmed.", "Inspect Linear before retrying this write.").
+			WithEffect(clierr.EffectUnknown)
+	}
+	rt.recordEffect(clierr.EffectApplied)
+	if len(raw.Errors) > 0 {
+		return clierr.New(clierr.VerificationError, fmt.Sprintf("%s succeeded, but Linear also returned an error: %s", what, raw.Errors[0].Message),
+			"Inspect Linear to confirm the final state before retrying.").WithEffect(clierr.EffectApplied)
+	}
+	if receipt != nil {
+		if err := json.Unmarshal(data[field], receipt); err != nil {
+			return clierr.Wrap(clierr.VerificationError, what+" succeeded, but the receipt payload was invalid.", "", err).
+				WithEffect(clierr.EffectApplied)
+		}
+	}
+	return nil
+}
+
+// receiptMismatch reports an applied write whose receipt payload is incomplete or mismatched.
+func receiptMismatch(what string) error {
+	return clierr.New(clierr.VerificationError, what+" succeeded, but the receipt payload was incomplete or mismatched.",
+		"Inspect Linear to confirm the final state before retrying.").WithEffect(clierr.EffectApplied)
+}
+
 // recordRawMutationEffect inspects a raw `linear api` mutation envelope and
 // records confirmed (`applied`) or ambiguous subfield (`unknown`) effects
 // BEFORE attempting stdout / `--output` / `--spill` emission.
