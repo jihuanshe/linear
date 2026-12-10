@@ -1,5 +1,6 @@
 // Refreshes graphql/schema.graphql from Linear's public introspection endpoint.
 // Usage: node graphql/sync-schema.ts [endpoint]
+// The endpoint is the argument, else LINEAR_GRAPHQL_ENDPOINT, else Linear's API.
 import { writeFile } from "node:fs/promises"
 import {
   buildClientSchema,
@@ -9,7 +10,9 @@ import {
   printSchema,
 } from "graphql"
 
-const endpoint = process.argv[2] ?? "https://api.linear.app/graphql"
+const endpoint = process.argv[2] ||
+  process.env.LINEAR_GRAPHQL_ENDPOINT ||
+  "https://api.linear.app/graphql"
 const res = await fetch(endpoint, {
   method: "POST",
   headers: { "Content-Type": "application/json", Accept: "application/json" },

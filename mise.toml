@@ -51,7 +51,7 @@ run = "prek run autocorrect --all-files"
 [tasks."test:harness"]
 description = "Test fake Linear, the conformance runner and toolchain pins (needs npm ci)"
 env = { TZ = "UTC" }
-run = "node --test --test-concurrency=1 conformance/fake-linear/server_test.ts test/conformance/*.test.ts test/toolchain-version.test.ts"
+run = "node --test --test-concurrency=1 conformance/fake-linear/server_test.ts test/conformance/*.test.ts test/toolchain-version.test.ts graphql/sync-schema.test.ts"
 
 [tasks."test:go"]
 description = "Run Go race tests"
