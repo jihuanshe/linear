@@ -38,7 +38,7 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
 	docs := map[string]string{
 		"rateLimitQuery":           rateLimitQuery,
 		"whoamiQuery":              whoamiQuery,
-		"issueGetQuery":            issueGetQuery,
+		"issueGetQuery":            issueGetQuery(nil),
 		"issueUpdateMutation":      issueUpdateMutation,
 		"issueSearchQuery":         issueSearchQuery,
 		"issueCreateMutation":      issueCreateMutation,

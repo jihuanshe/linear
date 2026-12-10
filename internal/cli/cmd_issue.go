@@ -106,91 +106,19 @@ type IssueGetCmd struct {
 	Web     bool   `name:"web" help:"Open the issue in the default browser without fetching body/connections."`
 }
 
-const issueGetQuery = `query GetIssue($id: String!) {
-  organization {
-    id
-    name
-    urlKey
-  }
-  issue(id: $id) {
-    id
-    identifier
-    number
-    title
-    description
-    priority
-    priorityLabel
-    estimate
-    dueDate
-    url
-    branchName
-    createdAt
-    updatedAt
-    archivedAt
-    startedAt
-    completedAt
-    canceledAt
-    trashed
-    team {
-      id
-      key
-      name
-    }
-    state {
-      id
-      name
-      type
-      color
-    }
-    assignee {
-      id
-      name
-      displayName
-      email
-    }
-    creator {
-      id
-      name
-      displayName
-    }
-    project {
-      id
-      name
-      slugId
-    }
-    projectMilestone {
-      id
-      name
-    }
-    cycle {
-      id
-      number
-      name
-    }
-    parent {
-      id
-      identifier
-      title
-    }
-    labels {
-      nodes {
-        id
-        name
-        color
-      }
-      pageInfo {
-        hasNextPage
-        endCursor
-      }
-    }
-  }
-}`
+// issueGetQuery reads one issue with its organization; inc picks the optional
+// connections (nil reads scalars and labels only).
+func issueGetQuery(inc map[string]bool) string {
+	return fmt.Sprintf(`query GetIssue($id: String!) {
+  organization { id name urlKey }
+  issue(id: $id) { %s }
+}`, buildIssueSelection(inc))
+}
 
 type issueSnapshot struct {
-	Org      orgMeta
-	RawIssue json.RawMessage
-	Fields   types.PresenceMap
-	Record   issueRecord
+	Org    orgMeta
+	Fields types.PresenceMap
+	Record issueRecord
 }
 
 type issueRecord struct {
@@ -269,7 +197,7 @@ func fetchIssueSnapshot(ctx context.Context, client *graphql.Client, idOrKey str
 			return nil, err
 		}
 	}
-	raw, err := queryExec(ctx, client, issueGetQuery, map[string]any{"id": normID})
+	raw, err := queryExec(ctx, client, issueGetQuery(nil), map[string]any{"id": normID})
 	if err != nil {
 		return nil, err
 	}
@@ -294,57 +222,18 @@ func fetchIssueSnapshot(ctx context.Context, client *graphql.Client, idOrKey str
 	if err := json.Unmarshal(env.Issue, &rec); err != nil {
 		return nil, clierr.Wrap(clierr.GraphQLError, "Failed to decode issue fields.", "", err)
 	}
-	// Paginate remaining issue labels so multi-page membership checks (e.g.
-	// --remove-label / --add-label / read-back) never miss labels beyond page 1.
+	// Read every label page so membership checks and read-back see the full set.
 	if rec.Labels.PageInfo.HasNextPage {
-		seen := map[string]struct{}{}
-		for rec.Labels.PageInfo.HasNextPage {
-			if rec.Labels.PageInfo.EndCursor == nil || *rec.Labels.PageInfo.EndCursor == "" {
-				return nil, clierr.New(clierr.GraphQLError, "issue.labels reported hasNextPage=true with empty endCursor.", "")
-			}
-			cur := *rec.Labels.PageInfo.EndCursor
-			if _, dup := seen[cur]; dup {
-				return nil, clierr.New(clierr.GraphQLError, fmt.Sprintf("issue.labels pagination repeated cursor %q.", cur), "")
-			}
-			seen[cur] = struct{}{}
-			lRaw, lErr := queryExec(ctx, client, `query IssueLabelsPage($id: String!, $after: String) {
-  issue(id: $id) {
-    labels(first: 100, after: $after) {
-      nodes { id name }
-      pageInfo { hasNextPage endCursor }
-    }
-  }
-}`, map[string]any{"id": rec.ID, "after": cur})
-			if lErr != nil {
-				return nil, lErr
-			}
-			var lData struct {
-				Issue *struct {
-					Labels struct {
-						Nodes []struct {
-							ID   string `json:"id"`
-							Name string `json:"name"`
-						} `json:"nodes"`
-						PageInfo struct {
-							HasNextPage bool    `json:"hasNextPage"`
-							EndCursor   *string `json:"endCursor"`
-						} `json:"pageInfo"`
-					} `json:"labels"`
-				} `json:"issue"`
-			}
-			if err := lRaw.DecodeData(&lData); err != nil || lData.Issue == nil {
-				return nil, clierr.New(clierr.GraphQLError, "Invalid issue.labels continuation page.", "")
-			}
-			rec.Labels.Nodes = append(rec.Labels.Nodes, lData.Issue.Labels.Nodes...)
-			rec.Labels.PageInfo = lData.Issue.Labels.PageInfo
+		node := decodeRawMap(env.Issue)
+		if err := hydrateIssueConnections(ctx, client, node, nil); err != nil {
+			return nil, err
+		}
+		labels, _ := json.Marshal(node["labels"])
+		if err := json.Unmarshal(labels, &rec.Labels); err != nil {
+			return nil, clierr.Wrap(clierr.GraphQLError, "Failed to decode issue labels.", "", err)
 		}
 	}
-	return &issueSnapshot{
-		Org:      env.Organization,
-		RawIssue: env.Issue,
-		Fields:   pm,
-		Record:   rec,
-	}, nil
+	return &issueSnapshot{Org: env.Organization, Fields: pm, Record: rec}, nil
 }
 
 func (s *issueSnapshot) descriptionToken() string {
@@ -410,12 +299,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		return nil
 	}
 
-	sel := buildIssueSelection(inc)
-	q := fmt.Sprintf(`query GetIssue($id: String!) {
-  organization { id name urlKey }
-  issue(id: $id) { %s }
-}`, sel)
-	raw, err := queryExec(rt.InflightCtx, client, q, map[string]any{"id": normID})
+	raw, err := queryExec(rt.InflightCtx, client, issueGetQuery(inc), map[string]any{"id": normID})
 	if err != nil {
 		return err
 	}
@@ -437,7 +321,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	if err := json.Unmarshal(env.Issue, &rec); err != nil {
 		return clierr.Wrap(clierr.GraphQLError, "Failed to decode issue fields.", "", err)
 	}
-	snap := &issueSnapshot{Org: env.Organization, RawIssue: env.Issue, Fields: pm, Record: rec}
+	snap := &issueSnapshot{Org: env.Organization, Fields: pm, Record: rec}
 	dataObj := decodeRawMap(env.Issue)
 	if err := hydrateIssueConnections(rt.InflightCtx, client, dataObj, inc); err != nil {
 		return err
@@ -1612,6 +1496,19 @@ func parsePriority(raw string) (int, error) {
 // ---------------------------------------------------------------------------
 // Reference resolvers (all scoped to the active target team where applicable)
 
+type idNode struct {
+	ID string `json:"id"`
+}
+
+// stopAtMatch ends fetchAllPages after the page holding the first match, so
+// first-match resolvers read no further pages than they need.
+func stopAtMatch[T any](page Connection[T], match func(T) bool) Connection[T] {
+	if slices.ContainsFunc(page.Nodes, match) {
+		page.PageInfo.HasNextPage = false
+	}
+	return page
+}
+
 func resolveTeamID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
 	raw, err := queryExec(ctx, client, `query LookupTeam($id: String!) { team(id: $id) { id key } }`, map[string]any{"id": ref})
 	if err != nil {
@@ -1629,9 +1526,12 @@ func resolveTeamID(ctx context.Context, client *graphql.Client, ref string) (str
 }
 
 func resolveStateID(ctx context.Context, client *graphql.Client, teamID, ref string) (string, error) {
-	var cursor *string
-	seenStateCursors := map[string]struct{}{}
-	for {
+	type stateNode struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	match := func(s stateNode) bool { return strings.EqualFold(s.ID, ref) || strings.EqualFold(s.Name, ref) }
+	states, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[stateNode], error) {
 		raw, err := queryExec(ctx, client, `query TeamStates($id: String!, $after: String) {
   team(id: $id) {
     states(first: 100, after: $after) {
@@ -1639,40 +1539,25 @@ func resolveStateID(ctx context.Context, client *graphql.Client, teamID, ref str
       pageInfo { hasNextPage endCursor }
     }
   }
-}`, map[string]any{"id": teamID, "after": cursor})
+}`, map[string]any{"id": teamID, "after": after})
 		if err != nil {
-			return "", err
+			return Connection[stateNode]{}, err
 		}
 		var data struct {
 			Team *struct {
-				States struct {
-					Nodes []struct {
-						ID   string `json:"id"`
-						Name string `json:"name"`
-					} `json:"nodes"`
-					PageInfo struct {
-						HasNextPage bool    `json:"hasNextPage"`
-						EndCursor   *string `json:"endCursor"`
-					} `json:"pageInfo"`
-				} `json:"states"`
+				States Connection[stateNode] `json:"states"`
 			} `json:"team"`
 		}
 		if err := raw.DecodeData(&data); err != nil || data.Team == nil {
-			return "", clierr.NotFound(fmt.Sprintf("Workflow state %q not found.", ref), "")
+			return Connection[stateNode]{}, clierr.NotFound(fmt.Sprintf("Workflow state %q not found.", ref), "")
 		}
-		for _, s := range data.Team.States.Nodes {
-			if strings.EqualFold(s.ID, ref) || strings.EqualFold(s.Name, ref) {
-				return s.ID, nil
-			}
-		}
-		next, more, cErr := nextCursorStrict(data.Team.States.PageInfo.HasNextPage, data.Team.States.PageInfo.EndCursor, seenStateCursors, "team.states")
-		if cErr != nil {
-			return "", cErr
-		}
-		if !more {
-			break
-		}
-		cursor = next
+		return stopAtMatch(data.Team.States, match), nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if i := slices.IndexFunc(states, match); i >= 0 {
+		return states[i].ID, nil
 	}
 	return "", clierr.NotFound(fmt.Sprintf("Workflow state %q not found in target team.", ref), "")
 }
@@ -1708,53 +1593,42 @@ func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (str
 		}
 		return data.User.ID, nil
 	}
-	var cursor *string
-	seenCursors := map[string]struct{}{}
-	var emailMatches, displayMatches, nameMatches []string
-	for {
+	type userNode struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+		Email       string `json:"email"`
+	}
+	users, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[userNode], error) {
 		raw, err := queryExec(ctx, client, `query UsersPage($after: String) {
   users(first: 100, after: $after) {
     nodes { id name displayName email }
     pageInfo { hasNextPage endCursor }
   }
-}`, map[string]any{"after": cursor})
+}`, map[string]any{"after": after})
 		if err != nil {
-			return "", err
+			return Connection[userNode]{}, err
 		}
 		var data struct {
-			Users struct {
-				Nodes []struct {
-					ID          string `json:"id"`
-					Name        string `json:"name"`
-					DisplayName string `json:"displayName"`
-					Email       string `json:"email"`
-				} `json:"nodes"`
-				PageInfo struct {
-					HasNextPage bool    `json:"hasNextPage"`
-					EndCursor   *string `json:"endCursor"`
-				} `json:"pageInfo"`
-			} `json:"users"`
+			Users Connection[userNode] `json:"users"`
 		}
 		if err := raw.DecodeData(&data); err != nil {
-			return "", clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
+			return Connection[userNode]{}, clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
 		}
-		for _, u := range data.Users.Nodes {
-			if strings.EqualFold(u.Email, ref) {
-				emailMatches = append(emailMatches, u.ID)
-			} else if strings.EqualFold(u.DisplayName, ref) {
-				displayMatches = append(displayMatches, u.ID)
-			} else if strings.EqualFold(u.Name, ref) {
-				nameMatches = append(nameMatches, u.ID)
-			}
+		return data.Users, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	var emailMatches, displayMatches, nameMatches []string
+	for _, u := range users {
+		if strings.EqualFold(u.Email, ref) {
+			emailMatches = append(emailMatches, u.ID)
+		} else if strings.EqualFold(u.DisplayName, ref) {
+			displayMatches = append(displayMatches, u.ID)
+		} else if strings.EqualFold(u.Name, ref) {
+			nameMatches = append(nameMatches, u.ID)
 		}
-		next, more, cErr := nextCursorStrict(data.Users.PageInfo.HasNextPage, data.Users.PageInfo.EndCursor, seenCursors, "users")
-		if cErr != nil {
-			return "", cErr
-		}
-		if !more {
-			break
-		}
-		cursor = next
 	}
 	matches := emailMatches
 	if len(matches) == 0 {
@@ -1799,48 +1673,37 @@ func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (
 		}
 		return data.Project.ID, nil
 	}
-	var cursor *string
-	seenCursors := map[string]struct{}{}
-	var matches []string
-	for {
+	type projectNode struct {
+		ID     string `json:"id"`
+		SlugID string `json:"slugId"`
+		Name   string `json:"name"`
+	}
+	projects, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[projectNode], error) {
 		raw, err := queryExec(ctx, client, `query ProjectsPage($after: String) {
   projects(first: 100, after: $after) {
     nodes { id slugId name }
     pageInfo { hasNextPage endCursor }
   }
-}`, map[string]any{"after": cursor})
+}`, map[string]any{"after": after})
 		if err != nil {
-			return "", err
+			return Connection[projectNode]{}, err
 		}
 		var data struct {
-			Projects struct {
-				Nodes []struct {
-					ID     string `json:"id"`
-					SlugID string `json:"slugId"`
-					Name   string `json:"name"`
-				} `json:"nodes"`
-				PageInfo struct {
-					HasNextPage bool    `json:"hasNextPage"`
-					EndCursor   *string `json:"endCursor"`
-				} `json:"pageInfo"`
-			} `json:"projects"`
+			Projects Connection[projectNode] `json:"projects"`
 		}
 		if err := raw.DecodeData(&data); err != nil {
-			return "", clierr.Wrap(clierr.GraphQLError, "Invalid projects response.", "", err)
+			return Connection[projectNode]{}, clierr.Wrap(clierr.GraphQLError, "Invalid projects response.", "", err)
 		}
-		for _, p := range data.Projects.Nodes {
-			if strings.EqualFold(p.SlugID, ref) || strings.EqualFold(p.Name, ref) {
-				matches = append(matches, p.ID)
-			}
+		return data.Projects, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	var matches []string
+	for _, p := range projects {
+		if strings.EqualFold(p.SlugID, ref) || strings.EqualFold(p.Name, ref) {
+			matches = append(matches, p.ID)
 		}
-		next, more, cErr := nextCursorStrict(data.Projects.PageInfo.HasNextPage, data.Projects.PageInfo.EndCursor, seenCursors, "projects")
-		if cErr != nil {
-			return "", cErr
-		}
-		if !more {
-			break
-		}
-		cursor = next
 	}
 	if len(matches) == 0 {
 		return "", clierr.NotFound(fmt.Sprintf("Project %q not found.", ref), "")
@@ -1855,9 +1718,8 @@ func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, pr
 	if projectID == "" || teamID == "" {
 		return nil
 	}
-	var cursor *string
-	seenCursors := map[string]struct{}{}
-	for {
+	match := func(t idNode) bool { return strings.EqualFold(t.ID, teamID) }
+	teams, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[idNode], error) {
 		raw, err := queryExec(ctx, client, `query ProjectTeamsCheck($id: String!, $after: String) {
   project(id: $id) {
     id
@@ -1866,43 +1728,28 @@ func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, pr
       pageInfo { hasNextPage endCursor }
     }
   }
-}`, map[string]any{"id": projectID, "after": cursor})
+}`, map[string]any{"id": projectID, "after": after})
 		if err != nil {
-			return err
+			return Connection[idNode]{}, err
 		}
 		var data struct {
 			Project *struct {
-				ID    string `json:"id"`
-				Teams struct {
-					Nodes []struct {
-						ID string `json:"id"`
-					} `json:"nodes"`
-					PageInfo struct {
-						HasNextPage bool    `json:"hasNextPage"`
-						EndCursor   *string `json:"endCursor"`
-					} `json:"pageInfo"`
-				} `json:"teams"`
+				Teams Connection[idNode] `json:"teams"`
 			} `json:"project"`
 		}
 		if err := raw.DecodeData(&data); err != nil {
-			return clierr.Wrap(clierr.GraphQLError, "Invalid project teams response.", "", err)
+			return Connection[idNode]{}, clierr.Wrap(clierr.GraphQLError, "Invalid project teams response.", "", err)
 		}
 		if data.Project == nil {
-			return clierr.NotFound(fmt.Sprintf("Project %q not found.", projectID), "")
+			return Connection[idNode]{}, clierr.NotFound(fmt.Sprintf("Project %q not found.", projectID), "")
 		}
-		for _, t := range data.Project.Teams.Nodes {
-			if strings.EqualFold(t.ID, teamID) {
-				return nil
-			}
-		}
-		next, more, cErr := nextCursorStrict(data.Project.Teams.PageInfo.HasNextPage, data.Project.Teams.PageInfo.EndCursor, seenCursors, "project.teams")
-		if cErr != nil {
-			return cErr
-		}
-		if !more {
-			break
-		}
-		cursor = next
+		return stopAtMatch(data.Project.Teams, match), nil
+	})
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(teams, match) {
+		return nil
 	}
 	return clierr.Validation(
 		fmt.Sprintf("Project %q does not belong to target team %q.", projectID, teamID),
@@ -1911,9 +1758,12 @@ func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, pr
 }
 
 func resolveMilestoneID(ctx context.Context, client *graphql.Client, projectID, ref string) (string, error) {
-	var cursor *string
-	seenCursors := map[string]struct{}{}
-	for {
+	type milestoneNode struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	match := func(m milestoneNode) bool { return strings.EqualFold(m.ID, ref) || strings.EqualFold(m.Name, ref) }
+	milestones, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[milestoneNode], error) {
 		raw, err := queryExec(ctx, client, `query ProjectMilestones($id: String!, $after: String) {
   project(id: $id) {
     projectMilestones(first: 100, after: $after) {
@@ -1921,48 +1771,41 @@ func resolveMilestoneID(ctx context.Context, client *graphql.Client, projectID, 
       pageInfo { hasNextPage endCursor }
     }
   }
-}`, map[string]any{"id": projectID, "after": cursor})
+}`, map[string]any{"id": projectID, "after": after})
 		if err != nil {
-			return "", err
+			return Connection[milestoneNode]{}, err
 		}
 		var data struct {
 			Project *struct {
-				ProjectMilestones struct {
-					Nodes []struct {
-						ID   string `json:"id"`
-						Name string `json:"name"`
-					} `json:"nodes"`
-					PageInfo struct {
-						HasNextPage bool    `json:"hasNextPage"`
-						EndCursor   *string `json:"endCursor"`
-					} `json:"pageInfo"`
-				} `json:"projectMilestones"`
+				ProjectMilestones Connection[milestoneNode] `json:"projectMilestones"`
 			} `json:"project"`
 		}
 		if err := raw.DecodeData(&data); err != nil || data.Project == nil {
-			return "", clierr.NotFound(fmt.Sprintf("Milestone %q not found.", ref), "")
+			return Connection[milestoneNode]{}, clierr.NotFound(fmt.Sprintf("Milestone %q not found.", ref), "")
 		}
-		for _, m := range data.Project.ProjectMilestones.Nodes {
-			if strings.EqualFold(m.ID, ref) || strings.EqualFold(m.Name, ref) {
-				return m.ID, nil
-			}
-		}
-		next, more, cErr := nextCursorStrict(data.Project.ProjectMilestones.PageInfo.HasNextPage, data.Project.ProjectMilestones.PageInfo.EndCursor, seenCursors, "project.projectMilestones")
-		if cErr != nil {
-			return "", cErr
-		}
-		if !more {
-			break
-		}
-		cursor = next
+		return stopAtMatch(data.Project.ProjectMilestones, match), nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if i := slices.IndexFunc(milestones, match); i >= 0 {
+		return milestones[i].ID, nil
 	}
 	return "", clierr.NotFound(fmt.Sprintf("Milestone %q not found in project.", ref), "")
 }
 
 func resolveCycleID(ctx context.Context, client *graphql.Client, teamID, ref string) (string, error) {
-	var cursor *string
-	seenCursors := map[string]struct{}{}
-	for {
+	type cycleNode struct {
+		ID       string  `json:"id"`
+		Number   int     `json:"number"`
+		Name     *string `json:"name"`
+		IsActive bool    `json:"isActive"`
+	}
+	match := func(cy cycleNode) bool {
+		return (strings.EqualFold(ref, "active") && cy.IsActive) ||
+			strings.EqualFold(cy.ID, ref) || strconv.Itoa(cy.Number) == ref || (cy.Name != nil && strings.EqualFold(*cy.Name, ref))
+	}
+	cycles, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[cycleNode], error) {
 		raw, err := queryExec(ctx, client, `query TeamCycles($id: String!, $after: String) {
   team(id: $id) {
     cycles(first: 100, after: $after) {
@@ -1970,45 +1813,25 @@ func resolveCycleID(ctx context.Context, client *graphql.Client, teamID, ref str
       pageInfo { hasNextPage endCursor }
     }
   }
-}`, map[string]any{"id": teamID, "after": cursor})
+}`, map[string]any{"id": teamID, "after": after})
 		if err != nil {
-			return "", err
+			return Connection[cycleNode]{}, err
 		}
 		var data struct {
 			Team *struct {
-				Cycles struct {
-					Nodes []struct {
-						ID       string  `json:"id"`
-						Number   int     `json:"number"`
-						Name     *string `json:"name"`
-						IsActive bool    `json:"isActive"`
-					} `json:"nodes"`
-					PageInfo struct {
-						HasNextPage bool    `json:"hasNextPage"`
-						EndCursor   *string `json:"endCursor"`
-					} `json:"pageInfo"`
-				} `json:"cycles"`
+				Cycles Connection[cycleNode] `json:"cycles"`
 			} `json:"team"`
 		}
 		if err := raw.DecodeData(&data); err != nil || data.Team == nil {
-			return "", clierr.NotFound(fmt.Sprintf("Cycle %q not found.", ref), "")
+			return Connection[cycleNode]{}, clierr.NotFound(fmt.Sprintf("Cycle %q not found.", ref), "")
 		}
-		for _, cy := range data.Team.Cycles.Nodes {
-			if strings.EqualFold(ref, "active") && cy.IsActive {
-				return cy.ID, nil
-			}
-			if strings.EqualFold(cy.ID, ref) || strconv.Itoa(cy.Number) == ref || (cy.Name != nil && strings.EqualFold(*cy.Name, ref)) {
-				return cy.ID, nil
-			}
-		}
-		next, more, cErr := nextCursorStrict(data.Team.Cycles.PageInfo.HasNextPage, data.Team.Cycles.PageInfo.EndCursor, seenCursors, "team.cycles")
-		if cErr != nil {
-			return "", cErr
-		}
-		if !more {
-			break
-		}
-		cursor = next
+		return stopAtMatch(data.Team.Cycles, match), nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if i := slices.IndexFunc(cycles, match); i >= 0 {
+		return cycles[i].ID, nil
 	}
 	return "", clierr.NotFound(fmt.Sprintf("Cycle %q not found in target team.", ref), "")
 }
@@ -2058,40 +1881,26 @@ func resolveLabelIDs(ctx context.Context, client *graphql.Client, teamID string,
 		return types.UniqueSorted(out), nil
 	}
 
-	var all []labelNode
-	var cursor *string
-	seenCursors := map[string]struct{}{}
-	for {
+	all, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[labelNode], error) {
 		raw, err := queryExec(ctx, client, `query LabelsPage($after: String) {
   issueLabels(first: 100, after: $after) {
     nodes { id name isGroup archivedAt team { id } }
     pageInfo { hasNextPage endCursor }
   }
-}`, map[string]any{"after": cursor})
+}`, map[string]any{"after": after})
 		if err != nil {
-			return nil, err
+			return Connection[labelNode]{}, err
 		}
 		var data struct {
-			IssueLabels struct {
-				Nodes    []labelNode `json:"nodes"`
-				PageInfo struct {
-					HasNextPage bool    `json:"hasNextPage"`
-					EndCursor   *string `json:"endCursor"`
-				} `json:"pageInfo"`
-			} `json:"issueLabels"`
+			IssueLabels Connection[labelNode] `json:"issueLabels"`
 		}
 		if err := raw.DecodeData(&data); err != nil {
-			return nil, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabels response.", "", err)
+			return Connection[labelNode]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabels response.", "", err)
 		}
-		all = append(all, data.IssueLabels.Nodes...)
-		next, more, cErr := nextCursorStrict(data.IssueLabels.PageInfo.HasNextPage, data.IssueLabels.PageInfo.EndCursor, seenCursors, "issueLabels")
-		if cErr != nil {
-			return nil, cErr
-		}
-		if !more {
-			break
-		}
-		cursor = next
+		return data.IssueLabels, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	for _, ref := range names {
