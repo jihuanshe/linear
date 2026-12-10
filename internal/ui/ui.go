@@ -77,7 +77,23 @@ func (s Style) Link(url, label string) string {
 	if !s.Enabled || url == "" {
 		return label
 	}
-	return ansi.SetHyperlink(url) + label + ansi.ResetHyperlink()
+	return ansi.SetHyperlink(asciiURL(url)) + label + ansi.ResetHyperlink()
+}
+
+// asciiURL percent-encodes every non-ASCII byte. Linear issue URLs carry
+// UTF-8 title slugs, and a byte such as 0x9C (inside 看) reads as the C1
+// string terminator, which would end the OSC-8 sequence early and count the
+// rest of the URL as visible text.
+func asciiURL(url string) string {
+	var b strings.Builder
+	for i := 0; i < len(url); i++ {
+		if c := url[i]; c >= 0x80 {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // Width returns the terminal display width ignoring ANSI/OSC-8 escapes and
