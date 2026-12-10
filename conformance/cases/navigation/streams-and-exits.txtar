@@ -12,14 +12,14 @@ linear issue update --help
 -- run --
 linear --unknown-contract-option
 -- stderr --
-{{*}}
+{{*}}--unknown-contract-option{{*}}
 -- exit --
 2
 -- no-requests --
 -- run --
 linear unknown-contract-command
 -- stderr --
-{{*}}
+{{*}}unknown-contract-command{{*}}
 -- exit --
 2
 -- no-requests --
