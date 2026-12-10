@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -29,11 +28,9 @@ import (
 // schema (1 leaf)
 
 type SchemaCmd struct {
-	Ref             *string `arg:"" optional:"" help:"Type name (e.g. Issue) or Type.field (e.g. Query.issues). Omit to print the whole SDL."`
-	Search          string  `name:"search" help:"Case-insensitive substring to match type or field names."`
-	Limit           int     `name:"limit" default:"50" help:"Maximum --search matches to return."`
-	Live            bool    `name:"live" help:"Print the SDL fetched via GraphQL introspection instead of the embedded snapshot."`
-	Unauthenticated bool    `name:"unauthenticated" help:"Send --live introspection without an Authorization header."`
+	Ref    *string `arg:"" optional:"" help:"Type name (e.g. Issue) or Type.field (e.g. Query.issues). Omit to print the whole SDL."`
+	Search string  `name:"search" help:"Case-insensitive substring to match type or field names."`
+	Limit  int     `name:"limit" default:"50" help:"Maximum --search matches to return."`
 }
 
 func (c *SchemaCmd) Run(rt *Runtime) error {
@@ -45,10 +42,6 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 		return clierr.Validation("`--search` must not be empty.", "")
 	case hasRef && hasSearch:
 		return clierr.Validation("Pass either a type/field reference or `--search`, not both.", "")
-	case (hasRef || hasSearch) && c.Live:
-		return clierr.Validation("`--live` only prints the whole SDL; omit the reference and `--search`.", "")
-	case c.Unauthenticated && !c.Live:
-		return clierr.Validation("`--unauthenticated` requires `--live`.", "")
 	case rt.flagSet("limit") && !hasSearch:
 		return clierr.Validation("`--limit` requires `--search`.", "")
 	}
@@ -79,93 +72,7 @@ func (c *SchemaCmd) dump(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, false, false, false); err != nil {
 		return err
 	}
-	if !c.Live {
-		return output.EmitBytes(rt.Stdout, []byte(schemautil.RawSDL()), rt.outputOptions(false))
-	}
-	var rawData json.RawMessage
-	if c.Unauthenticated {
-		cfg, err := rt.loadConfig()
-		if err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(rt.DispatchCtx, rt.Timeout)
-		defer cancel()
-		body, _ := json.Marshal(map[string]any{"query": schemautil.IntrospectionQuery})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Endpoint, bytes.NewReader(body))
-		if err != nil {
-			return clierr.Wrap(clierr.NetworkError, "Failed to build introspection request.", "", err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", fmt.Sprintf("jihuanshe-linear/%s", rt.Build.Version))
-		hc := &http.Client{
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			return clierr.Wrap(clierr.NetworkError, fmt.Sprintf("Introspection request failed: %v", err), "", err)
-		}
-		defer resp.Body.Close()
-		respBytes, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return clierr.Wrap(clierr.NetworkError, fmt.Sprintf("Failed to read introspection response: %v", err), "", err)
-		}
-		if resp.StatusCode >= 400 {
-			code := clierr.NetworkError
-			if resp.StatusCode == 401 || resp.StatusCode == 403 {
-				code = clierr.AuthError
-			} else if resp.StatusCode == 429 {
-				code = clierr.RateLimited
-			}
-			return clierr.New(code, fmt.Sprintf("Introspection failed with HTTP %d.", resp.StatusCode), "")
-		}
-		var env struct {
-			Data   json.RawMessage `json:"data"`
-			Errors []struct {
-				Message string `json:"message"`
-			} `json:"errors"`
-		}
-		if err := json.Unmarshal(respBytes, &env); err != nil {
-			return clierr.Wrap(clierr.GraphQLError, "Invalid introspection JSON.", "", err)
-		}
-		if len(env.Errors) > 0 {
-			return clierr.New(clierr.GraphQLError, env.Errors[0].Message, "")
-		}
-		rawData = env.Data
-	} else {
-		client, err := rt.graphqlClient()
-		if err != nil {
-			return err
-		}
-		raw, err := queryExec(rt.InflightCtx, client, schemautil.IntrospectionQuery, nil)
-		if err != nil {
-			return err
-		}
-		var wrap struct {
-			Schema json.RawMessage `json:"__schema"`
-		}
-		if err := raw.DecodeData(&wrap); err != nil || len(wrap.Schema) == 0 {
-			return clierr.New(clierr.GraphQLError, "Introspection response missing `__schema`.", "")
-		}
-		sdl, err := schemautil.RenderIntrospectionSDL(wrap.Schema)
-		if err != nil {
-			return clierr.Wrap(clierr.GraphQLError, fmt.Sprintf("Failed to render introspection SDL: %v", err), "", err)
-		}
-		return output.EmitBytes(rt.Stdout, []byte(sdl), rt.outputOptions(false))
-	}
-	var wrap struct {
-		Schema json.RawMessage `json:"__schema"`
-	}
-	if err := json.Unmarshal(rawData, &wrap); err != nil || len(wrap.Schema) == 0 {
-		return clierr.New(clierr.GraphQLError, "Introspection response missing `__schema`.", "")
-	}
-	sdl, err := schemautil.RenderIntrospectionSDL(wrap.Schema)
-	if err != nil {
-		return clierr.Wrap(clierr.GraphQLError, fmt.Sprintf("Failed to render introspection SDL: %v", err), "", err)
-	}
-	return output.EmitBytes(rt.Stdout, []byte(sdl), rt.outputOptions(false))
+	return output.EmitBytes(rt.Stdout, []byte(schemautil.RawSDL()), rt.outputOptions(false))
 }
 
 func (c *SchemaCmd) search(rt *Runtime) error {

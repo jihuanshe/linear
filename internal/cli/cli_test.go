@@ -116,7 +116,6 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
     labels(first: 100) { nodes { id } pageInfo { hasNextPage endCursor } }
   }
 }`,
-		"introspection": schemautil.IntrospectionQuery,
 	}
 
 	// Also auto-scan every non-template inline raw GraphQL literal in internal/cli/*.go.
@@ -266,12 +265,10 @@ func TestOfflineCommandsNeverLoadConfig(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"schema", "Issue", "--search", "Priority"},
-		{"schema", "Issue", "--live"},
 		{"schema", "--limit", "5"},
 		{"schema", ""},
 		{"schema", "--search", ""},
 		{"schema", "--search="},
-		{"schema", "Issue", "--unauthenticated"},
 	} {
 		var out, errBuf bytes.Buffer
 		if rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {

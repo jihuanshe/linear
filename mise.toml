@@ -25,8 +25,8 @@ description = "Install the CLI from source into ~/.local/bin"
 run = 'CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$HOME/.local/bin/linear" ./cmd/linear'
 
 [tasks.sync-graphql-schema]
-description = "Refresh graphql/schema.graphql from the live Linear API"
-run = "go run ./cmd/linear schema --live --unauthenticated -o graphql/schema.graphql"
+description = "Refresh graphql/schema.graphql from the live Linear API (needs npm ci)"
+run = "node graphql/sync-schema.ts"
 
 [tasks.check-types]
 description = "Type-check the conformance runner, fake Linear and TypeScript tests (needs npm ci)"

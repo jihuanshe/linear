@@ -22,7 +22,7 @@ linear schema --search projectAddLabel --json
 linear schema -o linear-schema.graphql
 ```
 
-需要核对远端最新 schema 时运行 `linear schema --live`（可加 `--unauthenticated` 跳过鉴权头）。
+内嵌 schema 由仓库每周从 Linear 同步；字段未出现在内嵌 schema 中时，先升级 CLI。
 
 ## 执行查询与传入变量
 

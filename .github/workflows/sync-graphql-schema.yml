@@ -32,10 +32,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          version: "2026.10.6"
+          install_args: "--locked node"
+
       - name: Fetch current Linear schema
         shell: bash
         run: |
-          go run ./cmd/linear schema --live --unauthenticated -o graphql/schema.graphql
+          npm ci
+          node graphql/sync-schema.ts
 
       - id: drift
         name: Detect schema drift

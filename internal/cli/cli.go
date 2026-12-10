@@ -57,7 +57,7 @@ type Root struct {
 	User       UserCmd       `cmd:"" help:"List workspace users."`
 	Label      LabelCmd      `cmd:"" help:"List issue labels."`
 	Auth       AuthCmd       `cmd:"" help:"Manage credentials and inspect active identity."`
-	Schema     SchemaCmd     `cmd:"" help:"Inspect embedded or live Linear GraphQL schema."`
+	Schema     SchemaCmd     `cmd:"" help:"Inspect the embedded Linear GraphQL schema."`
 	API        APICmd        `cmd:"" help:"Execute a raw GraphQL query or mutation."`
 	Guide      GuideCmd      `cmd:"" help:"Read embedded Linear CLI workflow guides."`
 	Usage      UsageCmd      `cmd:"" help:"Inspect live command capability metadata."`
@@ -541,7 +541,6 @@ func normalizeLiteralFlagValues(args []string) []string {
 		"--include-archived": true, "--include-disabled": true, "--with-teams": true,
 		"--search-comments": true, "--type": true, "--folder": true,
 		"--vars": true, "--operation-name": true, "--paginate": true,
-		"--live": true, "--unauthenticated": true,
 		"--list": true, "--toc": true, "--section": true, "--summary": true,
 		"--key-stdin": true, "--plaintext": true,
 	}
