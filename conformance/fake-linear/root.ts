@@ -445,12 +445,21 @@ function upsertAttachment(
   })
 }
 
-const attachmentLinkURL: RootField = ({ issueId, url, title }, ctx) =>
-  payload(
+const attachmentLinkURL: RootField = ({ issueId, url, title }, ctx) => {
+  const issue = lookup(ctx, "Issue", String(issueId), ISSUE_KEYS)
+  const existing = ctx.store.all("Attachment").find((attachment) =>
+    attachment.issue === issue.id && attachment.url === url
+  )
+  if (existing != null) {
+    // Observed on Kadoraba: attachmentLinkURL rejects duplicate URLs on the same issue.
+    throw LinearError.input("Unable to create issue attachment")
+  }
+  return payload(
     ctx,
     "attachment",
     upsertAttachment(ctx, issueId, { url, title: title ?? undefined }),
   )
+}
 
 const attachmentCreate: RootField = ({ input }, ctx) => {
   const data = input as Input

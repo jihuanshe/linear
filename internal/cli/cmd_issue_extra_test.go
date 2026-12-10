@@ -82,6 +82,10 @@ func TestIssueAttachURLRejectsInvalidInputAndMissingReceiptID(t *testing.T) {
 	for _, args := range [][]string{
 		{"issue", "attach", "ENG-1", "https://", "--json"},
 		{"issue", "attach", "ENG-1", "https://[::1", "--json"},
+		{"issue", "attach", "ENG-1", "https://example.com/a b", "--json"},
+		{"issue", "attach", "ENG-1", " https://example.com/a", "--json"},
+		{"issue", "attach", "ENG-1", "https://example.com/a\tb", "--json"},
+		{"issue", "attach", "ENG-1", "https://example.com", "--title", "", "--json"},
 		{"issue", "attach", "ENG-1", "https://example.com", "--public=false", "--json"},
 		{"issue", "attach", "ENG-1", "ftp://example.com/report.txt", "--json"},
 		{"issue", "attach", "ENG-1", "javascript:alert(1)", "--json"},
@@ -396,5 +400,289 @@ func TestIssueCommentAddOnTrashedOrArchivedReturnsConflict(t *testing.T) {
 				t.Fatalf("expected ConflictError exit 6 and 0 muts, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
 			}
 		})
+	}
+}
+
+func TestIssueAttachDuplicateURLIdempotentAndUpsert(t *testing.T) {
+	const attURL = "https://example.com/spec"
+	var linkCalls, createCalls atomic.Int32
+	var lastCreateInput map[string]any
+	var stored map[string]any
+
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "IssueAttachmentsByURL"):
+			nodes := []any{}
+			if stored != nil {
+				nodes = append(nodes, stored)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"issue": map[string]any{
+						"attachments": map[string]any{
+							"nodes":    nodes,
+							"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil},
+						},
+					},
+				},
+			})
+		case strings.Contains(req.Query, "attachmentLinkURL"):
+			linkCalls.Add(1)
+			if stored != nil {
+				// Mirror live Linear behavior: duplicate attachmentLinkURL fails.
+				_, _ = w.Write([]byte(`{"errors":[{"message":"Unable to create issue attachment"}]}`))
+				return
+			}
+			title, _ := req.Variables["title"].(string)
+			if title == "" {
+				title = "Example Page Title"
+			}
+			stored = map[string]any{
+				"id":         "att-1",
+				"title":      title,
+				"subtitle":   "Fetched subtitle",
+				"url":        attURL,
+				"sourceType": "api",
+				"metadata":   map[string]any{},
+				"createdAt":  "2026-01-01T00:00:00Z",
+				"updatedAt":  "2026-01-01T00:00:00Z",
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"attachmentLinkURL": map[string]any{"success": true, "attachment": stored}},
+			})
+		case strings.Contains(req.Query, "attachmentCreate"):
+			createCalls.Add(1)
+			inp, _ := req.Variables["input"].(map[string]any)
+			lastCreateInput = inp
+			if stored == nil {
+				stored = map[string]any{
+					"id":         "att-1",
+					"title":      inp["title"],
+					"subtitle":   inp["subtitle"],
+					"url":        inp["url"],
+					"sourceType": "api",
+					"metadata":   map[string]any{},
+					"createdAt":  "2026-01-01T00:00:00Z",
+					"updatedAt":  "2026-01-01T00:00:00Z",
+				}
+			} else {
+				if v, ok := inp["title"]; ok {
+					stored["title"] = v
+				}
+				if v, ok := inp["subtitle"]; ok {
+					stored["subtitle"] = v
+				}
+				if v, ok := inp["metadata"]; ok {
+					stored["metadata"] = v
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"attachmentCreate": map[string]any{"success": true, "attachment": stored}},
+			})
+		default:
+			_, _ = w.Write([]byte(issueSnapJSON(testIssueUUID, "ENG-1", "body", 0)))
+		}
+	})
+
+	// 1. Initial attach without flags uses attachmentLinkURL so Linear can fetch page title.
+	rc, out, errOut := runCLI("", "issue", "attach", "ENG-1", attURL, "--json")
+	if rc != 0 || linkCalls.Load() != 1 || createCalls.Load() != 0 || !strings.Contains(out, `"effect":"applied"`) {
+		t.Fatalf("initial attach: rc=%d link=%d create=%d out=%s err=%s", rc, linkCalls.Load(), createCalls.Load(), out, errOut)
+	}
+
+	// 2. Duplicate attach with no flags is idempotent (effect: none, 0 mutations).
+	rc, out, errOut = runCLI("", "issue", "attach", "ENG-1", attURL, "--json")
+	if rc != 0 || linkCalls.Load() != 1 || createCalls.Load() != 0 || !strings.Contains(out, `"effect":"none"`) || !strings.Contains(out, `"id":"att-1"`) {
+		t.Fatalf("duplicate no-op: rc=%d link=%d create=%d out=%s err=%s", rc, linkCalls.Load(), createCalls.Load(), out, errOut)
+	}
+
+	// 3. Duplicate attach with identical empty --metadata '{}' is also idempotent (effect: none).
+	rc, out, errOut = runCLI("", "issue", "attach", "ENG-1", attURL, "--metadata", "{}", "--json")
+	if rc != 0 || linkCalls.Load() != 1 || createCalls.Load() != 0 || !strings.Contains(out, `"effect":"none"`) {
+		t.Fatalf("duplicate empty metadata no-op: rc=%d link=%d create=%d out=%s err=%s", rc, linkCalls.Load(), createCalls.Load(), out, errOut)
+	}
+
+	// 4. Duplicate attach with new --title updates via attachmentCreate (not attachmentLinkURL) and omits subtitle/metadata.
+	rc, out, errOut = runCLI("", "issue", "attach", "ENG-1", attURL, "--title", "Custom Title", "--json")
+	if rc != 0 || linkCalls.Load() != 1 || createCalls.Load() != 1 || !strings.Contains(out, `"effect":"applied"`) {
+		t.Fatalf("duplicate update title: rc=%d link=%d create=%d out=%s err=%s", rc, linkCalls.Load(), createCalls.Load(), out, errOut)
+	}
+	if lastCreateInput["title"] != "Custom Title" {
+		t.Fatalf("expected title Custom Title, got %#v", lastCreateInput)
+	}
+	if _, hasSub := lastCreateInput["subtitle"]; hasSub {
+		t.Fatalf("omitted --subtitle must not be sent on title-only update: %#v", lastCreateInput)
+	}
+	if _, hasMeta := lastCreateInput["metadata"]; hasMeta {
+		t.Fatalf("omitted --metadata must not be sent on title-only update: %#v", lastCreateInput)
+	}
+
+	// 5. Repeating same --title is idempotent (effect: none).
+	rc, out, errOut = runCLI("", "issue", "attach", "ENG-1", attURL, "--title", "Custom Title", "--json")
+	if rc != 0 || createCalls.Load() != 1 || !strings.Contains(out, `"effect":"none"`) {
+		t.Fatalf("repeat same title: rc=%d create=%d out=%s err=%s", rc, createCalls.Load(), out, errOut)
+	}
+
+	// 6. Updating only --metadata preserves existing title.
+	rc, out, errOut = runCLI("", "issue", "attach", "ENG-1", attURL, "--metadata", `{"env":"prod"}`, "--json")
+	if rc != 0 || createCalls.Load() != 2 || !strings.Contains(out, `"effect":"applied"`) {
+		t.Fatalf("update metadata: rc=%d create=%d out=%s err=%s", rc, createCalls.Load(), out, errOut)
+	}
+	if lastCreateInput["title"] != "Custom Title" {
+		t.Fatalf("expected preserved title Custom Title, got %#v", lastCreateInput)
+	}
+
+	// 7. Repeating same --metadata is idempotent (effect: none).
+	rc, out, errOut = runCLI("", "issue", "attach", "ENG-1", attURL, "--metadata", `{"env":"prod"}`, "--json")
+	if rc != 0 || createCalls.Load() != 2 || !strings.Contains(out, `"effect":"none"`) {
+		t.Fatalf("repeat same metadata: rc=%d create=%d out=%s err=%s", rc, createCalls.Load(), out, errOut)
+	}
+
+	// 8. Updating only --subtitle preserves existing title and metadata.
+	rc, out, errOut = runCLI("", "issue", "attach", "ENG-1", attURL, "--subtitle", "Updated Sub", "--json")
+	if rc != 0 || createCalls.Load() != 3 || !strings.Contains(out, `"effect":"applied"`) {
+		t.Fatalf("update subtitle: rc=%d create=%d out=%s err=%s", rc, createCalls.Load(), out, errOut)
+	}
+	if lastCreateInput["title"] != "Custom Title" || lastCreateInput["subtitle"] != "Updated Sub" {
+		t.Fatalf("unexpected subtitle update input: %#v", lastCreateInput)
+	}
+}
+
+func TestArchivedTrashedIssueGuardsForRelationAndComments(t *testing.T) {
+	const (
+		iss1 = "20000000-0000-4000-8000-000000000001"
+		iss2 = "20000000-0000-4000-8000-000000000002"
+		cid  = "c0000000-0000-4000-8000-000000000001"
+	)
+
+	// 1. issue relation add: trashed source or trashed target both return ConflictError exit 6 with 0 mutations.
+	for _, sc := range []struct {
+		name       string
+		srcTrashed bool
+		dstTrashed bool
+	}{
+		{"trashed-source", true, false},
+		{"trashed-target", false, true},
+	} {
+		t.Run("relation-"+sc.name, func(t *testing.T) {
+			var muts atomic.Int32
+			serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+				if strings.Contains(req.Query, "mutation ") {
+					muts.Add(1)
+					w.WriteHeader(500)
+					return
+				}
+				id, _ := req.Variables["id"].(string)
+				uid, ident, trashed := iss1, "ENG-1", sc.srcTrashed
+				if id == "ENG-2" || id == iss2 {
+					uid, ident, trashed = iss2, "ENG-2", sc.dstTrashed
+				}
+				trStr, archStr := "false", "null"
+				if trashed {
+					trStr, archStr = "true", `"2026-01-01T00:00:00Z"`
+				}
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + uid + `","identifier":"` + ident + `","title":"T","priority":0,"trashed":` + trStr + `,"archivedAt":` + archStr + `,"url":"https://linear.app/kadoraba/issue/` + ident + `","team":{"id":"t1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+			})
+			rc, out, _ := runCLI("", "issue", "relation", "add", "ENG-1", "blocks", "ENG-2", "--json")
+			if rc != 6 || muts.Load() != 0 || !strings.Contains(out, `"code":"ConflictError"`) {
+				t.Fatalf("expected ConflictError exit 6 and 0 muts, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
+			}
+		})
+	}
+
+	// 2. issue comment update / resolve / resolve --reopen on archived comment or comment under trashed/archived issue.
+	for _, sc := range []struct {
+		name         string
+		commentArch  string
+		issueArch    string
+		issueTrashed string
+		resolvedAt   string
+		cmdArgs      []string
+	}{
+		{"update-archived-comment", `"2026-01-01T00:00:00Z"`, "null", "false", "null", []string{"issue", "comment", "update", cid, "--body", "new", "--unprotected", "--json"}},
+		{"update-trashed-issue", "null", `"2026-01-01T00:00:00Z"`, "true", "null", []string{"issue", "comment", "update", cid, "--body", "new", "--unprotected", "--json"}},
+		{"resolve-archived-comment", `"2026-01-01T00:00:00Z"`, "null", "false", "null", []string{"issue", "comment", "resolve", cid, "--json"}},
+		{"resolve-trashed-issue", "null", `"2026-01-01T00:00:00Z"`, "true", "null", []string{"issue", "comment", "resolve", cid, "--json"}},
+		{"reopen-trashed-issue", "null", `"2026-01-01T00:00:00Z"`, "true", `"2026-01-01T00:00:00Z"`, []string{"issue", "comment", "resolve", cid, "--reopen", "--json"}},
+	} {
+		t.Run("comment-"+sc.name, func(t *testing.T) {
+			var muts atomic.Int32
+			serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+				if strings.Contains(req.Query, "mutation ") {
+					muts.Add(1)
+					w.WriteHeader(500)
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"comment":{"id":"` + cid + `","body":"old","archivedAt":` + sc.commentArch + `,"resolvedAt":` + sc.resolvedAt + `,"parent":null,"resolvingComment":null,"issue":{"id":"` + iss1 + `","identifier":"ENG-1","archivedAt":` + sc.issueArch + `,"trashed":` + sc.issueTrashed + `}}}}`))
+			})
+			rc, out, _ := runCLI("", sc.cmdArgs...)
+			if rc != 6 || muts.Load() != 0 || !strings.Contains(out, `"code":"ConflictError"`) {
+				t.Fatalf("expected ConflictError exit 6 and 0 muts, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
+			}
+		})
+	}
+}
+
+func TestIssueRelationAddReceiptShapeConsistent(t *testing.T) {
+	const (
+		iss1  = "20000000-0000-4000-8000-000000000001"
+		iss2  = "20000000-0000-4000-8000-000000000002"
+		relID = "30000000-0000-4000-8000-000000000001"
+	)
+	created := false
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "OutRelations"):
+			nodes := `[]`
+			if created {
+				nodes = `[{"id":"` + relID + `","type":"blocks","issue":{"id":"` + iss1 + `","identifier":"ENG-1","title":"One"},"relatedIssue":{"id":"` + iss2 + `","identifier":"ENG-2","title":"Two"}}]`
+			}
+			_, _ = w.Write([]byte(`{"data":{"issue":{"relations":{"nodes":` + nodes + `,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		case strings.Contains(req.Query, "InRelations"):
+			_, _ = w.Write([]byte(`{"data":{"issue":{"inverseRelations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		case strings.Contains(req.Query, "issueRelationCreate"):
+			created = true
+			_, _ = w.Write([]byte(`{"data":{"issueRelationCreate":{"success":true,"issueRelation":{"id":"` + relID + `","type":"blocks","issue":{"id":"` + iss1 + `","identifier":"ENG-1","title":"One"},"relatedIssue":{"id":"` + iss2 + `","identifier":"ENG-2","title":"Two"}}}}}`))
+		default:
+			id, _ := req.Variables["id"].(string)
+			uid, ident, title := iss1, "ENG-1", "One"
+			if id == "ENG-2" || id == iss2 {
+				uid, ident, title = iss2, "ENG-2", "Two"
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + uid + `","identifier":"` + ident + `","title":"` + title + `","priority":0,"url":"https://linear.app/kadoraba/issue/` + ident + `","team":{"id":"t1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		}
+	})
+
+	rc1, out1, err1 := runCLI("", "issue", "relation", "add", "ENG-1", "blocks", "ENG-2", "--json")
+	if rc1 != 0 {
+		t.Fatalf("first relation add: rc=%d err=%s", rc1, err1)
+	}
+	rc2, out2, err2 := runCLI("", "issue", "relation", "add", "ENG-1", "blocks", "ENG-2", "--json")
+	if rc2 != 0 {
+		t.Fatalf("second relation add: rc=%d err=%s", rc2, err2)
+	}
+	var r1, r2 struct {
+		Effect string         `json:"effect"`
+		Data   map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out1), &r1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(out2), &r2); err != nil {
+		t.Fatal(err)
+	}
+	if r1.Effect != "applied" || r2.Effect != "none" {
+		t.Fatalf("effects = (%q, %q), want (applied, none)", r1.Effect, r2.Effect)
+	}
+	if len(r1.Data) != len(r2.Data) {
+		t.Fatalf("data keys mismatch: applied=%#v none=%#v", r1.Data, r2.Data)
+	}
+	for k := range r1.Data {
+		if _, ok := r2.Data[k]; !ok {
+			t.Fatalf("key %q missing from effect=none data: %#v", k, r2.Data)
+		}
+	}
+	if _, hasDir := r2.Data["direction"]; hasDir {
+		t.Fatalf("effect=none data must not include direction: %#v", r2.Data)
 	}
 }

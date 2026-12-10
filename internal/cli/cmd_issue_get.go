@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jihuanshe/linear/internal/basis"
@@ -312,6 +313,10 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	if rec.ArchivedAt != nil && *rec.ArchivedAt != "" {
 		lifecycleFlags = append(lifecycleFlags, "archived")
 	}
+	estimate := ""
+	if rec.Estimate != nil {
+		estimate = strconv.Itoa(*rec.Estimate)
+	}
 	due := ""
 	if rec.DueDate != nil {
 		due = *rec.DueDate
@@ -324,6 +329,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		{"State", stateBadge},
 		{"Lifecycle", strings.Join(lifecycleFlags, ", ")},
 		{"Priority", rec.PriorityLabel},
+		{"Estimate", estimate},
 		{"Assignee", assignee},
 		{"Project", project},
 		{"Milestone", milestone},

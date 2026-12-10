@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/jihuanshe/linear/internal/basis"
 	"github.com/jihuanshe/linear/internal/clierr"
@@ -96,7 +99,7 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 type IssueAttachCmd struct {
 	ID          string `arg:"" help:"Issue UUID, identifier, or URL."`
 	Target      string `arg:"" help:"Local file to upload, or an http(s) URL to link."`
-	Title       string `name:"title" help:"Attachment title (defaults to the filename or URL)."`
+	Title       string `name:"title" help:"Attachment title (for files defaults to filename; for URLs omit to let Linear fetch or default the page title)."`
 	Subtitle    string `name:"subtitle" help:"Optional attachment subtitle."`
 	ContentType string `name:"content-type" help:"Override MIME content type (file only)."`
 	Public      bool   `name:"public" help:"Upload as public asset (file only)."`
@@ -107,12 +110,21 @@ type IssueAttachCmd struct {
 var urlSchemeRe = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]+):`)
 
 func (c *IssueAttachCmd) Run(rt *Runtime) error {
+	if rt.flagSet("title") && strings.TrimSpace(c.Title) == "" {
+		return clierr.Validation("`--title` cannot be empty.", "Provide a non-empty title or omit `--title`.")
+	}
 	if m := urlSchemeRe.FindStringSubmatch(strings.TrimSpace(c.Target)); m != nil {
 		scheme := strings.ToLower(m[1])
 		if scheme != "http" && scheme != "https" {
 			return clierr.Validation(
 				fmt.Sprintf("Unsupported URL scheme %q in %q: only http and https URLs are supported.", scheme, c.Target),
 				"Pass an http(s) URL to link, or a local file path to upload (prefix relative paths containing ':' with './').",
+			)
+		}
+		if strings.ContainsFunc(c.Target, unicode.IsSpace) {
+			return clierr.Validation(
+				fmt.Sprintf("Invalid URL %q: URL must not contain whitespace.", c.Target),
+				"Percent-encode spaces (e.g. `%20`) or remove whitespace.",
 			)
 		}
 		u, err := url.Parse(c.Target)
@@ -201,7 +213,64 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	return err
 }
 
+type attachmentRow struct {
+	ID         string         `json:"id"`
+	Title      string         `json:"title"`
+	Subtitle   *string        `json:"subtitle"`
+	URL        string         `json:"url"`
+	SourceType *string        `json:"sourceType"`
+	Metadata   map[string]any `json:"metadata"`
+}
+
+func jsonMapEqual(a, b map[string]any) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	ab, errA := json.Marshal(a)
+	bb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ab, bb)
+}
+
+func findIssueAttachmentByURL(ctx context.Context, client *graphql.Client, issueID, targetURL string) (*passNode[attachmentRow], error) {
+	match := func(n passNode[attachmentRow]) bool { return n.View.URL == targetURL }
+	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[attachmentRow]], error) {
+		raw, err := queryExec(ctx, client, `query IssueAttachmentsByURL($id: String!, $first: Int, $after: String) {
+  issue(id: $id) {
+    attachments(first: $first, after: $after) {
+      nodes { id title subtitle url sourceType metadata createdAt updatedAt }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`, map[string]any{"id": issueID, "first": first, "after": after})
+		if err != nil {
+			return Connection[passNode[attachmentRow]]{}, err
+		}
+		var d struct {
+			Issue *struct {
+				Attachments Connection[passNode[attachmentRow]] `json:"attachments"`
+			} `json:"issue"`
+		}
+		if err := raw.DecodeData(&d); err != nil {
+			return Connection[passNode[attachmentRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue attachments response.", "", err)
+		}
+		if d.Issue == nil {
+			return Connection[passNode[attachmentRow]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
+		}
+		return stopAtMatch(d.Issue.Attachments, match), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if i := slices.IndexFunc(nodes, match); i >= 0 {
+		n := nodes[i]
+		return &n, nil
+	}
+	return nil, nil
+}
+
 func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
+	hasTitle := rt.flagSet("title")
+	hasSubtitle := rt.flagSet("subtitle")
 	hasMeta := rt.flagSet("metadata")
 	if hasMeta && c.Metadata == "-" {
 		if err := rt.StdinGuard.Claim("`--metadata -`"); err != nil {
@@ -227,13 +296,55 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 	if err := checkArchivedWritable("issue", snap.Record.ArchivedAt, snap.Record.Trashed); err != nil {
 		return err
 	}
-	query := `mutation LinkURL($issueId: String!, $url: String!, $title: String) { attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType createdAt updatedAt } } }`
-	field := "attachmentLinkURL"
-	vars := map[string]any{"issueId": snap.Record.ID, "url": c.Target}
-	if c.Title != "" {
-		vars["title"] = c.Title
+	existing, err := findIssueAttachmentByURL(rt.InflightCtx, client, snap.Record.ID, c.Target)
+	if err != nil {
+		return err
 	}
-	if c.Subtitle != "" || meta != nil {
+
+	const createAttachmentMutation = `mutation CreateAttachment($input: AttachmentCreateInput!) { attachmentCreate(input: $input) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt } } }`
+	const linkURLMutation = `mutation LinkURL($issueId: String!, $url: String!, $title: String) { attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt } } }`
+
+	var query, field string
+	var vars map[string]any
+	updatingExisting := false
+	if existing != nil {
+		titleChanged := hasTitle && c.Title != existing.View.Title
+		subtitleChanged := hasSubtitle && c.Subtitle != strPtrVal(existing.View.Subtitle)
+		metaChanged := hasMeta && !jsonMapEqual(meta, existing.View.Metadata)
+		if !titleChanged && !subtitleChanged && !metaChanged {
+			if rt.Root.JSON {
+				return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: *existing})
+			}
+			if rt.Root.Quiet {
+				_, err = fmt.Fprintln(rt.Stdout, existing.View.ID)
+				return err
+			}
+			_, err = fmt.Fprintf(rt.Stdout, "Already linked %s on %s\n", c.Target, snap.Record.Identifier)
+			return err
+		}
+		updatingExisting = true
+		title := existing.View.Title
+		if titleChanged {
+			title = c.Title
+		}
+		if title == "" {
+			title = c.Target
+		}
+		inp := map[string]any{"issueId": snap.Record.ID, "url": c.Target, "title": title}
+		if subtitleChanged {
+			if c.Subtitle == "" {
+				inp["subtitle"] = nil
+			} else {
+				inp["subtitle"] = c.Subtitle
+			}
+		}
+		if metaChanged {
+			inp["metadata"] = meta
+		}
+		query = createAttachmentMutation
+		field = "attachmentCreate"
+		vars = map[string]any{"input": inp}
+	} else if c.Subtitle != "" || meta != nil {
 		title := c.Title
 		if title == "" {
 			title = c.Target
@@ -245,9 +356,16 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 		if meta != nil {
 			inp["metadata"] = meta
 		}
-		query = `mutation CreateAttachment($input: AttachmentCreateInput!) { attachmentCreate(input: $input) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt } } }`
+		query = createAttachmentMutation
 		field = "attachmentCreate"
 		vars = map[string]any{"input": inp}
+	} else {
+		query = linkURLMutation
+		field = "attachmentLinkURL"
+		vars = map[string]any{"issueId": snap.Record.ID, "url": c.Target}
+		if c.Title != "" {
+			vars["title"] = c.Title
+		}
 	}
 	var linked struct {
 		Attachment passNode[linearNode] `json:"attachment"`
@@ -264,6 +382,10 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 	}
 	if rt.Root.Quiet {
 		_, err = fmt.Fprintln(rt.Stdout, att.View.ID)
+		return err
+	}
+	if updatingExisting {
+		_, err = fmt.Fprintf(rt.Stdout, "Updated attachment %s on %s\n", c.Target, snap.Record.Identifier)
 		return err
 	}
 	_, err = fmt.Fprintf(rt.Stdout, "Linked %s on %s\n", c.Target, snap.Record.Identifier)
@@ -287,10 +409,20 @@ type commentSnap struct {
 	Fields           types.PresenceMap
 	ID               string
 	Body             *string
+	ArchivedAt       *string
 	Parent           *string
 	Issue            *string
+	IssueArchivedAt  *string
+	IssueTrashed     *bool
 	ResolvedAt       *string
 	ResolvingComment *string
+}
+
+func (cs *commentSnap) checkWritable() error {
+	if err := checkArchivedWritable("comment", cs.ArchivedAt, nil); err != nil {
+		return err
+	}
+	return checkArchivedWritable("issue", cs.IssueArchivedAt, cs.IssueTrashed)
 }
 
 func fetchCommentSnap(ctx context.Context, client *graphql.Client, id string) (*commentSnap, error) {
@@ -298,7 +430,7 @@ func fetchCommentSnap(ctx context.Context, client *graphql.Client, id string) (*
   organization { id name urlKey }
   comment(id: $id) {
     id body quotedText url createdAt updatedAt editedAt resolvedAt archivedAt
-    issue { id identifier }
+    issue { id identifier archivedAt trashed }
     parent { id }
     user { id name displayName }
     resolvingUser { id name displayName }
@@ -325,24 +457,37 @@ func fetchCommentSnap(ctx context.Context, client *graphql.Client, id string) (*
 	var rec struct {
 		ID         string  `json:"id"`
 		Body       *string `json:"body"`
+		ArchivedAt *string `json:"archivedAt"`
 		ResolvedAt *string `json:"resolvedAt"`
 		Parent     *struct {
 			ID string `json:"id"`
 		} `json:"parent"`
 		Issue *struct {
-			ID string `json:"id"`
+			ID         string  `json:"id"`
+			ArchivedAt *string `json:"archivedAt"`
+			Trashed    *bool   `json:"trashed"`
 		} `json:"issue"`
 		ResolvingComment *struct {
 			ID string `json:"id"`
 		} `json:"resolvingComment"`
 	}
 	_ = json.Unmarshal(env.Comment, &rec)
-	cs := &commentSnap{Org: env.Organization, Raw: env.Comment, Fields: pm, ID: rec.ID, Body: rec.Body, ResolvedAt: rec.ResolvedAt}
+	cs := &commentSnap{
+		Org:        env.Organization,
+		Raw:        env.Comment,
+		Fields:     pm,
+		ID:         rec.ID,
+		Body:       rec.Body,
+		ArchivedAt: rec.ArchivedAt,
+		ResolvedAt: rec.ResolvedAt,
+	}
 	if rec.Parent != nil {
 		cs.Parent = &rec.Parent.ID
 	}
 	if rec.Issue != nil {
 		cs.Issue = &rec.Issue.ID
+		cs.IssueArchivedAt = rec.Issue.ArchivedAt
+		cs.IssueTrashed = rec.Issue.Trashed
 	}
 	if rec.ResolvingComment != nil {
 		cs.ResolvingComment = &rec.ResolvingComment.ID
@@ -432,6 +577,9 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 	if c.Parent != "" {
 		parent, err := fetchCommentSnap(rt.InflightCtx, client, c.Parent)
 		if err != nil {
+			return err
+		}
+		if err := parent.checkWritable(); err != nil {
 			return err
 		}
 		if parent.Parent != nil {
@@ -538,6 +686,9 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	if err := cs.checkWritable(); err != nil {
+		return err
+	}
 	if c.Edit {
 		initBody := ""
 		if cs.Body != nil {
@@ -553,6 +704,9 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		// Final narrow read after editor closes.
 		cs, err = fetchCommentSnap(rt.InflightCtx, client, cs.ID)
 		if err != nil {
+			return err
+		}
+		if err := cs.checkWritable(); err != nil {
 			return err
 		}
 	}
@@ -676,6 +830,9 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	if err := cs.checkWritable(); err != nil {
+		return err
+	}
 	if cs.Parent != nil {
 		return clierr.Validation("Only root thread comments can be resolved.", "")
 	}
@@ -691,6 +848,9 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		if err != nil {
 			return err
 		}
+		if err := rc.checkWritable(); err != nil {
+			return err
+		}
 		if rc.Parent == nil || !strings.EqualFold(*rc.Parent, cs.ID) || (cs.Issue != nil && rc.Issue != nil && !strings.EqualFold(*rc.Issue, *cs.Issue)) {
 			return clierr.Validation(
 				"Resolving comment must be a reply in this thread.",
@@ -701,6 +861,9 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		// Final narrow read after looking up the resolving reply.
 		cs, err = fetchCommentSnap(rt.InflightCtx, client, cs.ID)
 		if err != nil {
+			return err
+		}
+		if err := cs.checkWritable(); err != nil {
 			return err
 		}
 	}
@@ -777,6 +940,9 @@ func reopenComment(rt *Runtime, id string) error {
 	if err != nil {
 		return err
 	}
+	if err := cs.checkWritable(); err != nil {
+		return err
+	}
 	if cs.ResolvedAt == nil || *cs.ResolvedAt == "" {
 		if rt.Root.JSON {
 			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"id": cs.ID, "resolvedAt": nil}})
@@ -844,14 +1010,13 @@ func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, 
 // issue relation (3 leaves: list, add, delete)
 
 type IssueRelationCmd struct {
-	Add    RelationAddCmd    `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Add a typed relation between two issues (idempotent)."`
+	Add    RelationAddCmd    `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Add a typed relation between two issues (idempotent; conflicting existing relations on the pair return ConflictError)."`
 	Delete RelationDeleteCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Delete a typed relation between two issues (idempotent)."`
 }
 
 type relationEdge struct {
 	ID           string         `json:"id"`
 	Type         string         `json:"type"`
-	Direction    string         `json:"direction"`
 	Issue        map[string]any `json:"issue,omitempty"`
 	RelatedIssue map[string]any `json:"relatedIssue,omitempty"`
 	// issueID and relatedIssueID are the typed reads of Issue.id and
@@ -929,17 +1094,17 @@ func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID
 		return nil, err
 	}
 	edges := make([]relationEdge, 0, len(out)+len(inc))
-	edge := func(n passNode[relationRow], direction string) relationEdge {
+	edge := func(n passNode[relationRow]) relationEdge {
 		im, _ := n.Raw["issue"].(map[string]any)
 		rm, _ := n.Raw["relatedIssue"].(map[string]any)
-		return relationEdge{ID: n.View.ID, Type: n.View.Type, Direction: direction, Issue: im, RelatedIssue: rm,
+		return relationEdge{ID: n.View.ID, Type: n.View.Type, Issue: im, RelatedIssue: rm,
 			issueID: n.View.Issue.ID, relatedIssueID: n.View.RelatedIssue.ID}
 	}
 	for _, n := range out {
-		edges = append(edges, edge(n, "outgoing"))
+		edges = append(edges, edge(n))
 	}
 	for _, n := range inc {
-		edges = append(edges, edge(n, "incoming"))
+		edges = append(edges, edge(n))
 	}
 	return edges, nil
 }
@@ -966,7 +1131,7 @@ func normalizeRelationType(raw string) (apiType string, flipped bool, err error)
 
 type RelationAddCmd struct {
 	Issue   string `arg:"" help:"Source issue UUID, identifier, or URL."`
-	Type    string `arg:"" help:"Relation type: blocks, blocked-by, related, duplicate, similar."`
+	Type    string `arg:"" help:"Relation type: blocks, blocked-by, related, duplicate, or similar (deprecated)."`
 	Related string `arg:"" help:"Target issue UUID, identifier, or URL."`
 }
 
@@ -989,6 +1154,12 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 	}
 	if src.Record.ID == dst.Record.ID {
 		return clierr.Validation("An issue cannot be related to itself.", "")
+	}
+	if err := checkArchivedWritable("issue", src.Record.ArchivedAt, src.Record.Trashed); err != nil {
+		return err
+	}
+	if err := checkArchivedWritable("issue", dst.Record.ArchivedAt, dst.Record.Trashed); err != nil {
+		return err
 	}
 	fromID, toID := src.Record.ID, dst.Record.ID
 	if flipped {

@@ -228,7 +228,7 @@ func TestCrossWorkspaceIssueURLRejected(t *testing.T) {
 		t.Fatalf("same-org delete: rc=%d mut=%d stderr=%s", rc, mutCount.Load(), errBuf.String())
 	}
 
-	// `issue list --url` distinguishes foreign vs active workspace URLs.
+	// `issue list --url` rejects foreign workspace Linear issue URLs with ConflictError (exit 6).
 	out.Reset()
 	errBuf.Reset()
 	rc = Run([]string{
@@ -237,8 +237,20 @@ func TestCrossWorkspaceIssueURLRejected(t *testing.T) {
 		"--url", "https://linear.app/kadoraba/issue/ENG-1",
 		"--json",
 	}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 6 || !strings.Contains(out.String(), `"code":"ConflictError"`) {
+		t.Fatalf("foreign issue list --url: expected exit 6 ConflictError, got rc=%d stdout=%s stderr=%s", rc, out.String(), errBuf.String())
+	}
+
+	// Same-workspace `--url` resolves normally.
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{
+		"issue", "list",
+		"--url", "https://linear.app/kadoraba/issue/ENG-1",
+		"--json",
+	}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
 	if rc != 0 {
-		t.Fatalf("issue list --url rc=%d stderr=%s", rc, errBuf.String())
+		t.Fatalf("same-workspace issue list --url rc=%d stderr=%s", rc, errBuf.String())
 	}
 	var env struct {
 		Nodes       []map[string]any `json:"nodes"`
@@ -247,7 +259,7 @@ func TestCrossWorkspaceIssueURLRejected(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
 		t.Fatal(err)
 	}
-	if len(env.Nodes) != 1 || env.Resolutions[0]["status"] != "not_found" || env.Resolutions[1]["status"] != "found" {
+	if len(env.Nodes) != 1 || len(env.Resolutions) != 1 || env.Resolutions[0]["status"] != "found" {
 		t.Fatalf("unexpected url resolutions: nodes=%d res=%#v", len(env.Nodes), env.Resolutions)
 	}
 }
@@ -655,14 +667,13 @@ func TestIssueListExternalAttachmentURLAndPreAuthURLNumberValidation(t *testing.
 		"issue", "list",
 		"--url", exactURL,
 		"--url", exactURL + "x",
-		"--url", "https://linear.app/other-org/issue/ENG-1",
 		"--json",
 	}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
 	if rc != 0 {
 		t.Fatalf("expected rc=0, got %d stdout=%s stderr=%s", rc, out.String(), errBuf.String())
 	}
 	if extQueries.Load() != 2 {
-		t.Fatalf("expected 2 external URL queries (foreign Linear URL must not trigger attachment lookup), got %d", extQueries.Load())
+		t.Fatalf("expected 2 external URL queries, got %d", extQueries.Load())
 	}
 	var resp struct {
 		Nodes []struct {
@@ -680,8 +691,33 @@ func TestIssueListExternalAttachmentURLAndPreAuthURLNumberValidation(t *testing.
 	if len(resp.Nodes) != 1 || resp.Nodes[0].Identifier != "ENG-123" {
 		t.Fatalf("unexpected nodes: %+v", resp.Nodes)
 	}
-	if len(resp.Resolutions) != 3 || resp.Resolutions[0].Status != "found" || resp.Resolutions[1].Status != "not_found" || resp.Resolutions[2].Status != "not_found" {
+	if len(resp.Resolutions) != 2 || resp.Resolutions[0].Status != "found" || resp.Resolutions[1].Status != "not_found" {
 		t.Fatalf("unexpected resolutions: %+v", resp.Resolutions)
+	}
+
+	// Foreign Linear workspace URL via --url and --url-file must fail with ConflictError (exit 6) and 0 attachment queries.
+	extQueries.Store(0)
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{
+		"issue", "list",
+		"--url", exactURL,
+		"--url", "https://linear.app/other-org/issue/ENG-1",
+		"--json",
+	}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 6 || extQueries.Load() != 0 || !strings.Contains(out.String(), `"code":"ConflictError"`) {
+		t.Fatalf("foreign --url: expected rc=6 ConflictError and 0 extQueries, got rc=%d extQueries=%d stdout=%s", rc, extQueries.Load(), out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{
+		"issue", "list",
+		"--url-file", "-",
+		"--json",
+	}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader("https://linear.app/other-org/issue/ENG-1\n"), &out, &errBuf, false)
+	if rc != 6 || extQueries.Load() != 0 || !strings.Contains(out.String(), `"code":"ConflictError"`) {
+		t.Fatalf("foreign --url-file: expected rc=6 ConflictError and 0 extQueries, got rc=%d extQueries=%d stdout=%s", rc, extQueries.Load(), out.String())
 	}
 }
 
@@ -1193,5 +1229,145 @@ func TestIssueListBatchMissingStderrInTextAndJSONL(t *testing.T) {
 	rc, out, errOut = runCLI("", "issue", "list", "--id", "ENG-1", "--id", "MISSING-1", "--json")
 	if rc != 0 || errOut != "" || !strings.Contains(out, `"notFound":1`) {
 		t.Fatalf("json batch: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+}
+
+func TestIssueCreateCrossTeamParentSkipsIncompatibleProject(t *testing.T) {
+	const (
+		teamEngID  = "0c000000-0000-4000-8000-000000000001"
+		teamOpsID  = "0c000000-0000-4000-8000-000000000002"
+		projEngID  = "1e000000-0000-4000-8000-000000000001"
+		parentUUID = "20000000-0000-4000-8000-000000000001"
+	)
+	var lastCreateInput map[string]any
+	var createCalls atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "LookupTeam"):
+			id, _ := req.Variables["id"].(string)
+			switch id {
+			case "ENG":
+				_, _ = w.Write([]byte(`{"data":{"team":{"id":"` + teamEngID + `","key":"ENG"}}}`))
+			case "OPS":
+				_, _ = w.Write([]byte(`{"data":{"team":{"id":"` + teamOpsID + `","key":"OPS"}}}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":{"team":null}}`))
+			}
+		case strings.Contains(req.Query, "GetIssue"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + parentUUID + `","identifier":"ENG-1","title":"Parent","priority":0,"url":"https://linear.app/kadoraba/issue/ENG-1","team":{"id":"` + teamEngID + `","key":"ENG","name":"Eng"},"project":{"id":"` + projEngID + `","name":"Eng Only","slugId":"eng-only"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		case strings.Contains(req.Query, "LookupProject"):
+			_, _ = w.Write([]byte(`{"data":{"project":{"id":"` + projEngID + `"}}}`))
+		case strings.Contains(req.Query, "ProjectTeamsCheck"):
+			_, _ = w.Write([]byte(`{"data":{"project":{"id":"` + projEngID + `","teams":{"nodes":[{"id":"` + teamEngID + `"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		case strings.Contains(req.Query, "CreateIssue"):
+			createCalls.Add(1)
+			lastCreateInput, _ = req.Variables["input"].(map[string]any)
+			_, _ = w.Write([]byte(`{"data":{"issueCreate":{"success":true,"issue":{"id":"20000000-0000-4000-8000-000000000099","identifier":"OPS-1","title":"Child","priority":0,"url":"https://linear.app/kadoraba/issue/OPS-1"}}}}`))
+		default:
+			t.Fatalf("unexpected query: %s", req.Query)
+		}
+	})
+
+	// Cross-team child skips parent's incompatible project and succeeds.
+	rc, out, errOut := runCLI("", "issue", "create", "--team", "OPS", "--parent", "ENG-1", "--title", "Cross-team child", "--json")
+	if rc != 0 || createCalls.Load() != 1 {
+		t.Fatalf("cross-team create: rc=%d calls=%d out=%s err=%s", rc, createCalls.Load(), out, errOut)
+	}
+	if lastCreateInput["parentId"] != parentUUID {
+		t.Fatalf("expected parentId=%s, got %#v", parentUUID, lastCreateInput)
+	}
+	if _, hasProj := lastCreateInput["projectId"]; hasProj {
+		t.Fatalf("cross-team child must not inherit incompatible projectId: %#v", lastCreateInput)
+	}
+
+	// Same-team child inherits parent's compatible project.
+	lastCreateInput = nil
+	rc, out, errOut = runCLI("", "issue", "create", "--team", "ENG", "--parent", "ENG-1", "--title", "Same-team child", "--json")
+	if rc != 0 || createCalls.Load() != 2 {
+		t.Fatalf("same-team create: rc=%d calls=%d out=%s err=%s", rc, createCalls.Load(), out, errOut)
+	}
+	if lastCreateInput["projectId"] != projEngID {
+		t.Fatalf("same-team child should inherit projectId=%s, got %#v", projEngID, lastCreateInput)
+	}
+
+	// Explicit incompatible --project fails with ValidationError and create-appropriate suggestion (no --clear-project).
+	rc, out, _ = runCLI("", "issue", "create", "--team", "OPS", "--project", projEngID, "--title", "Bad project", "--json")
+	if rc != 2 || createCalls.Load() != 2 || !strings.Contains(out, `"code":"ValidationError"`) {
+		t.Fatalf("explicit incompatible project: expected exit 2 ValidationError with no mutation, got rc=%d calls=%d out=%s", rc, createCalls.Load(), out)
+	}
+	if strings.Contains(out, "--clear-project") {
+		t.Fatalf("issue create suggestion must not mention --clear-project: %s", out)
+	}
+}
+
+func TestIssueCreateTrashedOrArchivedParentReturnsConflict(t *testing.T) {
+	for _, sc := range []struct {
+		name       string
+		trashed    string
+		archivedAt string
+	}{
+		{"trashed", "true", `"2026-01-01T00:00:00Z"`},
+		{"archived", "false", `"2026-01-01T00:00:00Z"`},
+	} {
+		t.Run(sc.name, func(t *testing.T) {
+			var muts atomic.Int32
+			serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+				switch {
+				case strings.Contains(req.Query, "LookupTeam"):
+					_, _ = w.Write([]byte(`{"data":{"team":{"id":"team-1","key":"ENG"}}}`))
+				case strings.Contains(req.Query, "CreateIssue"):
+					muts.Add(1)
+					w.WriteHeader(500)
+				default:
+					_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"Parent","priority":0,"trashed":` + sc.trashed + `,"archivedAt":` + sc.archivedAt + `,"url":"https://linear.app/kadoraba/issue/ENG-1","team":{"id":"team-1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+				}
+			})
+			rc, out, _ := runCLI("", "issue", "create", "--team", "ENG", "--parent", "ENG-1", "--title", "Child", "--json")
+			if rc != 6 || muts.Load() != 0 || !strings.Contains(out, `"code":"ConflictError"`) {
+				t.Fatalf("expected ConflictError exit 6 and 0 muts, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
+			}
+		})
+	}
+}
+
+func TestIssueGetTextDisplaysEstimate(t *testing.T) {
+	for _, sc := range []struct {
+		name         string
+		estimateJSON string
+		wantPresent  bool
+		wantVal      string
+	}{
+		{"set", "5", true, "5"},
+		{"zero", "0", true, "0"},
+		{"null", "null", false, ""},
+	} {
+		t.Run(sc.name, func(t *testing.T) {
+			serveLinear(t, func(w http.ResponseWriter, _ *http.Request, _ gqlRequest) {
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"Est issue","priority":2,"priorityLabel":"High","estimate":` + sc.estimateJSON + `,"url":"https://linear.app/kadoraba/issue/ENG-1","state":{"id":"s1","name":"Todo","type":"unstarted"},"team":{"id":"t1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+			})
+			rc, out, errOut := runCLI("", "issue", "get", "ENG-1")
+			if rc != 0 {
+				t.Fatalf("rc=%d err=%s", rc, errOut)
+			}
+			hasEstimate := strings.Contains(out, "Estimate")
+			if hasEstimate != sc.wantPresent {
+				t.Fatalf("estimate presence=%v want %v; out:\n%s", hasEstimate, sc.wantPresent, out)
+			}
+			if sc.wantPresent && !strings.Contains(out, "Estimate") {
+				t.Fatalf("missing Estimate label in:\n%s", out)
+			}
+			if sc.wantPresent {
+				found := false
+				for _, line := range strings.Split(out, "\n") {
+					if strings.Contains(line, "Estimate") && strings.Contains(line, sc.wantVal) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected Estimate line containing %q, got:\n%s", sc.wantVal, out)
+				}
+			}
+		})
 	}
 }

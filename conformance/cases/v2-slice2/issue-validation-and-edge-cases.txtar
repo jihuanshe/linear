@@ -7,6 +7,12 @@ Issue validation and edge-case behaviors: team estimation scale and negative/dis
       "identifier": "ENG-1",
       "title": "Alpha",
       "createdAt": "2025-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000002",
+      "identifier": "ENG-2",
+      "title": "Beta",
+      "createdAt": "2025-01-02T00:00:00.000Z"
     }
   ],
   "Comment": [
@@ -184,6 +190,63 @@ linear issue attach ENG-1 javascript:alert(1) --json
 2
 -- no-requests --
 -- run --
+linear issue attach ENG-1 "https://example.com/a b" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}whitespace{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue attach ENG-1 https://example.com/dup-check --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "data": {"id": "{{=ATT_ID}}", "url": "https://example.com/dup-check", "...": true}}
+-- mutations.json --
+{"attachmentLinkURL": 1}
+-- run --
+linear issue attach ENG-1 https://example.com/dup-check --json
+-- stdout.json --
+{"ok": true, "effect": "none", "data": {"id": "{{ATT_ID}}", "url": "https://example.com/dup-check", "...": true}}
+-- mutations.json --
+{}
+-- run --
+linear issue attach ENG-1 https://example.com/dup-check --title "Updated URL Title" --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "data": {"id": "{{ATT_ID}}", "title": "Updated URL Title", "url": "https://example.com/dup-check", "...": true}}
+-- mutations.json --
+{"attachmentCreate": 1}
+-- run --
+linear issue attach ENG-1 https://example.com/dup-check --title "Updated URL Title" --json
+-- stdout.json --
+{"ok": true, "effect": "none", "data": {"id": "{{ATT_ID}}", "title": "Updated URL Title", "url": "https://example.com/dup-check", "...": true}}
+-- mutations.json --
+{}
+-- run --
+linear issue relation add ENG-1 blocks ENG-2 --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "data": {"id": "{{=REL_ID}}", "type": "blocks", "issue": {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "title": "Alpha"}, "relatedIssue": {"id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2", "title": "Beta"}}}
+-- mutations.json --
+{"issueRelationCreate": 1}
+-- run --
+linear issue relation add ENG-1 blocks ENG-2 --json
+-- stdout.json --
+{"ok": true, "effect": "none", "data": {"id": "{{REL_ID}}", "type": "blocks", "issue": {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "title": "Alpha"}, "relatedIssue": {"id": "20000000-0000-4000-8000-000000000002", "identifier": "ENG-2", "title": "Beta"}}}
+-- mutations.json --
+{}
+-- run --
+linear issue get ENG-1
+-- stdout --
+{{*}}Estimate{{*}}4{{*}}
+-- run --
+linear issue list --url https://linear.app/other/issue/ENG-1 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}other{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- run --
 linear issue comment resolve 22000000-0000-4000-8000-000000000001 --json
 -- stdout.json --
 {"ok": true, "effect": "applied", "data": {"id": "22000000-0000-4000-8000-000000000001", "resolvedAt": "{{*}}", "resolvingComment": null}}
@@ -219,6 +282,56 @@ linear issue delete ENG-1 --yes --json
 {}
 -- run --
 linear issue comment add ENG-1 --body "On trashed" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue comment update 22000000-0000-4000-8000-000000000001 --body "Edit trashed" --unprotected --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue comment resolve 22000000-0000-4000-8000-000000000001 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue comment resolve 22000000-0000-4000-8000-000000000001 --reopen --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue create --team ENG --parent ENG-1 --title "Under trashed" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue relation add ENG-1 related ENG-2 --json
 -- stdout.json --
 {"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
 -- stderr --

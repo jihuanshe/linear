@@ -152,9 +152,9 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, issueI
 // --url/--url-file, --include/--full, complexity-only split)
 
 type IssueListCmd struct {
-	ID              []string `name:"id" sep:"none" help:"Read specific issue ID(s), identifier(s), or URL(s) with reconciliation."`
+	ID              []string `name:"id" sep:"none" help:"Read specific issue ID, identifier, or URL with reconciliation (repeatable)."`
 	IDFile          string   `name:"id-file" help:"Read newline-separated issue IDs from file path or '-' (stdin)."`
-	URL             []string `name:"url" sep:"none" help:"Match exact Linear issue or attachment URL(s)."`
+	URL             []string `name:"url" sep:"none" help:"Match exact Linear issue or attachment URL (repeatable)."`
 	URLFile         string   `name:"url-file" help:"Read newline-separated issue or attachment URLs from file path or '-' (stdin)."`
 	Include         string   `name:"include" help:"Comma-separated connections: comments,history,relations,attachments,documents,children,context."`
 	Full            bool     `name:"full" help:"Include all optional nested connections."`
@@ -544,7 +544,6 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 	seenNorm := map[string]bool{}
 	seenExtURL := map[string]bool{}
 	normInputs := make([]string, len(rawInputs))
-	foreignURL := make([]bool, len(rawInputs))
 	isExtURL := make([]bool, len(rawInputs))
 	for i, raw := range rawInputs {
 		norm, urlWS := parseIssueRef(raw)
@@ -560,12 +559,7 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 			continue
 		}
 		if urlWS != "" && activeWS != "" && !strings.EqualFold(urlWS, activeWS) {
-			if !strictURLMode {
-				return checkWorkspaceURLMatch(raw, urlWS, activeWS)
-			}
-			foreignURL[i] = true
-			normInputs[i] = strings.TrimSpace(raw)
-			continue
+			return checkWorkspaceURLMatch(raw, urlWS, activeWS)
 		}
 		normInputs[i] = norm
 		key := strings.ToLower(norm)
@@ -774,7 +768,7 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 	foundByRaw := map[string]passNode[issueRow]{}
 	seenLeft := map[string]bool{}
 	for i, norm := range normInputs {
-		if foreignURL[i] || isExtURL[i] {
+		if isExtURL[i] {
 			continue
 		}
 		lk := strings.ToLower(norm)
@@ -820,11 +814,6 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 	duplicates := 0
 
 	for i, orig := range rawInputs {
-		if foreignURL[i] {
-			notFound++
-			resolutions = append(resolutions, issueResolution{Input: orig, Status: "not_found"})
-			continue
-		}
 		if isExtURL[i] {
 			matched := foundByExtURL[normInputs[i]]
 			if len(matched) == 0 {

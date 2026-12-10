@@ -404,9 +404,9 @@ func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (
 	return matches[0], nil
 }
 
-func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, projectID, teamID string) error {
+func projectBelongsToTeam(ctx context.Context, client *graphql.Client, projectID, teamID string) (bool, error) {
 	if projectID == "" || teamID == "" {
-		return nil
+		return true, nil
 	}
 	match := func(t idNode) bool { return strings.EqualFold(t.ID, teamID) }
 	teams, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[idNode], error) {
@@ -436,9 +436,17 @@ func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, pr
 		return stopAtMatch(data.Project.Teams, match), nil
 	})
 	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(teams, match), nil
+}
+
+func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, projectID, teamID string) error {
+	belongs, err := projectBelongsToTeam(ctx, client, projectID, teamID)
+	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(teams, match) {
+	if belongs {
 		return nil
 	}
 	return clierr.Validation(
