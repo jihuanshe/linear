@@ -22,8 +22,8 @@ type FavoriteCmd struct {
 	Remove FavoriteRemoveCmd `cmd:"" outputs:"text,json,jsonl,quiet" writes:"true" help:"Remove one or more issues/projects from favorites (idempotent)."`
 }
 
-func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]map[string]any, PageInfo, error) {
-	return fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]passNode[linearNode], PageInfo, error) {
+	return fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
 		raw, err := queryExec(ctx, client, `query FavoritesPage($first: Int, $after: String) {
   favorites(first: $first, after: $after) {
     nodes {
@@ -36,13 +36,13 @@ func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]map[strin
   }
 }`, map[string]any{"first": first, "after": after})
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearNode]]{}, err
 		}
 		var d struct {
-			Favorites Connection[map[string]any] `json:"favorites"`
+			Favorites Connection[passNode[linearNode]] `json:"favorites"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid favorites response.", "", err)
+			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid favorites response.", "", err)
 		}
 		return d.Favorites, nil
 	})
@@ -154,30 +154,31 @@ func (c *FavoriteListCmd) Run(rt *Runtime) error {
 	}
 	nodes := all
 	if ft != "" {
-		nodes = make([]map[string]any, 0, len(all))
+		nodes = make([]passNode[linearNode], 0, len(all))
 		for _, n := range all {
-			if strings.EqualFold(strField(n, "type"), ft) {
+			if strings.EqualFold(n.View.Type, ft) {
 				nodes = append(nodes, n)
 			}
 		}
 	}
 	return emitList(rt, nodes, pi, nil,
-		func(n map[string]any) string { return strField(n, "id") },
+		func(n passNode[linearNode]) string { return n.View.ID },
 		func(st ui.Style, w io.Writer) {
 			rows := make([][]string, 0, len(nodes))
-			for _, n := range nodes {
-				folder := nestedStr(n, "parent", "folderName")
+			for _, node := range nodes {
+				n := &node.View
+				folder := n.Parent.FolderName
 				if folder == "" {
 					folder = "-"
 				}
-				title := nestedStr(n, "issue", "title")
+				title := n.Issue.Title
 				if title == "" {
-					title = nestedStr(n, "project", "name")
+					title = n.Project.Name
 				}
 				if title == "" {
-					title = strField(n, "folderName")
+					title = n.FolderName
 				}
-				rows = append(rows, []string{strField(n, "type"), folder, title, strField(n, "createdAt")})
+				rows = append(rows, []string{n.Type, folder, title, n.CreatedAt})
 			}
 			st.RenderTable(w, []string{"TYPE", "FOLDER", "TITLE", "CREATED"}, rows, []int{10, 18, 60, 24})
 		},
@@ -210,8 +211,8 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 	}
 	if c.Folder != "" {
 		for _, n := range existing {
-			if strField(n, "type") == "folder" && strings.EqualFold(strField(n, "folderName"), c.Folder) {
-				matchedFolders = append(matchedFolders, strField(n, "id"))
+			if n.View.Type == "folder" && strings.EqualFold(n.View.FolderName, c.Folder) {
+				matchedFolders = append(matchedFolders, n.View.ID)
 			}
 		}
 		if len(matchedFolders) > 1 {
@@ -227,7 +228,7 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			return parentFolderID, false, nil
 		}
 		var fd struct {
-			Favorite map[string]any `json:"favorite"`
+			Favorite passNode[linearNode] `json:"favorite"`
 		}
 		if err := mutate(rt, client, `mutation CreateFavFolder($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id folderName } } }`,
 			map[string]any{"input": map[string]any{"folderName": c.Folder}}, "favoriteCreate", "Favorite folder creation", &fd); err != nil {
@@ -238,11 +239,15 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			}
 			return "", false, err
 		}
-		if strField(fd.Favorite, "id") == "" {
+		if fd.Favorite.View.ID == "" {
 			return "", false, stopBatch{receiptMismatch("Favorite folder creation")}
 		}
-		parentFolderID = strField(fd.Favorite, "id")
-		existing = append(existing, map[string]any{"id": parentFolderID, "type": "folder", "folderName": c.Folder})
+		parentFolderID = fd.Favorite.View.ID
+		folder := linearRef{ID: parentFolderID, Type: "folder", FolderName: c.Folder}
+		existing = append(existing, passNode[linearNode]{
+			Raw:  map[string]any{"id": folder.ID, "type": folder.Type, "folderName": folder.FolderName},
+			View: linearNode{linearRef: folder},
+		})
 		return parentFolderID, true, nil
 	}
 
@@ -252,13 +257,13 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			return nil, clierr.EffectNone, err
 		}
 		for _, n := range existing {
-			matched := (target.Kind == "issue" && strings.EqualFold(nestedStr(n, "issue", "id"), target.ID)) ||
-				(target.Kind == "project" && strings.EqualFold(nestedStr(n, "project", "id"), target.ID))
+			matched := (target.Kind == "issue" && strings.EqualFold(n.View.Issue.ID, target.ID)) ||
+				(target.Kind == "project" && strings.EqualFold(n.View.Project.ID, target.ID))
 			if !matched {
 				continue
 			}
 			if c.Folder != "" {
-				curFolder := nestedStr(n, "parent", "folderName")
+				curFolder := n.View.Parent.FolderName
 				if !strings.EqualFold(curFolder, c.Folder) {
 					return nil, clierr.EffectNone, clierr.Conflict(
 						fmt.Sprintf("Target %q is already favorited in folder %q, not %q.", target.Label, curFolder, c.Folder),
@@ -286,7 +291,7 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			inp["parentId"] = folderID
 		}
 		var md struct {
-			Favorite map[string]any `json:"favorite"`
+			Favorite passNode[linearNode] `json:"favorite"`
 		}
 		if err := mutate(rt, client, `mutation AddFavorite($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id type url createdAt issue { id identifier } project { id slugId name } parent { id folderName } } } }`,
 			map[string]any{"input": inp}, "favoriteCreate", "Favorite creation", &md); err != nil {
@@ -327,11 +332,11 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 		}
 		matchIdx := -1
 		for i, n := range existing {
-			if target.Kind == "issue" && nestedStr(n, "issue", "id") == target.ID {
+			if target.Kind == "issue" && n.View.Issue.ID == target.ID {
 				matchIdx = i
 				break
 			}
-			if target.Kind == "project" && nestedStr(n, "project", "id") == target.ID {
+			if target.Kind == "project" && n.View.Project.ID == target.ID {
 				matchIdx = i
 				break
 			}
@@ -339,7 +344,7 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 		if matchIdx < 0 {
 			return map[string]any{"removed": false, "target": target.ID, "type": target.Kind}, clierr.EffectNone, nil
 		}
-		favID := strField(existing[matchIdx], "id")
+		favID := existing[matchIdx].View.ID
 		if err := mutate(rt, client, `mutation RemoveFavorite($id: String!) { favoriteDelete(id: $id) { success entityId } }`,
 			map[string]any{"id": favID}, "favoriteDelete", "Favorite removal", nil); err != nil {
 			return nil, clierr.As(err).Effect, err
