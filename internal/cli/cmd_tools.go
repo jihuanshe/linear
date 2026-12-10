@@ -582,13 +582,17 @@ func performFileUpload(
 			} `json:"headers"`
 		} `json:"uploadFile"`
 	}
+	// A slot only prepares the upload; the file is written by the PUT below,
+	// so the slot's own `applied` is reported as `slot`, not as the effect.
+	prevEffect := rt.effect
 	if err := mutate(rt, client, fileUploadMutation, vars, "fileUpload", "Upload slot creation", &slot); err != nil {
 		return nil, err
 	}
+	rt.effect = prevEffect
 	uf := slot.UploadFile
 	if uf == nil || uf.UploadURL == "" || uf.AssetURL == "" {
-		rt.recordEffect(clierr.EffectUnknown)
-		return nil, clierr.New(clierr.GraphQLError, "Upload response missing uploadUrl or assetUrl.", "").WithEffect(clierr.EffectUnknown)
+		return nil, clierr.New(clierr.GraphQLError, "Upload response missing uploadUrl or assetUrl.", "").
+			WithDetails(map[string]any{"slot": "created"})
 	}
 	// PUT directly to the presigned URL with ONLY signed headers + Content-Type.
 	// NEVER attach Linear's Authorization header, and block all redirects.
@@ -596,7 +600,8 @@ func performFileUpload(
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uf.UploadURL, bytes.NewReader(fileBytes))
 	if err != nil {
-		return nil, clierr.Wrap(clierr.NetworkError, "Failed to build upload PUT request.", "", err)
+		return nil, clierr.Wrap(clierr.NetworkError, "Failed to build upload PUT request.", "", err).
+			WithDetails(map[string]any{"slot": "created", "assetUrl": uf.AssetURL})
 	}
 	req.ContentLength = int64(len(fileBytes))
 	req.Header.Set("Content-Type", contentType)

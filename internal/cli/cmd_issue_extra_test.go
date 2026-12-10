@@ -223,3 +223,33 @@ func TestCommentUpdateValidationBackoffAndUnresolveIdempotence(t *testing.T) {
 		t.Fatalf("expected retry verification success, got rc=%d muts=%d out=%s", rc, mutCount.Load(), out.String())
 	}
 }
+
+// TestUploadSlotAloneIsNotAppliedWhenPutNeverDispatched asserts a presigned
+// slot only prepares the upload: when the PUT cannot even be built, `upload`
+// and `issue attach <file>` report effect none, not applied.
+func TestUploadSlotAloneIsNotAppliedWhenPutNeverDispatched(t *testing.T) {
+	var puts atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, r *http.Request, req gqlRequest) {
+		switch {
+		case r.Method == http.MethodPut:
+			puts.Add(1)
+		case strings.Contains(req.Query, "fileUpload"):
+			_, _ = w.Write([]byte(`{"data":{"fileUpload":{"success":true,"uploadFile":{"assetUrl":"https://uploads.linear.app/org/a/f.txt","uploadUrl":"http://127.0.0.1/%zz","contentType":"text/plain","filename":"f.txt","size":3,"headers":[]}}}}`))
+		default:
+			_, _ = w.Write([]byte(issueSnapJSON(testIssueUUID, "ENG-1", "d", 0)))
+		}
+	})
+	fp := writeTemp(t, "f.txt", "abc")
+	for _, args := range [][]string{
+		{"upload", fp, "--json"},
+		{"issue", "attach", "ENG-1", fp, "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 5 || !strings.Contains(out, `"effect":"none"`) || !strings.Contains(out, `"NetworkError"`) {
+			t.Errorf("%v: rc=%d stdout=%s, want NetworkError/none exit 5", args, rc, out)
+		}
+	}
+	if n := puts.Load(); n != 0 {
+		t.Fatalf("PUT requests = %d, want 0", n)
+	}
+}
