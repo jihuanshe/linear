@@ -41,17 +41,17 @@ func (c *TeamListCmd) Run(rt *Runtime) error {
 		return err
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
 		raw, err := queryExec(ctx, client, teamListQuery, map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived})
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearNode]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                    `json:"organization"`
-			Teams        Connection[map[string]any] `json:"teams"`
+			Organization orgMeta                          `json:"organization"`
+			Teams        Connection[passNode[linearNode]] `json:"teams"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid teams response.", "", err)
+			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid teams response.", "", err)
 		}
 		org = d.Organization
 		return d.Teams, nil
@@ -59,16 +59,16 @@ func (c *TeamListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
-		return strField(n, "key")
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[linearNode]) string {
+		return n.View.Key
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
 		for _, n := range nodes {
 			triage := "no"
-			if b, _ := n["triageEnabled"].(bool); b {
+			if n.View.TriageEnabled {
 				triage = "yes"
 			}
-			rows = append(rows, []string{strField(n, "key"), strField(n, "name"), triage, nestedStr(n, "defaultIssueState", "name")})
+			rows = append(rows, []string{n.View.Key, n.View.Name, triage, n.View.DefaultIssueState.Name})
 		}
 		s.RenderTable(w, []string{"KEY", "NAME", "TRIAGE", "DEFAULT STATE"}, rows, []int{10, 32, 8, 18})
 	})
@@ -116,20 +116,20 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 	}
 	var org orgMeta
 	var team *teamMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
 		raw, err := queryExec(ctx, client, teamStatesQuery, map[string]any{"id": tid, "first": first, "after": after})
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearNode]]{}, err
 		}
 		var d struct {
 			Organization orgMeta `json:"organization"`
 			Team         *struct {
 				teamMeta
-				States Connection[map[string]any] `json:"states"`
+				States Connection[passNode[linearNode]] `json:"states"`
 			} `json:"team"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Team == nil {
-			return Connection[map[string]any]{}, clierr.NotFound(fmt.Sprintf("Team %q not found.", c.Team), "")
+			return Connection[passNode[linearNode]]{}, clierr.NotFound(fmt.Sprintf("Team %q not found.", c.Team), "")
 		}
 		org = d.Organization
 		team = &d.Team.teamMeta
@@ -138,12 +138,12 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org, Team: team}, func(n map[string]any) string {
-		return strField(n, "id")
+	return emitList(rt, nodes, pi, &listMeta{Organization: org, Team: team}, func(n passNode[linearNode]) string {
+		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
 		for _, n := range nodes {
-			rows = append(rows, []string{s.StatusBadge(strField(n, "type"), strField(n, "name")), strField(n, "type"), fmt.Sprint(n["position"]), strField(n, "id")})
+			rows = append(rows, []string{s.StatusBadge(n.View.Type, n.View.Name), n.View.Type, fmt.Sprint(n.Raw["position"]), n.View.ID})
 		}
 		s.RenderTable(w, []string{"NAME", "TYPE", "POSITION", "ID"}, rows, []int{24, 14, 10, 38})
 	})
@@ -183,17 +183,17 @@ func (c *UserListCmd) Run(rt *Runtime) error {
   }
 }`, extra)
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
 		raw, err := queryExec(ctx, client, q, map[string]any{"first": first, "after": after, "includeDisabled": c.IncludeDisabled})
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearNode]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                    `json:"organization"`
-			Users        Connection[map[string]any] `json:"users"`
+			Organization orgMeta                          `json:"organization"`
+			Users        Connection[passNode[linearNode]] `json:"users"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
+			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
 		}
 		org = d.Organization
 		return d.Users, nil
@@ -201,19 +201,19 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
-		return strField(n, "id")
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[linearNode]) string {
+		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
 		for _, n := range nodes {
 			active := "active"
-			if b, ok := n["active"].(bool); ok && !b {
+			if b, ok := n.Raw["active"].(bool); ok && !b {
 				active = "disabled"
-				if r := strField(n, "disableReason"); r != "" {
+				if r := n.View.DisableReason; r != "" {
 					active += " (" + r + ")"
 				}
 			}
-			rows = append(rows, []string{strField(n, "displayName"), strField(n, "name"), strField(n, "email"), active, strField(n, "lastSeen")})
+			rows = append(rows, []string{n.View.DisplayName, n.View.Name, n.View.Email, active, n.View.LastSeen})
 		}
 		s.RenderTable(w, []string{"DISPLAY", "NAME", "EMAIL", "STATUS", "LAST SEEN"}, rows, []int{18, 22, 28, 20, 24})
 	})
@@ -260,21 +260,21 @@ func (c *LabelListCmd) Run(rt *Runtime) error {
 		filter["team"] = map[string]any{"id": map[string]any{"eq": tid}}
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
 		vars := map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived}
 		if len(filter) > 0 {
 			vars["filter"] = filter
 		}
 		raw, err := queryExec(ctx, client, labelListQuery, vars)
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearNode]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                    `json:"organization"`
-			IssueLabels  Connection[map[string]any] `json:"issueLabels"`
+			Organization orgMeta                          `json:"organization"`
+			IssueLabels  Connection[passNode[linearNode]] `json:"issueLabels"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabels response.", "", err)
+			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabels response.", "", err)
 		}
 		org = d.Organization
 		return d.IssueLabels, nil
@@ -282,16 +282,16 @@ func (c *LabelListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
-		return strField(n, "id")
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[linearNode]) string {
+		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
 		for _, n := range nodes {
-			scope := nestedStr(n, "team", "key")
+			scope := n.View.Team.Key
 			if scope == "" {
 				scope = "workspace"
 			}
-			rows = append(rows, []string{strField(n, "name"), scope, strField(n, "color"), strField(n, "description")})
+			rows = append(rows, []string{n.View.Name, scope, n.View.Color, n.View.Description})
 		}
 		s.RenderTable(w, []string{"NAME", "SCOPE", "COLOR", "DESCRIPTION"}, rows, []int{26, 12, 10, 40})
 	})
