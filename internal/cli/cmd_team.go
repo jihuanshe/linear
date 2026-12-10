@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/ui"
@@ -32,8 +33,15 @@ type userRow struct {
 	Name          string `json:"name"`
 	DisplayName   string `json:"displayName"`
 	Email         string `json:"email"`
+	IsAssignable  bool   `json:"isAssignable"`
 	DisableReason string `json:"disableReason"`
 	LastSeen      string `json:"lastSeen"`
+	Teams         struct {
+		Nodes []struct {
+			Key  string `json:"key"`
+			Name string `json:"name"`
+		} `json:"nodes"`
+	} `json:"teams"`
 }
 
 type labelRow struct {
@@ -214,7 +222,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
   organization { id name urlKey }
   users(first: $first, after: $after, includeDisabled: $includeDisabled) {
     nodes {
-      id name displayName email active admin guest isMe isAssignable disableReason lastSeen url createdAt updatedAt%s
+      id name displayName email active admin guest app isMe isAssignable disableReason lastSeen url createdAt updatedAt%s
     }
     pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
   }
@@ -250,9 +258,29 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 					active += " (" + r + ")"
 				}
 			}
-			rows = append(rows, []string{n.View.DisplayName, n.View.Name, n.View.Email, active, n.View.LastSeen})
+			assignable := "no"
+			if n.View.IsAssignable {
+				assignable = "yes"
+			}
+			if c.WithTeams {
+				teamNames := make([]string, 0, len(n.View.Teams.Nodes))
+				for _, t := range n.View.Teams.Nodes {
+					if t.Key != "" {
+						teamNames = append(teamNames, t.Key)
+					} else if t.Name != "" {
+						teamNames = append(teamNames, t.Name)
+					}
+				}
+				rows = append(rows, []string{n.View.DisplayName, n.View.Name, n.View.Email, active, assignable, strings.Join(teamNames, ", "), n.View.LastSeen})
+			} else {
+				rows = append(rows, []string{n.View.DisplayName, n.View.Name, n.View.Email, active, assignable, n.View.LastSeen})
+			}
 		}
-		s.RenderTable(w, []string{"DISPLAY", "NAME", "EMAIL", "STATUS", "LAST SEEN"}, rows, []int{18, 22, 28, 20, 24})
+		if c.WithTeams {
+			s.RenderTable(w, []string{"DISPLAY", "NAME", "EMAIL", "STATUS", "ASSIGNABLE", "TEAMS", "LAST SEEN"}, rows, []int{18, 22, 28, 20, 10, 24, 24})
+		} else {
+			s.RenderTable(w, []string{"DISPLAY", "NAME", "EMAIL", "STATUS", "ASSIGNABLE", "LAST SEEN"}, rows, []int{18, 22, 28, 20, 10, 24})
+		}
 	})
 }
 

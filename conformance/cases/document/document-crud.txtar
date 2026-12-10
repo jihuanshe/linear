@@ -54,6 +54,49 @@ linear document get doc111111111 --json
   "meta": {"hashes": {"content": "{{=DCTOK}}"}, "omitted": ["comments"], "...": true}
 }
 -- run --
+linear document get https://linear.app/otherws/document/design-spec-doc111111111 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- run --
+linear document update https://linear.app/otherws/document/design-spec-doc111111111 --title "Hijack" --unprotected --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear document get https://linear.app/kadoraba/document/design-spec-doc111111111 --json
+-- stdout.json --
+{
+  "data": {"id": "50000000-0000-4000-8000-000000000001", "title": "Design Spec", "...": true},
+  "meta": {"...": true}
+}
+-- run --
+linear document create --title "No parent" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear document update doc111111111 --clear-project --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
 linear document create --title "Conflict parent" --project proj11111111 --issue ENG-1 --json
 -- stdout.json --
 {"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}

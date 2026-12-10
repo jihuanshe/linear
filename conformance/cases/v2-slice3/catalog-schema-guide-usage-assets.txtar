@@ -10,6 +10,7 @@ Catalog domains (team list/states, user list, label list), offline schema/guide/
       "active": false,
       "disableReason": "offboarded",
       "isAssignable": false,
+      "teams": ["0c000000-0000-4000-8000-000000000001"],
       "lastSeen": "2025-01-10T00:00:00.000Z",
       "createdAt": "2025-01-02T00:00:00.000Z"
     }
@@ -48,19 +49,37 @@ linear team states ENG --limit 2 --json
   }
 }
 -- run --
+linear team states Engineering --limit 2 --json
+-- stdout.json --
+{
+  "nodes": [
+    {"name": "Duplicate", "type": "duplicate", "position": 5, "color": "#95a2b3", "description": null, "archivedAt": null, "...": true},
+    {"name": "Canceled", "type": "canceled", "position": 4, "color": "#95a2b3", "description": null, "archivedAt": null, "...": true}
+  ],
+  "pageInfo": {"hasNextPage": true, "...": true},
+  "meta": {
+    "organization": {"id": "{{*}}", "...": true},
+    "team": {"key": "ENG", "triageEnabled": false, "defaultIssueState": {"name": "Backlog", "...": true}, "...": true}
+  }
+}
+-- run --
 linear user list --include-disabled --with-teams --json
 -- stdout.json --
 {
   "nodes": [
-    {"id": "0b000000-0000-4000-8000-000000000003", "active": false, "isAssignable": false, "disableReason": "offboarded", "lastSeen": "2025-01-10T00:00:00.000Z", "teams": {"nodes": [], "...": true}, "...": true},
-    {"id": "{{*}}", "isAssignable": true, "...": true},
-    {"id": "{{*}}", "isAssignable": true, "...": true}
+    {"id": "0b000000-0000-4000-8000-000000000003", "active": false, "app": false, "isAssignable": false, "disableReason": "offboarded", "lastSeen": "2025-01-10T00:00:00.000Z", "teams": {"nodes": [{"key": "ENG", "...": true}], "...": true}, "...": true},
+    {"id": "{{*}}", "app": true, "isAssignable": true, "...": true},
+    {"id": "{{*}}", "app": false, "isAssignable": true, "...": true}
   ],
   "pageInfo": {"hasNextPage": false, "...": true},
   "...": true
 }
 -- run --
-linear label list --team ENG --json
+linear user list --include-disabled --with-teams
+-- stdout --
+{{*}}ASSIGNABLE{{*}}TEAMS{{*}}ENG{{*}}
+-- run --
+linear label list --team Engineering --json
 -- stdout.json --
 {
   "nodes": [{"id": "10000000-0000-4000-8000-000000000001", "name": "bug", "...": true}],

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jihuanshe/linear/internal/clierr"
@@ -673,4 +674,17 @@ func recordRawMutationEffect(rt *Runtime, raw *graphql.RawResponse) {
 	if hasSubfieldError(raw.Errors) {
 		rt.recordEffect(clierr.EffectUnknown)
 	}
+}
+
+// validateCalendarDate checks that val is a strict YYYY-MM-DD calendar date.
+func validateCalendarDate(flag, val string) error {
+	if len(val) == 10 {
+		if t, err := time.Parse("2006-01-02", val); err == nil && t.Format("2006-01-02") == val {
+			return nil
+		}
+	}
+	return clierr.Validation(
+		fmt.Sprintf("Invalid `%s` %q: expected a valid YYYY-MM-DD calendar date.", flag, val),
+		"Pass a real calendar date in YYYY-MM-DD format, e.g. 2026-03-15.",
+	)
 }

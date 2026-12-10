@@ -97,3 +97,104 @@ func TestDocumentUpdateBareExpectFieldProjectAndProjectListTeams(t *testing.T) {
 		t.Fatalf("expected project list teams ENG and OPS with final pageInfo, got rc=%d out=%s", rc, out.String())
 	}
 }
+
+func TestDocumentWorkspaceURLCheck(t *testing.T) {
+	const docID = "50000000-0000-4000-8000-000000000001"
+	const docSlug = "doc111111111"
+	const initID = "40000000-0000-4000-8000-000000000001"
+	const initSlug = "init11111111"
+
+	var docQueries, muts atomic.Int32
+	var gotDocLookupID string
+	title := "Initial"
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "ActiveOrgURLKey"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"urlKey":"kadoraba"}}}`))
+		case strings.Contains(req.Query, "documentUpdate"):
+			muts.Add(1)
+			inp := req.Variables["input"].(map[string]any)
+			if v, ok := inp["title"].(string); ok {
+				title = v
+			}
+			_, _ = w.Write([]byte(`{"data":{"documentUpdate":{"success":true,"document":{"id":"` + docID + `","slugId":"` + docSlug + `","title":"` + title + `"}}}}`))
+		case strings.Contains(req.Query, "documentCreate"):
+			muts.Add(1)
+			w.WriteHeader(500)
+		case strings.Contains(req.Query, "GetDocument"), strings.Contains(req.Query, "DocumentSnap"), strings.Contains(req.Query, "DocumentWeb"):
+			docQueries.Add(1)
+			gotDocLookupID, _ = req.Variables["id"].(string)
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"Kadoraba","urlKey":"kadoraba"},"document":{"id":"` + docID + `","slugId":"` + docSlug + `","title":"` + title + `","content":"body","url":"https://linear.app/kadoraba/document/initial-` + docSlug + `"}}}`))
+		case strings.Contains(req.Query, "InitiativeSnap"):
+			docQueries.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"Kadoraba","urlKey":"kadoraba"},"initiative":{"id":"` + initID + `","slugId":"` + initSlug + `","name":"Init"}}}`))
+		default:
+			t.Fatalf("unexpected query: %s", req.Query)
+		}
+	})
+
+	crossDocURL := "https://linear.app/otherws/document/initial-" + docSlug
+	for _, args := range [][]string{
+		{"document", "get", crossDocURL, "--json"},
+		{"document", "get", crossDocURL, "--web", "--json"},
+		{"document", "update", crossDocURL, "--title", "Hijack", "--unprotected", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 6 || docQueries.Load() != 0 || muts.Load() != 0 {
+			t.Fatalf("%v: expected exit 6 with 0 doc queries and 0 mutations, got rc=%d queries=%d muts=%d out=%s", args, rc, docQueries.Load(), muts.Load(), out)
+		}
+		if !strings.Contains(out, `"code":"ConflictError"`) {
+			t.Fatalf("%v: expected ConflictError, got %s", args, out)
+		}
+	}
+
+	// Cross-workspace initiative URL passed to document list/create is also rejected.
+	crossInitURL := "https://linear.app/otherws/initiative/plan-" + initSlug
+	for _, args := range [][]string{
+		{"document", "list", "--initiative", crossInitURL, "--json"},
+		{"document", "create", "--title", "Hijack", "--initiative", crossInitURL, "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 6 || docQueries.Load() != 0 || muts.Load() != 0 {
+			t.Fatalf("%v: expected exit 6 with 0 entity queries and 0 mutations, got rc=%d queries=%d muts=%d out=%s", args, rc, docQueries.Load(), muts.Load(), out)
+		}
+	}
+
+	// Same-workspace URL extracts slugId (and preserves full UUID when URL has UUID).
+	sameDocURL := "https://linear.app/kadoraba/document/initial-" + docSlug
+	rc, out, errOut := runCLI("", "document", "get", sameDocURL, "--json")
+	if rc != 0 || gotDocLookupID != docSlug {
+		t.Fatalf("same-workspace document get failed: rc=%d id=%q out=%s err=%s", rc, gotDocLookupID, out, errOut)
+	}
+	rc, out, errOut = runCLI("", "document", "get", "https://linear.app/kadoraba/document/"+docID, "--json")
+	if rc != 0 || gotDocLookupID != docID {
+		t.Fatalf("same-workspace document UUID URL failed: rc=%d id=%q out=%s err=%s", rc, gotDocLookupID, out, errOut)
+	}
+	rc, out, errOut = runCLI("", "document", "update", sameDocURL, "--title", "Updated", "--json")
+	if rc != 0 || muts.Load() != 1 {
+		t.Fatalf("same-workspace document update failed: rc=%d muts=%d out=%s err=%s", rc, muts.Load(), out, errOut)
+	}
+}
+
+func TestDocumentCreateRequiresParentAndClearProjectRemoved(t *testing.T) {
+	var reqs atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, _ gqlRequest) {
+		reqs.Add(1)
+		w.WriteHeader(500)
+	})
+
+	for _, args := range [][]string{
+		{"document", "create", "--title", "Orphan", "--json"},
+		{"document", "create", "--title", "Blank parent", "--project", "   ", "--json"},
+		{"document", "create", "--title", "Two parents", "--project", "p1", "--issue", "ENG-1", "--json"},
+		{"document", "update", "doc-1", "--clear-project", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || reqs.Load() != 0 {
+			t.Fatalf("%v: expected offline exit 2 with 0 requests, got rc=%d reqs=%d out=%s", args, rc, reqs.Load(), out)
+		}
+		if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+			t.Fatalf("%v: unexpected error envelope: %s", args, out)
+		}
+	}
+}
