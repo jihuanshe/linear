@@ -44,7 +44,7 @@ commands:
 - 侧栏附件：用 `linear issue attach <issue> <file> --title <标题> --json` 上传并挂载，上传与挂载保留独立效果回执（上传成功但挂载失败时返回 `effect: "applied"` 与 `assetUrl`，可用 `issue attach <issue> <assetUrl>` 补挂）。
 - 外部链接：同一命令第二个参数传 http(s) URL，`linear issue attach <issue> <url> --title <标题> --json` 关联 PR、日志或文档。
 - 正文／评论内联文件：先运行 `linear upload <file> --json` 取得 `assetUrl`，再把 Markdown 链接写入 `--body-file`。`upload` 禁止 `--output`／`--spill`，预签名 `uploadUrl` 永不落盘。
-- 引用其他 Issue 时写成完整 Markdown 链接 `[ENG-123](https://linear.app/<workspace>/issue/ENG-123)`（URL 可从 `linear issue get ENG-123 --fields url --json` 获取）。
+- 引用其他 Issue 时写成完整 Markdown 链接 `[ENG-123](https://linear.app/<workspace>/issue/ENG-123)`，URL 的取法见 `linear guide markdown`。
 - 下载托管附件用 `linear download <url> -o <path> --json`；CLI 仅向 HTTPS `*.linear.app` 域发送鉴权头，跨站重定向自动剥离。
 
 上传前先移除凭据与非必要个人数据。

@@ -48,4 +48,3 @@ Issue 描述、评论和文档正文使用 `+++` 折叠块，结论、阻塞与�
 - `--edit` 按 `git config --global core.editor` → `$EDITOR` → `$VISUAL` 解析并按 POSIX 引号拆分为 argv（支持 `code --wait`）；编辑前冻结当前令牌，编辑后经最终窄读检测并发修改。
 - 原始值保护始终字节精确比较。写后读回时，Issue `description`、Document／Project／Initiative `content` 与 Comment `body` 使用有方向 Markdown 等价比较，接受 Linear 已知改写：列表符号转 `*`、链接 URL 百分号编码、空行规范化与列表紧凑／松散切换，以及把写入的成员资料 URL（裸 URL 或任意文字的链接）改为 `@handle` 提及（反向或 handle 不同仍判为不一致）。
 - 导出的 Markdown 不是富文本无损备份；涉及成员提及或行内评论锚点时，下一次受保护编辑必须使用 `get --json` 最新读回的服务端值，详细保护规则见 `linear guide automation`。
-- Document 修改 `content` 会强制检查活动行内评论锚点，仅 `--allow-anchor-loss` 可放行（`--unprotected` 不跳过）。

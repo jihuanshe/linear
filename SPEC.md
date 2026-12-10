@@ -1,26 +1,10 @@
 # Linear CLI v2 契约规范
 
-本文件是 `jihuanshe/linear` v2（`contract: 2`，Go 重写版，见 [RFC #128](https://github.com/jihuanshe/linear/issues/128)）的冻结行为契约。v2 **不向后兼容** v1 契约，以 [conformance/](conformance/) 黑盒用例作为语言无关验收依据。
+本文件是 `jihuanshe/linear` 的冻结行为契约（`contract: 2`，见 [RFC #128](https://github.com/jihuanshe/linear/issues/128)）。
 
-## 1. 历史对照基线（Oracle）
+## 1. 适用范围
 
-v1 最终对照发行版锁定为 `0.0.1796669537-gb1ddffa`（提交 `b1ddffa17af53c722b91ffb3b2299163765b436f`，发布时间 `2026-12-07T18:53:47Z`）。以下摘要与该 Release 的 `sha256.sum` 及 GitHub Release 资产 digest 一致：
-
-| 资产文件名                                      | 大小（字节） | SHA-256                                                            |
-| ----------------------------------------------- | -----------: | ------------------------------------------------------------------ |
-| `install.sh`                                    |        7,830 | `8ce4ee42c6556ae63d9c649ff2d451ffde57502edb0e52eb03b4995f86fd8815` |
-| `linear-aarch64-apple-darwin.tar.xz`            |   25,657,764 | `dc4bf1c3d4fbbfe98ff8ad0f99438f1632a288593f1a4f6f9ba724e4cc8fc360` |
-| `linear-x86_64-apple-darwin.tar.xz`             |   27,793,596 | `947a29e850461a5d8892e39991bcd5c4defee7dbed39eb540f433a2b01f5f979` |
-| `linear-aarch64-unknown-linux-gnu.tar.xz`       |   28,774,636 | `30e56e8626f0f5d4daa7024b2b8a70a4f914d3da5191356e12b0d8c92be6ed7b` |
-| `linear-x86_64-unknown-linux-gnu.tar.xz`        |   29,979,148 | `8a251b7ca879b83e19b5412ae8db3c51b5d9c5f539c91f987fa058feb9408fd8` |
-| `linear-x86_64-pc-windows-msvc.zip`             |   41,805,260 | `cee0c2934cb262d1a0b1b4ae817354a8ccb8bdf1752985e360ec8cb8593d7408` |
-| `linear-self-update-aarch64-apple-darwin`       |  124,661,650 | `f36c0426986ee53cee75df42eaabe8739a4f66a8632b8382af822fca1588e3e0` |
-| `linear-self-update-x86_64-apple-darwin`        |  136,163,080 | `2c72c8066b958a79974fd369236989418af54cad45efefd058cee751d4b30174` |
-| `linear-self-update-aarch64-unknown-linux-gnu`  |  161,574,096 | `f8256349d077552999641786387168ea93af2cc35f9a25f3c00f7c7ca45bc6c6` |
-| `linear-self-update-x86_64-unknown-linux-gnu`   |  161,148,112 | `373261bc33f57673169a7cc3fa845671edc29956ec475196caa2530d4d25144f` |
-| `linear-self-update-x86_64-pc-windows-msvc.exe` |  136,372,610 | `b643a1408e4b42a9baf48b917ae54a3db7dae57beb4586fec1033428c303ac95` |
-
-`sha256.sum` 本身（1,133 字节）的 SHA-256 为 `9f96d10bc677ecfdb91dec3aa712e2eae8ece55ba91e28af2e02a44efd02294c`。
+契约只约束可观察行为：参数、stdin、环境变量和文件进，stdout、stderr、退出码、写入效果和 Linear 状态出。[conformance/](conformance/) 黑盒用例是语言无关的验收依据。`contract: 2` 的命令和机器输出不兼容 v1，第 2.12 节列出已移除的 v1 命令及替代路径；已保存的凭据文件与系统密钥环条目继续按第 7 节读取。
 
 ## 2. Canonical 命令表（45 个叶子）
 
@@ -475,16 +459,14 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 - 并发请求共用单次 OAuth 换票且共享调用方截止时刻 `end`；`query` 遇不含非空 `data` 的 HTTP 401，或仅含 `INPUT_ERROR` 的 HTTP 400 `Entity not found: User` 且单次 `viewer` 探测确认令牌被拒时，换票重试（最多 3 次）；被拒 `mutation` 不重发。
 - 双 `context` 生命周期：分离「拦截新派发（SIGINT / SIGTERM）」「等待在途回执」「退出时有界吊销退休与当前 OAuth 令牌（各 10s，不自动重试）」。
 
-## 8. 发行资产与切流边界
+## 8. 发行资产
 
-- Tag 格式为 `^0\.0\.(0|[1-9][0-9]*)-g[0-9a-f]{7}(-pre)?$`：滚动发布不带后缀；手动触发的预发布追加 `-pre` 并标记 GitHub prerelease（`--latest=false`）。`install.sh` 的版本校验与 `docs/setup.md` 的安装回执正则使用同一格式。
-- 发行资产从 v1 的 11 项缩减为 **6** 项核心文件（加各自 `.sha256`、`sha256.sum` 与 attestation）：
+- Tag 格式为 `^0\.0\.(0|[1-9][0-9]*)-g[0-9a-f]{7}(-pre)?$`：滚动发布不带后缀；手动触发的预发布追加 `-pre` 并标记 GitHub prerelease（`--latest=false`）。`install.sh` 的版本校验使用同一格式。
+- 发行资产为 **6** 项核心文件（加各自 `.sha256`、`sha256.sum` 与 attestation）：
   - `install.sh`
   - `linear-aarch64-apple-darwin.tar.xz`
   - `linear-x86_64-apple-darwin.tar.xz`
   - `linear-aarch64-unknown-linux-gnu.tar.xz`
   - `linear-x86_64-unknown-linux-gnu.tar.xz`
   - `linear-x86_64-pc-windows-msvc.zip`
-- **v2 停止发布 5 个 `linear-self-update-*` 裸二进制**，防止存量 v1 用户执行 `linear update` 静默跨越破坏性契约。
 - `install.sh` 支持 `--version <tag>` 与 `LINEAR_VERSION=<tag>`（仅覆盖 Linux x86_64 / aarch64 与 Darwin arm64；Darwin x86_64 与 Windows 通过 `mise` 或归档安装）。
-- 下游自动化写脚本在 `latest` 切流前必须通过 `linear version --json` 检查 `contract == 2`。

@@ -7,7 +7,15 @@ mise use -g "github:jihuanshe/linear[minimum_release_age=0s]@latest"
 linear --version
 ```
 
-需要可复现安装时，把 `latest` 换成 [GitHub Releases](https://github.com/jihuanshe/linear/releases/latest) 中的确切版本。升级使用 `mise up github:jihuanshe/linear` 或下文的 `install.sh`（见 [README 的更新与钉版本章节](../README.md#更新与钉版本)）。
+mise 选择匹配 macOS、Linux 或 Windows 的预编译静态二进制，运行时无需外部解释器。`minimum_release_age=0s` 只为本工具跳过 mise 对新 GitHub Release 的默认 24 小时等待。CLI 没有自更新命令，升级、钉版本与回滚都由 mise 或下文的 `install.sh` 负责：
+
+```bash
+mise up github:jihuanshe/linear                                  # 升级到最新 Release
+mise exec "github:jihuanshe/linear@<tag>" -- linear --version    # 单次运行指定版本
+LINEAR_VERSION="<tag>" bash install.sh --strict                   # 安装指定版本或预发布版
+```
+
+需要可复现安装时，把 `latest` 换成 [GitHub Releases](https://github.com/jihuanshe/linear/releases) 中的确切版本。要让某台机器始终跟随最新发布，把全局 mise 配置中的条目写成 `"github:jihuanshe/linear" = { version = "latest", minimum_release_age = "0s" }`。
 
 ### Orb setup
 
@@ -53,7 +61,7 @@ linear auth whoami --json
 
 CLI 按以下顺序选择凭据：
 
-1. 环境变量 `LINEAR_API_KEY`（值原样作为 `Authorization` 请求头；OAuth access token 写作 `Bearer <token>`，见 [README 的「给 AI 配置独立身份」](../README.md#给-ai-配置独立身份)）；
+1. 环境变量 `LINEAR_API_KEY`（值原样作为 `Authorization` 请求头；OAuth access token 写作 `Bearer <token>`）；
 2. `--workspace` 指定的已保存凭据；
 3. 配置 `workspace` 指定的已保存凭据；
 4. 已保存凭据中的默认工作区；
@@ -62,6 +70,17 @@ CLI 按以下顺序选择凭据：
 `LINEAR_API_KEY` 不能与 `--workspace` 同用。已保存的登录凭据优先于 client credentials，即使环境中同时存在 client id／secret。显式选择的工作区不存在、已保存凭据损坏或密钥环读取失败时直接报错，不切换到 app 身份。每次切换工作区都运行 `auth whoami --json`，核对 `organization.id` 和 `organization.urlKey`。
 
 本地存在凭据但没有有效默认工作区时，用 `--workspace` 或 `linear auth default <workspace>` 选择身份。
+
+### 给 AI 配置独立身份
+
+让 AI Agent 以独立的 Linear 应用身份（`actor=app`）读写，名称和图标就是它在 Issue、评论和文档里显示的身份。工作区管理员一次性创建应用：
+
+1. 打开 Linear 的 Settings > API，在 OAuth Applications 中新建应用。
+2. Callback URL 必填但本流程不用，可填 `http://localhost`；不勾选 Public，不启用 Webhook。
+3. 打开 Client credentials，保存后记下 Client ID 和 Client secret。
+4. 令牌默认只能访问公开团队；需要私有团队时，在应用详情页调整团队访问范围。
+
+运行环境用密钥管理器注入 `LINEAR_CLIENT_ID` 和 `LINEAR_CLIENT_SECRET` 并移除 `LINEAR_API_KEY`，先运行 `linear auth whoami --json`，确认输出 `"app": true`、应用名称和预期的 `organization.urlKey`，再读写目标工作区。
 
 Client credentials 要求 Linear OAuth 应用开启 Client credentials，身份为 `actor=app`。在没有已保存登录凭据的运行环境中，通过密钥管理器注入 `LINEAR_CLIENT_ID` 和 `LINEAR_CLIENT_SECRET` 后直接运行命令，无需 `auth login`。选中此模式后，两者缺一或为空时报错。`LINEAR_CLIENT_SCOPE` 默认 `read`，可设为逗号分隔的 scope（如 `read,write`）；同一应用、工作区的进程应保持 scope 一致，改变 scope 会使已有应用令牌失效。App 身份读取 Initiative 还需要 `initiative:read`，`read` 不包含它。读取因 scope 不足被拒时，错误码为 `AuthError`，建议指向 `LINEAR_CLIENT_SCOPE`。
 
@@ -124,11 +143,10 @@ issue_create_assign_self = "never"
 
 ## 运行时开关
 
-| 变量                      | 作用                                                       |
-| ------------------------- | ---------------------------------------------------------- |
-| `LINEAR_GRAPHQL_ENDPOINT` | 使用受控 GraphQL 代理；仍需核对身份                        |
-| `LINEAR_DEBUG=1`          | 在 stderr 输出底层错误与调试信息                           |
-| `LINEAR_KEYRING_BACKEND`  | 显式覆盖密钥环后端（如 `disabled` 用于禁止读取系统密钥环） |
-| `NO_COLOR=1`              | 禁止颜色与终端样式                                         |
+| 变量                      | 作用                                |
+| ------------------------- | ----------------------------------- |
+| `LINEAR_GRAPHQL_ENDPOINT` | 使用受控 GraphQL 代理；仍需核对身份 |
+| `LINEAR_DEBUG=1`          | 在 stderr 输出底层错误与调试信息    |
+| `NO_COLOR=1`              | 禁止颜色与终端样式                  |
 
 `--json`（`-j`）、`--jsonl`、`--quiet` 是全局输出选项，命令是否支持以 `usage --json` 的 `outputModes` 为准；其他选项查看 `linear <command> --help`。无人值守输出、依据比较和写入效果见 `linear guide automation`。

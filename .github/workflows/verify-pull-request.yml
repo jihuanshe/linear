@@ -115,7 +115,7 @@ jobs:
           mise exec -- prek validate-config prek.toml
           mise run lint:markdown
           mise run lint:copy
-          bash -n install.sh .agents/setup .agents/resume
+          for script in install.sh .agents/setup .agents/resume; do bash -n "$script"; done
 
       - name: Check checkout left clean
         run: |
