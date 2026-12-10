@@ -253,3 +253,45 @@ func TestUploadSlotAloneIsNotAppliedWhenPutNeverDispatched(t *testing.T) {
 		t.Fatalf("PUT requests = %d, want 0", n)
 	}
 }
+
+// TestUploadSlotFailureIsNotAFileEffect asserts a failed presigned-slot step
+// never reports a file write: whether Linear confirmed the slot but its fields
+// failed, or the slot outcome is unknown, `upload` and `issue attach <file>`
+// send no PUT or attachment, report effect none, and keep the slot state in
+// error.details.
+func TestUploadSlotFailureIsNotAFileEffect(t *testing.T) {
+	for _, sc := range []struct {
+		name, slotResp, slot string
+	}{
+		{"slot created, fields failed", `{"data":{"fileUpload":{"success":true,"uploadFile":null}},"errors":[{"message":"uploadFile failed","path":["fileUpload","uploadFile"]}]}`, "created"},
+		{"slot outcome unknown", `{"data":null,"errors":[{"message":"assetUrl failed","path":["fileUpload","uploadFile","assetUrl"]}]}`, "unknown"},
+	} {
+		var puts, attaches atomic.Int32
+		serveLinear(t, func(w http.ResponseWriter, r *http.Request, req gqlRequest) {
+			switch {
+			case r.Method == http.MethodPut:
+				puts.Add(1)
+			case strings.Contains(req.Query, "fileUpload"):
+				_, _ = w.Write([]byte(sc.slotResp))
+			case strings.Contains(req.Query, "attachmentCreate"):
+				attaches.Add(1)
+				w.WriteHeader(500)
+			default:
+				_, _ = w.Write([]byte(issueSnapJSON(testIssueUUID, "ENG-1", "d", 0)))
+			}
+		})
+		fp := writeTemp(t, "f.txt", "abc")
+		for _, args := range [][]string{
+			{"upload", fp, "--json"},
+			{"issue", "attach", "ENG-1", fp, "--json"},
+		} {
+			rc, out, _ := runCLI("", args...)
+			if rc != 1 || !strings.Contains(out, `"effect":"none"`) || !strings.Contains(out, `"GraphQLError"`) || !strings.Contains(out, `"slot":"`+sc.slot+`"`) {
+				t.Errorf("%s %v: rc=%d stdout=%s, want GraphQLError/none exit 1 with slot %q", sc.name, args[0], rc, out, sc.slot)
+			}
+		}
+		if puts.Load() != 0 || attaches.Load() != 0 {
+			t.Errorf("%s: PUT=%d attachmentCreate=%d, want 0", sc.name, puts.Load(), attaches.Load())
+		}
+	}
+}

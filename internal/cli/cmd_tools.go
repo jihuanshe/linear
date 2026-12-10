@@ -582,13 +582,23 @@ func performFileUpload(
 			} `json:"headers"`
 		} `json:"uploadFile"`
 	}
-	// A slot only prepares the upload; the file is written by the PUT below,
-	// so the slot's own `applied` is reported as `slot`, not as the effect.
+	// A slot only prepares the upload; the file is written by the PUT below.
+	// Until the PUT is dispatched the file effect stays none, and the slot's
+	// own outcome (applied or unknown) is reported as details.slot.
 	prevEffect := rt.effect
-	if err := mutate(rt, client, fileUploadMutation, vars, "fileUpload", "Upload slot creation", &slot); err != nil {
-		return nil, err
-	}
+	err := mutate(rt, client, fileUploadMutation, vars, "fileUpload", "Upload slot creation", &slot)
 	rt.effect = prevEffect
+	if err != nil {
+		ce := clierr.As(err)
+		slotState := map[clierr.Effect]string{clierr.EffectApplied: "created", clierr.EffectUnknown: "unknown"}[ce.Effect]
+		if slotState == "" {
+			return nil, ce
+		}
+		if ce.Code == clierr.VerificationError {
+			ce.Code = clierr.GraphQLError
+		}
+		return nil, ce.WithEffect(clierr.EffectNone).WithDetails(map[string]any{"slot": slotState})
+	}
 	uf := slot.UploadFile
 	if uf == nil || uf.UploadURL == "" || uf.AssetURL == "" {
 		return nil, clierr.New(clierr.GraphQLError, "Upload response missing uploadUrl or assetUrl.", "").
