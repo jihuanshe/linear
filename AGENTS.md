@@ -74,7 +74,7 @@
    git diff --check
    ```
 
-pre-commit hook 检查暂存文件的 `gofmt`、dprint 格式化、Markdown 结构、中英文排版。`verify-pull-request.yml` 同时执行 Go 竞态测试与五平台交叉编译、文档与 harness 测试、Linux 与 Windows 上的 conformance（`conformance/cases/` 全部用例）、Linux Secret Service 密钥环集成测试与 Windows Credential Manager（`wincred`）集成测试；`ship-main.yml` 发布前通过 `workflow_call` 对合并后的提交复跑同一套检查。
+pre-commit hook 检查暂存文件的 `gofmt`、dprint 格式化、Markdown 结构、中英文排版。`verify-pull-request.yml` 同时执行 Go 竞态测试与五平台交叉编译、文档与 harness 测试、conformance（`conformance/cases/` 全部用例）、Linux Secret Service 密钥环集成测试与 Windows Credential Manager（`wincred`）集成测试；`ship-main.yml` 发布前通过 `workflow_call` 对合并后的提交复跑同一套检查。
 
 本仓是 `schpet/linear-cli` 的 GitHub fork。`gh repo clone` 会把 `upstream` 记为 gh 的默认仓库（`remote.upstream.gh-resolved=base`），不带 `-R` 的 `gh pr`、`gh issue` 会读写上游仓库。gh 命令一律带 `-R jihuanshe/linear`，或者 clone 后先运行 `gh repo set-default jihuanshe/linear`。
 

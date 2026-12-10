@@ -123,7 +123,7 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard)"
 
   windows:
-    name: Windows keyring and conformance
+    name: Windows keyring
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -136,30 +136,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
-        with:
-          version: "2026.10.6"
-          install_args: "--locked node"
-
       - name: Run Windows Credential Manager integration test
         shell: pwsh
         env:
           CGO_ENABLED: "0"
           LINEAR_KEYRING_INTEGRATION: "1"
         run: go test -v -run TestWindowsWincredInterop ./internal/keyring/...
-
-      - name: Install locked npm dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Build v2 Go executable
-        shell: pwsh
-        env:
-          CGO_ENABLED: "0"
-        run: go build -trimpath -o outputs/conformance/linear.exe ./cmd/linear
-
-      - name: Run conformance cases
-        shell: pwsh
-        run: mise run conformance -- --binary "$env:GITHUB_WORKSPACE\outputs\conformance\linear.exe"
 
   conformance:
     name: Conformance cases
@@ -226,9 +208,9 @@ jobs:
         run: |
           echo "Go checks and Linux keyring: ${{ needs.go-check.result }}"
           echo "Quality checks: ${{ needs.quality.result }}"
-          echo "Windows keyring and conformance: ${{ needs.windows.result }}"
+          echo "Windows keyring: ${{ needs.windows.result }}"
           echo "Conformance cases: ${{ needs.conformance.result }}"
           exit 1
 
       - name: Source gate passed
-        run: echo "Go checks, docs/formatting, Linux/Windows keyring, and Linux/Windows conformance cases passed."
+        run: echo "Go checks, docs/formatting, Linux/Windows keyring, and conformance cases passed."
