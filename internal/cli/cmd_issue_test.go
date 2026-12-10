@@ -91,3 +91,40 @@ func TestIssueBatchUpdateSharesOneOAuthToken(t *testing.T) {
 		t.Fatalf("expected 1 token exchange and 1 revocation for the batch, got issued=%d revoked=%d", issued.Load(), revoked.Load())
 	}
 }
+
+// TestExpectComparesIDsAndEmptyForNull pins the unified --expect contract:
+// references compare by ID, a missing reference is "", and --expect-field
+// only takes a field name checked against --base-file.
+func TestExpectComparesIDsAndEmptyForNull(t *testing.T) {
+	const stateID = "0d000000-0000-4000-8000-000000000001"
+	var muts atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		if strings.Contains(req.Query, "mutation ") {
+			muts.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"New","priority":0,"updatedAt":"x"}}}}`))
+			return
+		}
+		title := "T"
+		if muts.Load() > 0 {
+			title = "New"
+		}
+		_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"` + title + `","priority":0,"updatedAt":"x","assignee":null,"state":{"id":"` + stateID + `","name":"Backlog","type":"backlog"},"team":{"id":"0c000000-0000-4000-8000-000000000001","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+	})
+
+	for _, tc := range []struct {
+		args []string
+		rc   int
+	}{
+		{[]string{"--expect", "state=Backlog"}, 6},
+		{[]string{"--expect", "team=ENG"}, 6},
+		{[]string{"--expect", "assignee=null"}, 6},
+		{[]string{"--expect-field", "state=" + stateID}, 2},
+		{[]string{"--expect", "state=" + stateID, "--expect", "assignee="}, 0},
+	} {
+		muts.Store(0)
+		args := append([]string{"issue", "update", "ENG-1", "--title", "New", "--json"}, tc.args...)
+		if rc, out, _ := runCLI("", args...); rc != tc.rc {
+			t.Errorf("%v: rc=%d, want %d; stdout=%s", tc.args, rc, tc.rc, out)
+		}
+	}
+}

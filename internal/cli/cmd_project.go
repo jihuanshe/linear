@@ -580,8 +580,8 @@ type ProjectUpdateCmd struct {
 	RemoveLabel     []string `name:"remove-label" help:"Remove project label(s) incrementally (repeatable)."`
 	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
-	Expect          []string `name:"expect" help:"Expected discrete field value (<field>=<value>; repeatable)."`
-	ExpectField     []string `name:"expect-field" help:"Verify field matches --base-file (<field>) or explicit value (<field>=<value>)."`
+	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
+	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
 	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (keeps domain guards)."`
 }
 
@@ -654,7 +654,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	expectMap, expectBaseFields, err := splitExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
+	expectMap, expectBaseFields, err := parseExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
 	if err != nil {
 		return err
 	}

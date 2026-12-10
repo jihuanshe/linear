@@ -271,31 +271,33 @@ func checkArchivedWritable(kind string, archivedAt *string, trashed *bool) error
 	return nil
 }
 
-func splitExpectFlags(expects []string, expectFields []string, hasBase bool) (map[string]string, []string, error) {
-	pairs := append([]string(nil), expects...)
-	var bareFields []string
-	for _, ef := range expectFields {
-		ef = strings.TrimSpace(ef)
-		if ef == "" {
-			return nil, nil, clierr.Validation("`--expect-field` cannot be empty.", "")
-		}
-		if strings.Contains(ef, "=") {
-			pairs = append(pairs, ef)
-		} else {
-			if !hasBase {
-				return nil, nil, clierr.Validation(
-					fmt.Sprintf("`--expect-field %s` requires `--base-file`.", ef),
-					"Pass `--base-file <path>` to compare against a saved snapshot, or use `--expect <field>=<value>`.",
-				)
-			}
-			bareFields = append(bareFields, ef)
-		}
-	}
-	parsed, err := basis.ParseFieldPairs("--expect", pairs)
+// parseExpectFlags parses `--expect field=value` pairs and bare
+// `--expect-field field` names; the latter are compared against --base-file.
+func parseExpectFlags(expects, expectFields []string, hasBase bool) (map[string]string, []string, error) {
+	parsed, err := basis.ParseFieldPairs("--expect", expects)
 	if err != nil {
 		return nil, nil, err
 	}
-	return parsed, bareFields, nil
+	fields := make([]string, 0, len(expectFields))
+	for _, ef := range expectFields {
+		ef = strings.TrimSpace(ef)
+		switch {
+		case ef == "":
+			return nil, nil, clierr.Validation("`--expect-field` cannot be empty.", "")
+		case strings.Contains(ef, "="):
+			return nil, nil, clierr.Validation(
+				fmt.Sprintf("`--expect-field` takes a field name, got %q.", ef),
+				"Use `--expect <field>=<value>` to assert an explicit value.",
+			)
+		case !hasBase:
+			return nil, nil, clierr.Validation(
+				fmt.Sprintf("`--expect-field %s` requires `--base-file`.", ef),
+				"Pass `--base-file <path>` to compare against a saved snapshot, or use `--expect <field>=<value>`.",
+			)
+		}
+		fields = append(fields, ef)
+	}
+	return parsed, fields, nil
 }
 
 func checkBaseExpectFields(baseDoc *basis.BaseDocument, fields []string, lookup func(string) (string, bool)) error {

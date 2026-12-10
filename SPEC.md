@@ -428,6 +428,12 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 | Initiative（8 字段） | `description`、`content`                                                  | `content`                                                         | —                                                                                       | `name`、`status`、`targetDate`、`color`、`icon`、`owner`（6 项）                                                                                |
 | Document（4 字段）   | `content`（另受 `--allow-anchor-loss` 锚点守卫）                          | `content`（仍受 `--allow-anchor-loss` 锚点守卫）                  | —                                                                                       | `title`、`icon`、`project`（3 项）                                                                                                              |
 
+离散字段的写前条件在五个实体上语义一致：
+
+- `--expect <field>=<value>`（可重复）对照最终窄读的当前值；引用字段（如 `state`、`team`、`assignee`、`project`、`parent`、`milestone`、`cycle`、`status`、`lead`、`owner`）一律按 ID 比较，值为空写 `""`（如 `--expect assignee=`）；`priority` 另接受 `none|urgent|high|medium|low`。
+- `--expect-field <field>`（可重复）只接字段名，必须配 `--base-file`，比较该字段在快照中的值（引用取 `id`）与当前值；带 `=` 的写法以退出码 `2` 拒绝。
+- 不一致时返回 `ConflictError`（退出码 `6`），不派发 mutation。
+
 ### 6.2 写前最终窄读、写后读回与领域守卫
 
 - 最终窄读：只要初读之后跨过按名 lookup、外部编辑器、文件上传、Document 锚点分页或跨团队兼容性检查，派发 mutation 前必须执行一次最终窄读以检测并发漂移；无中间步骤的纯单字段写可合并为 1 次读。

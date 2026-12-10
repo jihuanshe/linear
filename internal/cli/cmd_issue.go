@@ -624,8 +624,8 @@ type IssueUpdateCmd struct {
 
 	IfMatch       []string `name:"if-match" help:"Opaque observed-value token: field=token (e.g. description=v2:...)."`
 	BaseFile      string   `name:"base-file" help:"v2 get --json snapshot file path or '-' (stdin)."`
-	Expect        []string `name:"expect" help:"Assert current discrete field value: field=value."`
-	ExpectField   []string `name:"expect-field" help:"Assert discrete field matches --base-file."`
+	Expect        []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
+	ExpectField   []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
 	Unprotected   bool     `name:"unprotected" help:"Skip observed-value guards (keeps domain checks)."`
 	IncludeValues bool     `name:"include-values" help:"Include written values in change summary."`
 }
@@ -899,7 +899,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if err != nil {
 		return err
 	}
-	expectMap, err := basis.ParseFieldPairs("--expect", c.Expect)
+	expectMap, expectFields, err := parseExpectFlags(c.Expect, c.ExpectField, hasBaseFile)
 	if err != nil {
 		return err
 	}
@@ -908,9 +908,6 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			"`--unprotected` cannot be combined with `--if-match`, `--base-file`, `--expect`, or `--expect-field`.",
 			"Remove `--unprotected` to enforce observed-value checks.",
 		)
-	}
-	if len(c.ExpectField) > 0 && !hasBaseFile {
-		return clierr.Validation("`--expect-field` requires `--base-file`.", "")
 	}
 	if hasBaseFile && len(ifMatchMap) > 0 {
 		for field := range ifMatchMap {
@@ -1238,7 +1235,21 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			)
 		}
 	}
-	if err := verifyExpectFlags(snap, expectMap); err != nil {
+	issueLookup := func(f string) (string, bool) { return discreteIssueFieldString(&snap.Record, f) }
+	if p, ok := expectMap["priority"]; ok {
+		if n, err := parsePriority(p); err == nil {
+			expectMap["priority"] = strconv.Itoa(n)
+		}
+	}
+	if err := checkExpectValues(expectMap, issueLookup); err != nil {
+		return err
+	}
+	for i, f := range expectFields {
+		if f == "milestone" {
+			expectFields[i] = "projectMilestone"
+		}
+	}
+	if err := checkBaseExpectFields(baseDoc, expectFields, issueLookup); err != nil {
 		return err
 	}
 	if baseDoc != nil {
@@ -1252,7 +1263,6 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		if hasMilestone && !hasProject {
 			checkFields = append(checkFields, "project")
 		}
-		checkFields = append(checkFields, c.ExpectField...)
 		if err := verifyBaseFields(snap, baseDoc, checkFields); err != nil {
 			return err
 		}
@@ -1749,32 +1759,9 @@ func matchesExpectedIssueField(r *issueRecord, key string, want any) bool {
 	return false
 }
 
-func verifyExpectFlags(snap *issueSnapshot, expects map[string]string) error {
-	var conflicts []string
-	for field, want := range expects {
-		actual, ok := discreteIssueFieldString(&snap.Record, field)
-		if !ok {
-			return clierr.Validation(fmt.Sprintf("Unsupported `--expect` field %q for Issue.", field), "")
-		}
-		if field == "priority" {
-			if p, err := parsePriority(want); err == nil {
-				want = strconv.Itoa(p)
-			}
-		}
-		if actual != want {
-			conflicts = append(conflicts, field)
-		}
-	}
-	if len(conflicts) > 0 {
-		slices.Sort(conflicts)
-		return clierr.Conflict(
-			fmt.Sprintf("Expected field value mismatch on: %s.", strings.Join(conflicts, ", ")),
-			"Re-read the issue with `--json` and update `--expect` values.",
-		).WithDetails(map[string]any{"fields": conflicts})
-	}
-	return nil
-}
-
+// discreteIssueFieldString returns a discrete field as compared by --expect and
+// --expect-field: references by ID, absent values as "". The base-file key of
+// `milestone` is `projectMilestone`, so both names are accepted.
 func discreteIssueFieldString(r *issueRecord, field string) (string, bool) {
 	switch field {
 	case "title":
@@ -1783,52 +1770,43 @@ func discreteIssueFieldString(r *issueRecord, field string) (string, bool) {
 		return strconv.Itoa(r.Priority), true
 	case "estimate":
 		if r.Estimate == nil {
-			return "null", true
+			return "", true
 		}
 		return strconv.Itoa(*r.Estimate), true
 	case "dueDate":
-		if r.DueDate == nil {
-			return "null", true
-		}
-		return *r.DueDate, true
+		return strPtrVal(r.DueDate), true
 	case "state":
-		if r.State == nil {
-			return "null", true
+		if r.State != nil {
+			return r.State.ID, true
 		}
-		return r.State.Name, true
 	case "team":
-		if r.Team == nil {
-			return "null", true
+		if r.Team != nil {
+			return r.Team.ID, true
 		}
-		return r.Team.Key, true
 	case "assignee":
-		if r.Assignee == nil {
-			return "null", true
+		if r.Assignee != nil {
+			return r.Assignee.ID, true
 		}
-		return r.Assignee.ID, true
 	case "project":
-		if r.Project == nil {
-			return "null", true
+		if r.Project != nil {
+			return r.Project.ID, true
 		}
-		return r.Project.ID, true
 	case "parent":
-		if r.Parent == nil {
-			return "null", true
+		if r.Parent != nil {
+			return r.Parent.ID, true
 		}
-		return r.Parent.Identifier, true
-	case "milestone":
-		if r.ProjectMilestone == nil {
-			return "null", true
+	case "milestone", "projectMilestone":
+		if r.ProjectMilestone != nil {
+			return r.ProjectMilestone.ID, true
 		}
-		return r.ProjectMilestone.ID, true
 	case "cycle":
-		if r.Cycle == nil {
-			return "null", true
+		if r.Cycle != nil {
+			return r.Cycle.ID, true
 		}
-		return r.Cycle.ID, true
 	default:
 		return "", false
 	}
+	return "", true
 }
 
 func verifyBaseFields(snap *issueSnapshot, baseDoc *basis.BaseDocument, fields []string) error {
