@@ -127,6 +127,7 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 	}
 	data := r.Data.(map[string]any)
 	switch {
+	case rt.Root.Quiet && r.Effect == clierr.EffectNone:
 	case rt.Root.Quiet:
 		_, err = fmt.Fprintln(rt.Stdout, data["identifier"])
 	case r.Effect == clierr.EffectNone:

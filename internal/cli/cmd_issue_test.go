@@ -791,3 +791,34 @@ func TestIssueExpectReportsUnknownFieldFirstAndAllConflicts(t *testing.T) {
 		t.Fatalf("rc=%d stdout=%s, want 6 naming priority and title", rc, out)
 	}
 }
+
+// TestIssueUpdateQuietPrintsNothingWithoutChanges asserts `-q` stdout lists
+// only issues that were actually written: an unchanged single or batch update
+// prints nothing and sends no mutation.
+func TestIssueUpdateQuietPrintsNothingWithoutChanges(t *testing.T) {
+	var muts atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		if strings.Contains(req.Query, "mutation ") {
+			muts.Add(1)
+			w.WriteHeader(500)
+			return
+		}
+		id, ident := testIssueUUID, "ENG-1"
+		if req.Variables["id"] == "ENG-2" {
+			id, ident = "20000000-0000-4000-8000-000000000002", "ENG-2"
+		}
+		_, _ = w.Write([]byte(issueSnapJSON(id, ident, "d", 2)))
+	})
+	for _, args := range [][]string{
+		{"issue", "update", "ENG-1", "--priority", "2", "-q"},
+		{"issue", "update", "ENG-1", "ENG-2", "--priority", "2", "-q"},
+	} {
+		rc, out, errOut := runCLI("", args...)
+		if rc != 0 || out != "" {
+			t.Errorf("%v: rc=%d stdout=%q stderr=%q, want 0 and empty stdout", args, rc, out, errOut)
+		}
+	}
+	if n := muts.Load(); n != 0 {
+		t.Fatalf("mutations = %d, want 0", n)
+	}
+}
