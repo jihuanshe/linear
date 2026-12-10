@@ -2,8 +2,10 @@ package cli
 
 import (
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -32,5 +34,60 @@ func TestIssueReplaceOldChecksDescriptionAgainstBaseFile(t *testing.T) {
 	}
 	if !strings.Contains(out, `"ConflictError"`) || !strings.Contains(out, `"description"`) {
 		t.Fatalf("expected ConflictError on description, got %s", out)
+	}
+}
+
+// TestIssueBatchUpdateSharesOneOAuthToken asserts a multi-ID update exchanges
+// one client_credentials token for the whole batch and revokes it once.
+func TestIssueBatchUpdateSharesOneOAuthToken(t *testing.T) {
+	var issued, revoked atomic.Int32
+	var mu sync.Mutex
+	priority := map[string]int{"ENG-1": 0, "ENG-2": 0}
+	uuidOf := map[string]string{"ENG-1": "20000000-0000-4000-8000-000000000001", "ENG-2": "20000000-0000-4000-8000-000000000002"}
+	keyOf := func(id string) string {
+		for k, u := range uuidOf {
+			if id == u || id == k {
+				return k
+			}
+		}
+		return id
+	}
+	serveLinear(t, func(w http.ResponseWriter, r *http.Request, req gqlRequest) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/oauth/token":
+			issued.Add(1)
+			_, _ = w.Write([]byte(`{"access_token":"tok` + strconv.Itoa(int(issued.Load())) + `","token_type":"Bearer","expires_in":3600}`))
+		case r.URL.Path == "/oauth/revoke":
+			revoked.Add(1)
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case strings.Contains(req.Query, "mutation UpdateIssue"):
+			k := keyOf(req.Variables["id"].(string))
+			priority[k] = int(req.Variables["input"].(map[string]any)["priority"].(float64))
+			_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + uuidOf[k] + `","identifier":"` + k + `","title":"T","priority":` + strconv.Itoa(priority[k]) + `,"updatedAt":"2026-01-01T00:00:01Z"}}}}`))
+		default:
+			k := keyOf(req.Variables["id"].(string))
+			_, _ = w.Write([]byte(issueSnapJSON(uuidOf[k], k, "d", priority[k])))
+		}
+	})
+	t.Setenv("LINEAR_API_KEY", "")
+	_ = os.Unsetenv("LINEAR_API_KEY")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	t.Setenv("LINEAR_CLIENT_ID", "cid")
+	t.Setenv("LINEAR_CLIENT_SECRET", "csec")
+	t.Setenv("LINEAR_CLIENT_SCOPE", "read,write")
+
+	rc, out, errOut := runCLI("", "issue", "update", "ENG-1", "ENG-2", "--priority", "1", "--jsonl")
+	if rc != 0 {
+		t.Fatalf("batch update rc=%d stdout=%s stderr=%s", rc, out, errOut)
+	}
+	if got := strings.Count(out, `"status":"completed"`); got != 2 {
+		t.Fatalf("expected 2 completed receipts, got %d: %s", got, out)
+	}
+	if issued.Load() != 1 || revoked.Load() != 1 {
+		t.Fatalf("expected 1 token exchange and 1 revocation for the batch, got issued=%d revoked=%d", issued.Load(), revoked.Load())
 	}
 }

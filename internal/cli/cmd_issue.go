@@ -789,6 +789,8 @@ func (c *IssueUpdateCmd) executeOne(rt *Runtime, id string) (map[string]any, cli
 	subRT.effect = clierr.EffectNone
 	subRT.Fields = nil
 	err := c.runSingleStandard(&subRT, id)
+	// Share the resolved credential and client with later IDs and with Run's revocation.
+	rt.principal, rt.client = subRT.principal, subRT.client
 	if err != nil {
 		return nil, subRT.effect, err
 	}
