@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,7 +39,7 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
 	docs := map[string]string{
 		"rateLimitQuery":           rateLimitQuery,
 		"whoamiQuery":              whoamiQuery,
-		"issueGetQuery":            issueGetQuery,
+		"issueGetQuery":            issueGetQuery(nil),
 		"issueUpdateMutation":      issueUpdateMutation,
 		"issueSearchQuery":         issueSearchQuery,
 		"issueCreateMutation":      issueCreateMutation,
@@ -116,7 +117,6 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
     labels(first: 100) { nodes { id } pageInfo { hasNextPage endCursor } }
   }
 }`,
-		"introspection": schemautil.IntrospectionQuery,
 	}
 
 	// Also auto-scan every non-template inline raw GraphQL literal in internal/cli/*.go.
@@ -167,8 +167,8 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
 }
 
 // TestCanonicalLeafCountAndMetadataParity asserts SPEC.md section 2:
-// exact 45 total leaves (44 excluding `usage`), 1:1 parity with
-// canonicalCapabilities, and zero `<domain> usage` subcommands.
+// exact 45 total leaves (44 excluding `usage`), valid `outputs` tags on every
+// leaf, and zero `<domain> usage` subcommands.
 func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	root := &Root{}
 	p, err := kong.New(root, kong.Name("linear"))
@@ -187,22 +187,28 @@ func TestCanonicalLeafCountAndMetadataParity(t *testing.T) {
 	if len(publicLeaves) != 44 {
 		t.Fatalf("expected 44 leaves excluding usage, got %d", len(publicLeaves))
 	}
-	liveSet := make(map[string]bool, len(allLeaves))
 	for _, lf := range allLeaves {
-		cp := strField(lf, "path")
-		liveSet[cp] = true
-		if cp != "linear usage" && strings.HasSuffix(cp, " usage") {
+		if cp := strField(lf, "path"); cp != "linear usage" && strings.HasSuffix(cp, " usage") {
 			t.Errorf("unexpected domain-level usage subcommand: %s", cp)
 		}
-		if _, ok := canonicalCapabilities[cp]; !ok {
-			t.Errorf("live leaf %q missing from canonicalCapabilities", cp)
+	}
+	// Every leaf declares its output modes on its Kong command field.
+	var checkLeaves func(n *kong.Node)
+	checkLeaves = func(n *kong.Node) {
+		if subs := visibleSubcommands(n); len(subs) > 0 || n.Type != kong.CommandNode {
+			for _, ch := range n.Children {
+				checkLeaves(ch)
+			}
+			return
+		}
+		modes := leafCapability(n).OutputModes
+		for _, m := range modes {
+			if !slices.Contains([]string{"text", "json", "jsonl", "raw", "quiet"}, m) {
+				t.Errorf("%s: invalid output mode %q in `outputs` tag", nodePath(n), m)
+			}
 		}
 	}
-	for cp := range canonicalCapabilities {
-		if !liveSet[cp] {
-			t.Errorf("canonicalCapabilities entry %q does not exist in live Kong tree", cp)
-		}
-	}
+	checkLeaves(p.Model.Node)
 
 	// Verify `linear usage --summary --json` reports 44 leaves and examples.
 	var out, errBuf bytes.Buffer
@@ -266,12 +272,10 @@ func TestOfflineCommandsNeverLoadConfig(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"schema", "Issue", "--search", "Priority"},
-		{"schema", "Issue", "--live"},
 		{"schema", "--limit", "5"},
 		{"schema", ""},
 		{"schema", "--search", ""},
 		{"schema", "--search="},
-		{"schema", "Issue", "--unauthenticated"},
 	} {
 		var out, errBuf bytes.Buffer
 		if rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
@@ -596,5 +600,290 @@ func TestIssueUpdateVariablesAndFinalNarrowRead(t *testing.T) {
 	}
 	if readCount.Load() != 2 {
 		t.Fatalf("expected initial read + final narrow read = 2, got %d", readCount.Load())
+	}
+}
+
+func TestBundledGuidesMatchLiveCommandTree(t *testing.T) {
+	root := &Root{}
+	p, err := kong.New(root, kong.Name("linear"))
+	if err != nil {
+		t.Fatalf("kong.New: %v", err)
+	}
+	guides, err := loadBundledGuides()
+	if err != nil {
+		t.Fatalf("loadBundledGuides: %v", err)
+	}
+	if len(guides) != 5 {
+		t.Fatalf("expected 5 bundled guides, got %d", len(guides))
+	}
+	byName := map[string]bool{}
+	for _, g := range guides {
+		byName[g.Name] = true
+		if len(g.Commands) == 0 {
+			t.Errorf("guide %q has empty commands list", g.Name)
+		}
+		for _, cmd := range g.Commands {
+			if _, _, err := buildUsageDoc(p.Model.Node, strings.Fields(cmd), true); err != nil {
+				t.Errorf("guide %q references unknown command %q: %v", g.Name, cmd, err)
+			}
+		}
+	}
+	guideRefRe := regexp.MustCompile("`linear guide ([a-z0-9-]+)`")
+	for _, g := range guides {
+		for _, m := range guideRefRe.FindAllStringSubmatch(g.Body, -1) {
+			if !byName[m[1]] {
+				t.Errorf("guide %q references missing guide %q", g.Name, m[1])
+			}
+		}
+	}
+}
+
+func TestBareRootAndDomainTextNavigation(t *testing.T) {
+	for _, args := range [][]string{{}, {"issue"}, {"issue", "comment"}, {"project"}, {"schema"}} {
+		var out, errBuf bytes.Buffer
+		rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+		if rc != 0 {
+			t.Errorf("Run(%v) = %d, want 0; stderr=%s", args, rc, errBuf.String())
+		}
+		if strings.TrimSpace(out.String()) == "" {
+			t.Errorf("Run(%v) produced empty stdout", args)
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("Run(%v) unexpected stderr: %s", args, errBuf.String())
+		}
+	}
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"issue", "typo"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 2 || errBuf.Len() == 0 {
+		t.Fatalf("expected exit 2 with stderr for typo, got rc=%d stderr=%q", rc, errBuf.String())
+	}
+}
+
+func TestSpillPreservesExistingDirPermissions(t *testing.T) {
+	base := t.TempDir()
+	shared := filepath.Join(base, "shared")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(shared, 0o755)
+
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"version", "--json", "--spill", shared}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 0 {
+		t.Fatalf("spill existing dir rc=%d stderr=%s", rc, errBuf.String())
+	}
+	info, err := os.Stat(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Fatalf("existing spill dir mode changed to %o, want 0755", info.Mode().Perm())
+	}
+	var sum struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	finfo, err := os.Stat(sum.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finfo.Mode().Perm() != 0o600 {
+		t.Fatalf("spill file mode = %o, want 0600", finfo.Mode().Perm())
+	}
+
+	// Brand-new spill directory is created as 0700.
+	fresh := filepath.Join(base, "fresh")
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"version", "--json", "--spill", fresh}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 0 {
+		t.Fatalf("spill fresh dir rc=%d stderr=%s", rc, errBuf.String())
+	}
+	freshInfo, err := os.Stat(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freshInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("fresh spill dir mode = %o, want 0700", freshInfo.Mode().Perm())
+	}
+}
+
+func TestTrailingJSONGarbageRejected(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	for _, args := range [][]string{
+		{"api", "{ viewer { id } }", "--vars", "{} broken"},
+		{"api", "{ viewer { id } }", "--vars", "{} {}"},
+		{"issue", "list", "--filter", "{} broken", "--json"},
+	} {
+		var out, errBuf bytes.Buffer
+		rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+		if rc != 2 {
+			t.Errorf("Run(%v) rc=%d, want 2; stdout=%s", args, rc, out.String())
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests, got %d", hits.Load())
+	}
+}
+
+func TestOAuthMutationPlainText401ReturnsAuthError(t *testing.T) {
+	var mutCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok1","token_type":"Bearer","expires_in":3600}`))
+		case "/oauth/revoke":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true}`))
+		default:
+			mutCount.Add(1)
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("Unauthorized"))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "")
+	_ = os.Unsetenv("LINEAR_API_KEY")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	t.Setenv("LINEAR_CLIENT_ID", "cid")
+	t.Setenv("LINEAR_CLIENT_SECRET", "csec")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"api", `mutation { issueDelete(id: "x") { success } }`, "--unprotected"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	if rc != 4 || mutCount.Load() != 1 {
+		t.Fatalf("expected rc=4 mut=1, got rc=%d mut=%d stdout=%s stderr=%s", rc, mutCount.Load(), out.String(), errBuf.String())
+	}
+	var env struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil || env.OK || env.Error.Code != "AuthError" {
+		t.Fatalf("expected JSON AuthError envelope, got %s", out.String())
+	}
+}
+
+func TestEntityMetaKeepsEmptyOrganizationName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"","urlKey":"k"},"issue":{"id":"20000000-0000-4000-8000-000000000001","identifier":"ENG-1","title":"T","priority":0,"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	var out, errBuf bytes.Buffer
+	if rc := Run([]string{"issue", "get", "ENG-1", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 0 {
+		t.Fatalf("rc=%d stderr=%s", rc, errBuf.String())
+	}
+	var env struct {
+		Meta struct {
+			Organization map[string]any `json:"organization"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if name, ok := env.Meta.Organization["name"]; !ok || name != "" {
+		t.Fatalf(`meta.organization must keep "name":"", got %s`, out.String())
+	}
+}
+
+func TestDomainGetIncludeRendersTextSectionsAndNewMutationsValidate(t *testing.T) {
+	schema, err := schemautil.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range issueConnections {
+		if _, errs := gqlparser.LoadQuery(schema, c.continuationQuery()); len(errs) > 0 {
+			t.Errorf("issue.%s continuation query failed schema validation: %v", c.field, errs)
+		}
+	}
+	for name, q := range map[string]string{
+		"projectAddLabel":    projectAddLabelMutation,
+		"projectRemoveLabel": projectRemoveLabelMutation,
+	} {
+		if _, errs := gqlparser.LoadQuery(schema, q); len(errs) > 0 {
+			t.Errorf("%s failed schema validation: %v", name, errs)
+		}
+	}
+	if !strings.Contains(buildIssueSelection(map[string]bool{"history": true}), "includeArchived: true") {
+		t.Fatal("history query must pass includeArchived: true")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(body.Query, "GetProject"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"o1","name":"K","urlKey":"k"},"project":{"id":"p1","slugId":"ps1","name":"Proj","description":"d","content":"c","url":"u","status":{"id":"s1","name":"Active","type":"started"},"teams":{"nodes":[{"id":"t1","key":"ENG","name":"TeamOne"}],"pageInfo":{"hasNextPage":true,"endCursor":"tc1"}},"projectUpdates":{"nodes":[{"id":"u1","body":"ProjUpd","health":"onTrack","createdAt":"2026-01-01","user":{"displayName":"alice"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}},"issues":{"nodes":[{"id":"i1","identifier":"ENG-7","title":"ProjIssue","state":{"name":"Todo","type":"unstarted"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}},"labels":{"nodes":[{"id":"l1","name":"ProjLabel","color":"#fff"}],"pageInfo":{"hasNextPage":false,"endCursor":null}},"projectMilestones":{"nodes":[{"id":"m1","name":"ProjMile","status":"next","targetDate":"2026-02-01"}],"pageInfo":{"hasNextPage":false,"endCursor":null}},"documents":{"nodes":[{"id":"d1","slugId":"ds1","title":"ProjDoc","updatedAt":"2026-01-01"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		case strings.Contains(body.Query, "Cont") && strings.Contains(body.Query, "teams("):
+			_, _ = w.Write([]byte(`{"data":{"project":{"teams":{"nodes":[{"id":"t2","key":"OPS","name":"TeamTwo"}],"pageInfo":{"hasNextPage":false,"endCursor":"tc2"}}}}}`))
+		case strings.Contains(body.Query, "GetInitiative"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"o1","name":"K","urlKey":"k"},"initiative":{"id":"in1","slugId":"is1","name":"Init","status":"Active","description":"d","content":"c","url":"u","projects":{"nodes":[{"id":"p1","slugId":"ps1","name":"InitProj","status":{"name":"Active","type":"started"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}},"initiativeUpdates":{"nodes":[{"id":"iu1","body":"InitUpd","health":"onTrack","createdAt":"2026-01-01","user":{"displayName":"bob"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}},"documents":{"nodes":[{"id":"d2","slugId":"ds2","title":"InitDoc","updatedAt":"2026-01-01"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		case strings.Contains(body.Query, "GetDocument"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"o1","name":"K","urlKey":"k"},"document":{"id":"d1","slugId":"ds1","title":"Doc","content":"c","url":"u","updatedAt":"2026-01-01","comments":{"nodes":[{"id":"c1","body":"DocComment","createdAt":"2026-01-01","resolvedAt":null,"user":{"displayName":"eve"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	checkContains := func(args []string, wants ...string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+		if rc != 0 {
+			t.Fatalf("%v rc=%d stderr=%s", args, rc, errBuf.String())
+		}
+		for _, w := range wants {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("%v output missing %q:\n%s", args, w, out.String())
+			}
+		}
+	}
+	checkContains([]string{"project", "get", "p1", "--full"}, "TeamOne", "TeamTwo", "ProjUpd", "ENG-7", "ProjLabel", "ProjMile", "ProjDoc")
+	checkContains([]string{"initiative", "get", "in1", "--full"}, "InitProj", "InitUpd", "InitDoc")
+	checkContains([]string{"document", "get", "d1", "--full"}, "DocComment")
+}
+
+func TestInvalidIssueCreateAssignSelfEnvRejectedBeforeRequests(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+	t.Setenv("LINEAR_ISSUE_CREATE_ASSIGN_SELF", "invalid-val")
+
+	var out, errBuf bytes.Buffer
+	if rc := Run([]string{"issue", "list", "--limit", "1", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
+		t.Fatalf("expected rc=2 with invalid LINEAR_ISSUE_CREATE_ASSIGN_SELF, got %d stdout=%s", rc, out.String())
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("expected no requests before rejecting the environment value, got %d", n)
 	}
 }

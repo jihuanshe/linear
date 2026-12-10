@@ -15,9 +15,9 @@ import (
 )
 
 type InitiativeCmd struct {
-	List   InitiativeListCmd   `cmd:"" help:"List initiatives."`
-	Get    InitiativeGetCmd    `cmd:"" help:"Get a single initiative by ID or slug."`
-	Update InitiativeUpdateCmd `cmd:"" help:"Update an initiative with observed-value protection."`
+	List   InitiativeListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List initiatives."`
+	Get    InitiativeGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single initiative by ID or slug."`
+	Update InitiativeUpdateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update an initiative with observed-value protection."`
 }
 
 type InitiativeListCmd struct {
@@ -57,9 +57,6 @@ const initiativeListQuery = `query ListInitiatives($first: Int, $after: String, 
 }`
 
 func (c *InitiativeListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -131,9 +128,6 @@ type InitiativeGetCmd struct {
 }
 
 func (c *InitiativeGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	inc, err := parseIncludeSet(c.Include, c.Full, initiativeIncludeAllowed)
 	if err != nil {
 		return err
@@ -204,7 +198,7 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 		{"documents", "documents", "id slugId title url updatedAt"},
 	} {
 		if inc[sub.key] {
-			if err := paginateSubConnection(rt.InflightCtx, client, "initiative", iid, sub.field, sub.sel, initObj); err != nil {
+			if err := paginateSubConnection(rt.InflightCtx, client, "initiative", iid, sub.field, subConnectionQuery("initiative", sub.field, sub.sel), initObj); err != nil {
 				return err
 			}
 		}
@@ -345,8 +339,8 @@ type InitiativeUpdateCmd struct {
 	ClearOwner      bool     `name:"clear-owner" help:"Clear owner."`
 	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
-	Expect          []string `name:"expect" help:"Expected discrete field value (<field>=<value>; repeatable)."`
-	ExpectField     []string `name:"expect-field" help:"Verify field matches --base-file (<field>) or explicit value (<field>=<value>)."`
+	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
+	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
 	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (keeps domain guards)."`
 }
 
@@ -358,9 +352,6 @@ const initiativeUpdateMutation = `mutation UpdateInitiative($id: String!, $input
 }`
 
 func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasName := rt.flagSet("name")
 	hasDesc := rt.flagSet("description")
 	hasDescFile := rt.flagSet("description-file")
@@ -388,7 +379,7 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	expectMap, expectBaseFields, err := splitExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
+	expectMap, expectBaseFields, err := parseExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
 	if err != nil {
 		return err
 	}
@@ -485,50 +476,37 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		if err = checkExpectValues(expectMap, initLookup); err != nil {
 			return err
 		}
-		if err = checkBaseExpectFields(baseDoc, expectBaseFields, initLookup); err != nil {
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, initLookup, snap.Raw); err != nil {
 			return err
 		}
 	}
 	if err := validateAllowedIfMatch(ifMatchMap, "description", "content"); err != nil {
 		return err
 	}
+	descChange := textUntouched
 	if wantDesc {
-		_, dPres := snap.Raw["description"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, c.Unprotected); err != nil {
-			return err
-		}
-	} else if _, hasTok := ifMatchMap["description"]; hasTok && !c.Unprotected {
-		_, dPres := snap.Raw["description"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, false); err != nil {
-			return err
-		}
+		descChange = textReplaced
 	}
-	if c.Edit && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if basis.TextToken(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content) != editTok {
-			return clierr.Conflict("Initiative `content` changed while editing.", "Re-run `--edit` against the latest content.").
-				WithDetails(map[string]any{"fields": []string{"content"}})
-		}
-	} else if wantCont {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected); err != nil {
-			return err
-		}
-	} else if _, hasTok := ifMatchMap["content"]; hasTok && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-			return err
-		}
+	_, dPres := snap.Raw["description"]
+	if err := guardTextField(snap.Org.ID, "Initiative", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, c.Unprotected, descChange); err != nil {
+		return err
+	}
+	_, cPres := snap.Raw["content"]
+	contChange := textUntouched
+	switch {
+	case c.Edit || hasRepOld:
+		contChange = textDerived
+	case wantCont:
+		contChange = textReplaced
+	}
+	if c.Edit && !c.Unprotected && basis.TextToken(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content) != editTok {
+		return clierr.Conflict("Initiative `content` changed while editing.", "Re-run `--edit` against the latest content.").
+			WithDetails(map[string]any{"fields": []string{"content"}})
+	}
+	if err := guardTextField(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected, contChange); err != nil {
+		return err
 	}
 	if hasRepOld {
-		if baseDoc != nil && !c.Unprotected {
-			if _, hasTok := ifMatchMap["content"]; !hasTok {
-				_, cPres := snap.Raw["content"]
-				if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-					return err
-				}
-			}
-		}
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
@@ -604,33 +582,16 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if len(input) == 0 {
 		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", nil, snap.ID, fmt.Sprintf("No changes for initiative %s.", snap.Name))
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     initiativeUpdateMutation,
-		Variables: map[string]any{"id": snap.ID, "input": input},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Initiative map[string]any `json:"initiative"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, initiativeUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "initiativeUpdate", "Initiative update", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		InitiativeUpdate *struct {
-			Success    bool           `json:"success"`
-			Initiative map[string]any `json:"initiative"`
-		} `json:"initiativeUpdate"`
+	if strField(rcpt.Initiative, "id") == "" {
+		return receiptMismatch("Initiative update")
 	}
-	if err := raw.DecodeData(&mData); err != nil || mData.InitiativeUpdate == nil || !mData.InitiativeUpdate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Initiative update receipt was not confirmed.", "Inspect the initiative before retrying.").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if len(raw.Errors) > 0 || mData.InitiativeUpdate.Initiative == nil || strField(mData.InitiativeUpdate.Initiative, "id") == "" {
-		return clierr.New(clierr.VerificationError, "Initiative updated, but receipt payload was incomplete.", "").WithEffect(clierr.EffectApplied)
-	}
-	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
 		after, err := fetchInitiativeSnapshot(ctx, client, snap.ID)
 		if err != nil {
 			return "unavailable", nil
@@ -673,5 +634,5 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		}
 		return "verified", nil
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, mData.InitiativeUpdate.Initiative, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated initiative %s.", strField(mData.InitiativeUpdate.Initiative, "name")))
+	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Initiative, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated initiative %s.", strField(rcpt.Initiative, "name")))
 }

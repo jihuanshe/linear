@@ -17,9 +17,9 @@ var projectURLRe = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/project
 // FavoriteCmd unifies v1's separate `issue favorite` and `project favorite`
 // domains into 3 leaves (`list`, `add`, `remove`).
 type FavoriteCmd struct {
-	List   FavoriteListCmd   `cmd:"" help:"List favorites (includes createdAt)."`
-	Add    FavoriteAddCmd    `cmd:"" help:"Add one or more issues/projects to favorites (idempotent)."`
-	Remove FavoriteRemoveCmd `cmd:"" help:"Remove one or more issues/projects from favorites (idempotent)."`
+	List   FavoriteListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List favorites (includes createdAt)."`
+	Add    FavoriteAddCmd    `cmd:"" outputs:"text,json,jsonl,quiet" writes:"true" help:"Add one or more issues/projects to favorites (idempotent)."`
+	Remove FavoriteRemoveCmd `cmd:"" outputs:"text,json,jsonl,quiet" writes:"true" help:"Remove one or more issues/projects from favorites (idempotent)."`
 }
 
 func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]map[string]any, PageInfo, error) {
@@ -140,9 +140,6 @@ type FavoriteListCmd struct {
 }
 
 func (c *FavoriteListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	ft, err := validateFavoriteType(c.Type)
 	if err != nil {
 		return err
@@ -194,9 +191,6 @@ type FavoriteAddCmd struct {
 }
 
 func (c *FavoriteAddCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	ft, err := validateFavoriteType(c.Type)
 	if err != nil {
 		return err
@@ -232,35 +226,27 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		if c.Folder == "" || parentFolderID != "" {
 			return parentFolderID, false, nil
 		}
-		raw, err := client.Do(rt.InflightCtx, graphql.Request{
-			Query:     `mutation CreateFavFolder($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id folderName } } }`,
-			Variables: map[string]any{"input": map[string]any{"folderName": c.Folder}},
-		})
-		if err != nil {
-			ce := clierr.As(err)
-			rt.recordEffect(ce.Effect)
-			return "", false, ce
-		}
-		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			return "", false, mutationErrorWithoutData(rt, raw)
-		}
 		var fd struct {
-			FavoriteCreate *struct {
-				Success  bool           `json:"success"`
-				Favorite map[string]any `json:"favorite"`
-			} `json:"favoriteCreate"`
+			Favorite map[string]any `json:"favorite"`
 		}
-		if len(raw.Errors) > 0 || raw.DecodeData(&fd) != nil || fd.FavoriteCreate == nil || !fd.FavoriteCreate.Success || strField(fd.FavoriteCreate.Favorite, "id") == "" {
-			rt.recordEffect(clierr.EffectUnknown)
-			return "", false, clierr.New(clierr.GraphQLError, "Failed to confirm favorite folder creation.", "").WithEffect(clierr.EffectUnknown)
+		if err := mutate(rt, client, `mutation CreateFavFolder($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id folderName } } }`,
+			map[string]any{"input": map[string]any{"folderName": c.Folder}}, "favoriteCreate", "Favorite folder creation", &fd); err != nil {
+			if clierr.As(err).Effect == clierr.EffectApplied {
+				// The folder exists but its ID is unconfirmed: stop before
+				// a later target creates a second one.
+				return "", false, stopBatch{err}
+			}
+			return "", false, err
 		}
-		parentFolderID = strField(fd.FavoriteCreate.Favorite, "id")
+		if strField(fd.Favorite, "id") == "" {
+			return "", false, stopBatch{receiptMismatch("Favorite folder creation")}
+		}
+		parentFolderID = strField(fd.Favorite, "id")
 		existing = append(existing, map[string]any{"id": parentFolderID, "type": "folder", "folderName": c.Folder})
-		rt.recordEffect(clierr.EffectApplied)
 		return parentFolderID, true, nil
 	}
 
-	doOne := func(rawTarget string) (map[string]any, clierr.Effect, error) {
+	doOne := func(rawTarget string) (any, clierr.Effect, error) {
 		target, err := resolveFavoriteTarget(rt.InflightCtx, client, rawTarget, ft)
 		if err != nil {
 			return nil, clierr.EffectNone, err
@@ -299,33 +285,17 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		if folderID != "" {
 			inp["parentId"] = folderID
 		}
-		raw, err := client.Do(rt.InflightCtx, graphql.Request{
-			Query:     `mutation AddFavorite($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id type url createdAt issue { id identifier } project { id slugId name } parent { id folderName } } } }`,
-			Variables: map[string]any{"input": inp},
-		})
-		if err != nil {
+		var md struct {
+			Favorite map[string]any `json:"favorite"`
+		}
+		if err := mutate(rt, client, `mutation AddFavorite($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id type url createdAt issue { id identifier } project { id slugId name } parent { id folderName } } } }`,
+			map[string]any{"input": inp}, "favoriteCreate", "Favorite creation", &md); err != nil {
 			ce := clierr.As(err)
 			merged := clierr.MergeEffect(ce.Effect, itemBaseEff)
 			return nil, merged, ce.WithEffect(merged)
 		}
-		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			mErr := mutationErrorWithoutData(rt, raw)
-			ce := clierr.As(mErr)
-			merged := clierr.MergeEffect(ce.Effect, itemBaseEff)
-			return nil, merged, ce.WithEffect(merged)
-		}
-		var md struct {
-			FavoriteCreate *struct {
-				Success  bool           `json:"success"`
-				Favorite map[string]any `json:"favorite"`
-			} `json:"favoriteCreate"`
-		}
-		if len(raw.Errors) > 0 || raw.DecodeData(&md) != nil || md.FavoriteCreate == nil || !md.FavoriteCreate.Success {
-			merged := clierr.MergeEffect(clierr.EffectUnknown, itemBaseEff)
-			return nil, merged, clierr.New(clierr.GraphQLError, "Favorite creation was not confirmed.", "").WithEffect(merged)
-		}
-		existing = append(existing, md.FavoriteCreate.Favorite)
-		return md.FavoriteCreate.Favorite, clierr.EffectApplied, nil
+		existing = append(existing, md.Favorite)
+		return md.Favorite, clierr.EffectApplied, nil
 	}
 
 	return runFavoriteTargets(rt, c.Targets, "Added favorite", doOne)
@@ -337,9 +307,6 @@ type FavoriteRemoveCmd struct {
 }
 
 func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	ft, err := validateFavoriteType(c.Type)
 	if err != nil {
 		return err
@@ -353,7 +320,7 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 		return err
 	}
 
-	doOne := func(rawTarget string) (map[string]any, clierr.Effect, error) {
+	doOne := func(rawTarget string) (any, clierr.Effect, error) {
 		target, err := resolveFavoriteTarget(rt.InflightCtx, client, rawTarget, ft)
 		if err != nil {
 			return nil, clierr.EffectNone, err
@@ -373,25 +340,9 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 			return map[string]any{"removed": false, "target": target.ID, "type": target.Kind}, clierr.EffectNone, nil
 		}
 		favID := strField(existing[matchIdx], "id")
-		raw, err := client.Do(rt.InflightCtx, graphql.Request{
-			Query:     `mutation RemoveFavorite($id: String!) { favoriteDelete(id: $id) { success entityId } }`,
-			Variables: map[string]any{"id": favID},
-		})
-		if err != nil {
-			ce := clierr.As(err)
-			return nil, ce.Effect, ce
-		}
-		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			mErr := mutationErrorWithoutData(rt, raw)
-			return nil, clierr.As(mErr).Effect, mErr
-		}
-		var md struct {
-			FavoriteDelete *struct {
-				Success bool `json:"success"`
-			} `json:"favoriteDelete"`
-		}
-		if err := raw.DecodeData(&md); err != nil || md.FavoriteDelete == nil || !md.FavoriteDelete.Success {
-			return nil, clierr.EffectUnknown, clierr.New(clierr.GraphQLError, "Favorite removal was not confirmed.", "").WithEffect(clierr.EffectUnknown)
+		if err := mutate(rt, client, `mutation RemoveFavorite($id: String!) { favoriteDelete(id: $id) { success entityId } }`,
+			map[string]any{"id": favID}, "favoriteDelete", "Favorite removal", nil); err != nil {
+			return nil, clierr.As(err).Effect, err
 		}
 		existing = append(existing[:matchIdx], existing[matchIdx+1:]...)
 		return map[string]any{"id": favID, "removed": true, "target": target.ID, "type": target.Kind}, clierr.EffectApplied, nil
@@ -400,76 +351,23 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 	return runFavoriteTargets(rt, c.Targets, "Removed favorite", doOne)
 }
 
-func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(string) (map[string]any, clierr.Effect, error)) error {
-	if len(targets) == 1 && !rt.Root.JSONL {
-		data, eff, err := doOne(targets[0])
-		rt.recordEffect(eff)
-		if err != nil {
-			return err
-		}
-		if rt.Root.JSON {
-			return emitReceipt(rt, writeReceipt{Effect: eff, Data: data})
-		}
-		if !rt.Root.Quiet {
-			_, _ = fmt.Fprintf(rt.Stdout, "%s: %s (%s)\n", verb, targets[0], eff)
-		}
-		return nil
+// runFavoriteTargets prints a single target's receipt directly and streams
+// several targets (or any --jsonl run) through runTargets.
+func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(string) (any, clierr.Effect, error)) error {
+	textLine := func(t string, eff clierr.Effect) string { return fmt.Sprintf("%s: %s (%s)", verb, t, eff) }
+	if len(targets) > 1 || rt.Root.JSONL {
+		return runTargets(rt, targets, doOne, textLine)
 	}
-	machine := rt.Root.JSON || rt.Root.JSONL
-	var anyOK, anyFail bool
-	var firstErr *clierr.Error
-	for i, t := range targets {
-		if rt.DispatchCtx.Err() != nil {
-			for _, rem := range targets[i:] {
-				if machine {
-					_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
-				}
-			}
-			break
-		}
-		data, eff, err := doOne(t)
-		rt.recordEffect(eff)
-		if err != nil {
-			ce := clierr.As(err)
-			ce.Effect = clierr.MergeEffect(ce.Effect, eff)
-			if firstErr == nil {
-				firstErr = ce
-			}
-			ep := ce.Envelope().Error
-			if ce.Effect == clierr.EffectUnknown {
-				if machine {
-					_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "unknown", Effect: clierr.EffectUnknown, Error: &ep})
-					for _, rem := range targets[i+1:] {
-						_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
-					}
-				}
-				return &rawExitError{code: 7}
-			}
-			anyFail = true
-			if machine {
-				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "failed", Effect: ce.Effect, Error: &ep})
-			} else {
-				_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, ce.Message)
-			}
-			continue
-		}
-		anyOK = true
-		if machine {
-			if wErr := emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "completed", Effect: eff, Data: data}); wErr != nil {
-				return wErr
-			}
-		} else if !rt.Root.Quiet {
-			_, _ = fmt.Fprintf(rt.Stdout, "%s: %s (%s)\n", verb, t, eff)
-		}
+	data, eff, err := doOne(targets[0])
+	rt.recordEffect(eff)
+	if err != nil {
+		return err
 	}
-	if anyFail {
-		if anyOK || rt.effect == clierr.EffectApplied {
-			return &rawExitError{code: 8}
-		}
-		if machine {
-			return &rawExitError{code: firstErr.ExitCode()}
-		}
-		return firstErr
+	if rt.Root.JSON {
+		return emitReceipt(rt, writeReceipt{Effect: eff, Data: data})
+	}
+	if !rt.Root.Quiet {
+		_, _ = fmt.Fprintln(rt.Stdout, textLine(targets[0], eff))
 	}
 	return nil
 }

@@ -8,9 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jihuanshe/linear/internal/basis"
 	"github.com/jihuanshe/linear/internal/clierr"
@@ -19,259 +17,6 @@ import (
 	"github.com/jihuanshe/linear/internal/types"
 	"github.com/jihuanshe/linear/internal/ui"
 )
-
-// ---------------------------------------------------------------------------
-// issue create
-
-type IssueCreateCmd struct {
-	Team                 string   `name:"team" help:"Team key or UUID (defaults to configured team_key)."`
-	Title                string   `name:"title" required:"" help:"Issue title."`
-	Body                 string   `name:"body" help:"Issue description verbatim (never expands @file or -)."`
-	BodyFile             string   `name:"body-file" help:"Read issue description from file path or '-' (stdin)."`
-	Edit                 bool     `name:"edit" help:"Compose issue description in configured editor."`
-	Priority             string   `name:"priority" short:"p" help:"Priority (0-4 or none|urgent|high|medium|low)."`
-	Estimate             string   `name:"estimate" help:"Numeric estimate."`
-	DueDate              string   `name:"due-date" help:"Due date (YYYY-MM-DD)."`
-	State                string   `name:"state" help:"Workflow state UUID or name."`
-	Assignee             string   `name:"assignee" help:"Assignee UUID, email, displayName, name, or 'self'."`
-	Project              string   `name:"project" help:"Project UUID, slugId, or name."`
-	Parent               string   `name:"parent" help:"Parent issue UUID, identifier, or URL."`
-	Milestone            string   `name:"milestone" help:"Project milestone UUID or name."`
-	Cycle                string   `name:"cycle" help:"Cycle UUID, number, name, or 'active'."`
-	Label                []string `name:"label" help:"Attach label(s) by UUID or name."`
-	NoUseDefaultTemplate bool     `name:"no-use-default-template" help:"Do not apply the team's default issue template."`
-}
-
-type issueCreateInput struct {
-	TeamID             types.Optional[string]   `json:"teamId"`
-	Title              types.Optional[string]   `json:"title"`
-	Description        types.Optional[string]   `json:"description"`
-	Priority           types.Optional[int]      `json:"priority"`
-	Estimate           types.Optional[int]      `json:"estimate"`
-	DueDate            types.Optional[string]   `json:"dueDate"`
-	StateID            types.Optional[string]   `json:"stateId"`
-	AssigneeID         types.Optional[string]   `json:"assigneeId"`
-	ProjectID          types.Optional[string]   `json:"projectId"`
-	ParentID           types.Optional[string]   `json:"parentId"`
-	ProjectMilestoneID types.Optional[string]   `json:"projectMilestoneId"`
-	CycleID            types.Optional[string]   `json:"cycleId"`
-	LabelIDs           types.Optional[[]string] `json:"labelIds"`
-	UseDefaultTemplate types.Optional[bool]     `json:"useDefaultTemplate"`
-}
-
-const issueCreateMutation = `mutation CreateIssue($input: IssueCreateInput!) {
-  issueCreate(input: $input) {
-    success
-    issue {
-      id identifier title priority url updatedAt createdAt
-    }
-  }
-}`
-
-func (c *IssueCreateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
-	if strings.TrimSpace(c.Title) == "" {
-		return clierr.Validation("`--title` must not be empty.", "")
-	}
-	hasBody := rt.flagSet("body")
-	hasBodyFile := rt.flagSet("body-file")
-	hasPriority := rt.flagSet("priority")
-	hasEstimate := rt.flagSet("estimate")
-	hasDueDate := rt.flagSet("due-date")
-
-	if hasBodyFile && c.BodyFile == "-" {
-		if err := rt.StdinGuard.Claim("`--body-file -`"); err != nil {
-			return err
-		}
-	}
-	var inp issueCreateInput
-	inp.Title = types.Some(c.Title)
-	if hasPriority {
-		p, err := parsePriority(c.Priority)
-		if err != nil {
-			return err
-		}
-		inp.Priority = types.Some(p)
-	}
-	if hasEstimate {
-		est, err := strconv.Atoi(strings.TrimSpace(c.Estimate))
-		if err != nil {
-			return clierr.Validation(fmt.Sprintf("Invalid `--estimate` value %q: expected integer.", c.Estimate), "")
-		}
-		inp.Estimate = types.Some(est)
-	}
-	if hasDueDate {
-		if _, err := time.Parse("2006-01-02", c.DueDate); err != nil {
-			return clierr.Validation(fmt.Sprintf("Invalid `--due-date` %q: expected YYYY-MM-DD.", c.DueDate), "")
-		}
-		inp.DueDate = types.Some(c.DueDate)
-	}
-	if c.NoUseDefaultTemplate {
-		inp.UseDefaultTemplate = types.Some(false)
-	}
-	bodyText, hasDesc, err := readTextInput(rt, "body", hasBody, c.Body, hasBodyFile, c.BodyFile, c.Edit, "")
-	if err != nil {
-		return err
-	}
-	if hasDesc {
-		inp.Description = types.Some(bodyText)
-	}
-
-	for _, pair := range []struct {
-		flag string
-		val  string
-	}{
-		{"team", c.Team},
-		{"assignee", c.Assignee},
-		{"project", c.Project},
-		{"state", c.State},
-		{"parent", c.Parent},
-		{"milestone", c.Milestone},
-		{"cycle", c.Cycle},
-	} {
-		if rt.flagSet(pair.flag) && strings.TrimSpace(pair.val) == "" {
-			return clierr.Validation(fmt.Sprintf("`--%s` cannot be empty.", pair.flag), "Provide a non-empty value or omit the flag.")
-		}
-	}
-
-	cfg, err := rt.loadConfig()
-	if err != nil {
-		return err
-	}
-	teamRef := c.Team
-	if teamRef == "" {
-		teamRef = cfg.TeamKey
-	}
-	if teamRef == "" {
-		return clierr.Validation("Missing `--team`.", "Pass `--team <key|uuid>` or configure `team_key` in `.linear.toml`.")
-	}
-
-	client, err := rt.graphqlClient()
-	if err != nil {
-		return err
-	}
-	teamID, err := resolveTeamID(rt.InflightCtx, client, teamRef)
-	if err != nil {
-		return err
-	}
-	inp.TeamID = types.Some(teamID)
-
-	var projectID string
-	if c.Parent != "" {
-		ps, err := fetchIssueSnapshot(rt.InflightCtx, client, c.Parent)
-		if err != nil {
-			return err
-		}
-		inp.ParentID = types.Some(ps.Record.ID)
-		if c.Project == "" && ps.Record.Project != nil {
-			projectID = ps.Record.Project.ID
-			inp.ProjectID = types.Some(projectID)
-		}
-	}
-	if c.Project != "" {
-		pid, err := resolveProjectID(rt.InflightCtx, client, c.Project)
-		if err != nil {
-			return err
-		}
-		if err := verifyProjectTeamMembership(rt.InflightCtx, client, pid, teamID); err != nil {
-			return err
-		}
-		projectID = pid
-		inp.ProjectID = types.Some(pid)
-	} else if projectID != "" {
-		if err := verifyProjectTeamMembership(rt.InflightCtx, client, projectID, teamID); err != nil {
-			return err
-		}
-	}
-	if c.Milestone != "" {
-		if projectID == "" {
-			return clierr.Validation("`--milestone` requires `--project` (or a parent issue with a project).", "")
-		}
-		mid, err := resolveMilestoneID(rt.InflightCtx, client, projectID, c.Milestone)
-		if err != nil {
-			return err
-		}
-		inp.ProjectMilestoneID = types.Some(mid)
-	}
-	if c.State != "" {
-		sid, err := resolveStateID(rt.InflightCtx, client, teamID, c.State)
-		if err != nil {
-			return err
-		}
-		inp.StateID = types.Some(sid)
-	}
-	assigneeRef := c.Assignee
-	if assigneeRef == "" && cfg.IssueCreateAssignSelf == "always" {
-		assigneeRef = "self"
-	}
-	if assigneeRef != "" {
-		uid, err := resolveUserID(rt.InflightCtx, client, assigneeRef)
-		if err != nil {
-			return err
-		}
-		inp.AssigneeID = types.Some(uid)
-	}
-	if c.Cycle != "" {
-		cid, err := resolveCycleID(rt.InflightCtx, client, teamID, c.Cycle)
-		if err != nil {
-			return err
-		}
-		inp.CycleID = types.Some(cid)
-	}
-	if len(c.Label) > 0 {
-		lids, err := resolveLabelIDs(rt.InflightCtx, client, teamID, c.Label)
-		if err != nil {
-			return err
-		}
-		inp.LabelIDs = types.Some(lids)
-	}
-
-	inputMap, err := types.InputToMap(inp)
-	if err != nil {
-		return clierr.Wrap(clierr.InternalError, "Failed to encode IssueCreateInput.", "", err)
-	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     issueCreateMutation,
-		Variables: map[string]any{"input": inputMap},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
-	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
-	}
-	var mData struct {
-		IssueCreate *struct {
-			Success bool           `json:"success"`
-			Issue   map[string]any `json:"issue"`
-		} `json:"issueCreate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.IssueCreate == nil || !mData.IssueCreate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Issue creation receipt was not confirmed.", "Check Linear before retrying.").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.IssueCreate.Issue == nil || strField(mData.IssueCreate.Issue, "id") == "" || len(raw.Errors) > 0 {
-		msg := "Issue created, but receipt payload was incomplete."
-		if len(raw.Errors) > 0 {
-			msg = raw.Errors[0].Message
-		}
-		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
-	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.IssueCreate.Issue})
-	}
-	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(mData.IssueCreate.Issue, "identifier"))
-		return err
-	}
-	_, err = fmt.Fprintf(rt.Stdout, "Created %s: %s\n", strField(mData.IssueCreate.Issue, "identifier"), strField(mData.IssueCreate.Issue, "title"))
-	return err
-}
 
 // ---------------------------------------------------------------------------
 // issue delete
@@ -290,9 +35,6 @@ const issueDeleteMutation = `mutation DeleteIssue($id: String!, $permanentlyDele
 }`
 
 func (c *IssueDeleteCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if err := confirmDelete(rt, c.Yes, fmt.Sprintf("Delete issue %s?", c.ID)); err != nil {
 		return err
 	}
@@ -308,32 +50,17 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 	if c.Permanent {
 		vars["permanentlyDelete"] = true
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     issueDeleteMutation,
-		Variables: vars,
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var deleted struct {
+		Entity *struct {
+			ID string `json:"id"`
+		} `json:"entity"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, issueDeleteMutation, vars, "issueDelete", "Issue deletion", &deleted); err != nil {
+		return err
 	}
-	var mData struct {
-		IssueDelete *struct {
-			Success bool `json:"success"`
-			Entity  *struct {
-				ID string `json:"id"`
-			} `json:"entity"`
-		} `json:"issueDelete"`
+	if deleted.Entity != nil && deleted.Entity.ID != "" && !strings.EqualFold(deleted.Entity.ID, snap.Record.ID) {
+		return receiptMismatch("Issue deletion")
 	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.IssueDelete == nil || !mData.IssueDelete.Success ||
-		(mData.IssueDelete.Entity != nil && mData.IssueDelete.Entity.ID != "" && !strings.EqualFold(mData.IssueDelete.Entity.ID, snap.Record.ID)) {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Issue deletion was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	data := map[string]any{
 		"id":         snap.Record.ID,
 		"identifier": snap.Record.Identifier,
@@ -362,9 +89,6 @@ type IssueAttachCmd struct {
 }
 
 func (c *IssueAttachCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if u, err := url.Parse(c.Target); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		if u.Host == "" {
 			return clierr.Validation(fmt.Sprintf("Invalid URL %q: missing host.", c.Target), "")
@@ -401,7 +125,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	if err := checkIssueWritable(snap); err != nil {
+	if err := checkArchivedWritable("issue", snap.Record.ArchivedAt, snap.Record.Trashed); err != nil {
 		return err
 	}
 	uploaded, err := performFileUpload(rt, client, filename, contentType, fileBytes, c.Public)
@@ -420,35 +144,28 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	if c.Subtitle != "" {
 		attInp["subtitle"] = c.Subtitle
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query: `mutation AttachFile($input: AttachmentCreateInput!) {
+	var att struct {
+		Attachment map[string]any `json:"attachment"`
+	}
+	err = mutate(rt, client, `mutation AttachFile($input: AttachmentCreateInput!) {
   attachmentCreate(input: $input) {
     success
     attachment { id title subtitle url sourceType createdAt updatedAt }
   }
-}`,
-		Variables: map[string]any{"input": attInp},
-	})
+}`, map[string]any{"input": attInp}, "attachmentCreate", "Attachment creation", &att)
+	if err == nil && strField(att.Attachment, "id") == "" {
+		err = receiptMismatch("Attachment creation")
+	}
 	if err != nil {
+		// The upload itself already applied; keep the asset URL so callers can link it.
 		ce := clierr.As(err)
 		return ce.WithEffect(clierr.MergeEffect(ce.Effect, clierr.EffectApplied)).WithDetails(map[string]any{"assetUrl": uploaded.AssetURL})
 	}
-	var mData struct {
-		AttachmentCreate *struct {
-			Success    bool           `json:"success"`
-			Attachment map[string]any `json:"attachment"`
-		} `json:"attachmentCreate"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.AttachmentCreate == nil || !mData.AttachmentCreate.Success || strField(mData.AttachmentCreate.Attachment, "id") == "" {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "File uploaded, but attachment creation was not confirmed.", "Re-read issue attachments before linking the uploaded asset URL with `linear issue attach <id> <url>`.").
-			WithEffect(clierr.EffectUnknown).WithDetails(map[string]any{"assetUrl": uploaded.AssetURL})
-	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.AttachmentCreate.Attachment})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att.Attachment})
 	}
 	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(mData.AttachmentCreate.Attachment, "id"))
+		_, err = fmt.Fprintln(rt.Stdout, strField(att.Attachment, "id"))
 		return err
 	}
 	_, err = fmt.Fprintf(rt.Stdout, "Attached %s to %s (%s)\n", title, snap.Record.Identifier, uploaded.AssetURL)
@@ -478,10 +195,15 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	if err := checkIssueWritable(snap); err != nil {
+	if err := checkArchivedWritable("issue", snap.Record.ArchivedAt, snap.Record.Trashed); err != nil {
 		return err
 	}
-	var raw *graphql.RawResponse
+	query := `mutation LinkURL($issueId: String!, $url: String!, $title: String) { attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType createdAt updatedAt } } }`
+	field := "attachmentLinkURL"
+	vars := map[string]any{"issueId": snap.Record.ID, "url": c.Target}
+	if c.Title != "" {
+		vars["title"] = c.Title
+	}
 	if c.Subtitle != "" || meta != nil {
 		title := c.Title
 		if title == "" {
@@ -494,49 +216,20 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 		if meta != nil {
 			inp["metadata"] = meta
 		}
-		raw, err = client.Do(rt.InflightCtx, graphql.Request{
-			Query:     `mutation CreateAttachment($input: AttachmentCreateInput!) { attachmentCreate(input: $input) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt } } }`,
-			Variables: map[string]any{"input": inp},
-		})
-	} else {
-		vars := map[string]any{"issueId": snap.Record.ID, "url": c.Target}
-		if c.Title != "" {
-			vars["title"] = c.Title
-		}
-		raw, err = client.Do(rt.InflightCtx, graphql.Request{
-			Query:     `mutation LinkURL($issueId: String!, $url: String!, $title: String) { attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType createdAt updatedAt } } }`,
-			Variables: vars,
-		})
+		query = `mutation CreateAttachment($input: AttachmentCreateInput!) { attachmentCreate(input: $input) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt } } }`
+		field = "attachmentCreate"
+		vars = map[string]any{"input": inp}
 	}
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
-	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
-	}
-	var res map[string]*struct {
-		Success    bool           `json:"success"`
+	var linked struct {
 		Attachment map[string]any `json:"attachment"`
 	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&res) != nil {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Attachment link receipt was not confirmed.", "").WithEffect(clierr.EffectUnknown)
+	if err := mutate(rt, client, query, vars, field, "Attachment link", &linked); err != nil {
+		return err
 	}
-	var att map[string]any
-	confirmed := false
-	for _, p := range res {
-		if p != nil && p.Success && strField(p.Attachment, "id") != "" {
-			confirmed = true
-			att = p.Attachment
-		}
+	att := linked.Attachment
+	if strField(att, "id") == "" {
+		return receiptMismatch("Attachment link")
 	}
-	if !confirmed {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Attachment link receipt was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att})
 	}
@@ -552,11 +245,11 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 // issue comment (5 leaves: get, add, update, delete, resolve)
 
 type IssueCommentCmd struct {
-	Get     CommentGetCmd     `cmd:"" help:"Get a single comment with meta.hashes.body."`
-	Add     CommentAddCmd     `cmd:"" help:"Add a comment or thread reply to an issue."`
-	Update  CommentUpdateCmd  `cmd:"" help:"Update a comment body with write protection."`
-	Delete  CommentDeleteCmd  `cmd:"" help:"Delete a comment."`
-	Resolve CommentResolveCmd `cmd:"" help:"Resolve a root comment thread, or reopen it with --reopen."`
+	Get     CommentGetCmd     `cmd:"" outputs:"text,json,quiet" help:"Get a single comment with meta.hashes.body."`
+	Add     CommentAddCmd     `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Add a comment or thread reply to an issue."`
+	Update  CommentUpdateCmd  `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update a comment body with write protection."`
+	Delete  CommentDeleteCmd  `cmd:"" outputs:"text,json,quiet" writes:"true" interactive:"true" help:"Delete a comment."`
+	Resolve CommentResolveCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Resolve a root comment thread, or reopen it with --reopen."`
 }
 
 type commentSnap struct {
@@ -633,9 +326,6 @@ type CommentGetCmd struct {
 }
 
 func (c *CommentGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	client, err := rt.graphqlClient()
 	if err != nil {
 		return err
@@ -679,9 +369,6 @@ type CommentAddCmd struct {
 }
 
 func (c *CommentAddCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasBody := rt.flagSet("body")
 	hasBodyFile := rt.flagSet("body-file")
 	if hasBodyFile && c.BodyFile == "-" {
@@ -724,44 +411,23 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 	if c.QuotedText != "" {
 		inp["quotedText"] = c.QuotedText
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation AddComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id url createdAt updatedAt issue { id identifier } parent { id } } } }`,
-		Variables: map[string]any{"input": inp},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Comment map[string]any `json:"comment"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
-	}
-	var mData struct {
-		CommentCreate *struct {
-			Success bool           `json:"success"`
-			Comment map[string]any `json:"comment"`
-		} `json:"commentCreate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.CommentCreate == nil || !mData.CommentCreate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment creation receipt was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.CommentCreate.Comment == nil || strField(mData.CommentCreate.Comment, "id") == "" || len(raw.Errors) > 0 {
-		msg := "Comment created, but receipt lacked id."
-		if len(raw.Errors) > 0 {
-			msg = raw.Errors[0].Message
-		}
-		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
-	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentCreate.Comment})
-	}
-	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(mData.CommentCreate.Comment, "id"))
+	if err := mutate(rt, client, `mutation AddComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id url createdAt updatedAt issue { id identifier } parent { id } } } }`, map[string]any{"input": inp}, "commentCreate", "Comment creation", &rcpt); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Added comment %s on %s\n", strField(mData.CommentCreate.Comment, "id"), snap.Record.Identifier)
+	if strField(rcpt.Comment, "id") == "" {
+		return receiptMismatch("Comment creation")
+	}
+	if rt.Root.JSON {
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
+	}
+	if rt.Root.Quiet {
+		_, err = fmt.Fprintln(rt.Stdout, strField(rcpt.Comment, "id"))
+		return err
+	}
+	_, err = fmt.Fprintf(rt.Stdout, "Added comment %s on %s\n", strField(rcpt.Comment, "id"), snap.Record.Identifier)
 	return err
 }
 
@@ -778,23 +444,14 @@ type CommentUpdateCmd struct {
 }
 
 func (c *CommentUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasBody := rt.flagSet("body")
 	hasBodyFile := rt.flagSet("body-file")
 	hasRepOld := rt.flagSet("replace-old")
 	hasRepNew := rt.flagSet("replace-new")
 	hasBase := rt.flagSet("base-file")
 
-	if hasRepOld != hasRepNew {
-		return clierr.Validation("`--replace-old` and `--replace-new` must be specified together.", "")
-	}
-	if hasRepOld && c.ReplaceOld == "" {
-		return clierr.Validation("`--replace-old` must not be empty.", "")
-	}
-	if hasRepOld && (hasBody || hasBodyFile || c.Edit) {
-		return clierr.Validation("Cannot combine `--replace-old`/`--replace-new` with `--body`, `--body-file`, or `--edit`.", "")
+	if err := checkReplacePair(hasRepOld, hasRepNew, c.ReplaceOld, hasBody, hasBodyFile, c.Edit); err != nil {
+		return err
 	}
 	if !hasBody && !hasBodyFile && !c.Edit && !hasRepOld {
 		return clierr.Validation("Specify `--body`, `--body-file`, `--edit`, or `--replace-old`/`--replace-new`.", "")
@@ -803,13 +460,14 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	for field := range ifMatch {
-		if field != "body" {
-			return clierr.Validation(fmt.Sprintf("Unsupported `--if-match` field %q for Comment.", field), "Use `--if-match body=<token>`.")
-		}
+	if err := validateAllowedIfMatch(ifMatch, "body"); err != nil {
+		return err
 	}
-	if c.Unprotected && (len(ifMatch) > 0 || hasBase) {
-		return clierr.Validation("`--unprotected` cannot be combined with `--if-match` or `--base-file`.", "")
+	if hasBase && c.BaseFile == "" {
+		return clierr.Validation("`--base-file` cannot be empty.", "")
+	}
+	if err := checkGuardMutex(c.Unprotected, c.IfMatch, c.BaseFile, nil); err != nil {
+		return err
 	}
 	if hasBase && ifMatch["body"] != "" {
 		return clierr.Validation("Cannot combine `--if-match body=...` with `--base-file`.", "")
@@ -827,21 +485,9 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
-	var baseDoc *basis.BaseDocument
-	if hasBase {
-		var rawBase []byte
-		if c.BaseFile == "-" {
-			rawBase, err = rt.StdinGuard.Read("`--base-file -`")
-		} else {
-			rawBase, err = os.ReadFile(c.BaseFile)
-		}
-		if err != nil {
-			return clierr.Validation(fmt.Sprintf("Failed to read `--base-file`: %v", err), "")
-		}
-		baseDoc, err = basis.ParseBaseDocument(rawBase)
-		if err != nil {
-			return err
-		}
+	baseDoc, err := loadBaseFile(rt, c.BaseFile)
+	if err != nil {
+		return err
 	}
 	var desired string
 	if hasBody || hasBodyFile {
@@ -880,20 +526,13 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		if err := baseDoc.ValidateBinding(cs.Org.ID, cs.ID); err != nil {
 			return err
 		}
-		bv, ok, _ := baseDoc.Data.Decode("body")
-		if !ok {
-			return clierr.Validation("`--base-file` is missing `data.body`.", "")
-		}
-		cv, _, _ := cs.Fields.Decode("body")
-		if !types.SemanticEqual(bv, cv) {
-			return clierr.Conflict("Field \"body\" changed since `--base-file`.", "").WithDetails(map[string]any{"fields": []string{"body"}})
-		}
 	}
-	if tok := ifMatch["body"]; tok != "" {
-		curTok := basis.TextToken(cs.Org.ID, "Comment", cs.ID, "body", cs.Fields.Has("body"), cs.Body)
-		if tok != curTok {
-			return clierr.Conflict("Field \"body\" changed since `--if-match` token.", "").WithDetails(map[string]any{"fields": []string{"body"}})
-		}
+	bodyChange := textReplaced
+	if c.Edit || hasRepOld {
+		bodyChange = textDerived
+	}
+	if err := guardTextField(cs.Org.ID, "Comment", cs.ID, "body", cs.Fields.Has("body"), cs.Body, ifMatch, baseDoc, c.Unprotected, bodyChange); err != nil {
+		return err
 	}
 	if hasRepOld {
 		rep, _, err := applyReplaceOldNew(cs.Body, c.ReplaceOld, c.ReplaceNew, "body")
@@ -911,58 +550,24 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		}
 		return nil
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation UpdateComment($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success comment { id updatedAt editedAt } } }`,
-		Variables: map[string]any{"id": cs.ID, "input": map[string]any{"body": desired}},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Comment map[string]any `json:"comment"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation UpdateComment($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success comment { id updatedAt editedAt } } }`, map[string]any{"id": cs.ID, "input": map[string]any{"body": desired}}, "commentUpdate", "Comment update", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		CommentUpdate *struct {
-			Success bool           `json:"success"`
-			Comment map[string]any `json:"comment"`
-		} `json:"commentUpdate"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.CommentUpdate == nil || !mData.CommentUpdate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment update was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	// Exact read-back with bounded backoff (Comments are stored verbatim).
-	vCtx, vCancel := context.WithTimeout(rt.InflightCtx, 10*time.Second)
-	defer vCancel()
-	verified := false
-	var lastReadErr error
-	for attempt := 0; ; attempt++ {
-		after, rErr := fetchCommentSnap(vCtx, client, cs.ID)
-		if rErr != nil {
-			lastReadErr = rErr
-			break
+	verStatus, lastReadErr := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, error) {
+		after, err := fetchCommentSnap(ctx, client, cs.ID)
+		if err != nil {
+			return "unavailable", err
 		}
 		if after.Body != nil && *after.Body == desired {
-			verified = true
-			break
+			return "verified", nil
 		}
-		if attempt >= len(readBackWaits) || vCtx.Err() != nil {
-			break
-		}
-		tm := time.NewTimer(readBackWaits[attempt])
-		select {
-		case <-tm.C:
-		case <-vCtx.Done():
-			tm.Stop()
-		}
-		if vCtx.Err() != nil {
-			break
-		}
-	}
-	if !verified {
+		return "different", nil
+	})
+	if verStatus != "verified" {
 		msg := "Comment updated, but exact read-back verification failed."
 		if lastReadErr != nil {
 			msg = fmt.Sprintf("Comment updated, but exact read-back verification failed: %v", lastReadErr)
@@ -970,7 +575,7 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentUpdate.Comment, Changes: []changeEntry{{Field: "body", Verdict: "write"}}, Verification: &verification{Status: "verified"}})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment, Changes: []changeEntry{{Field: "body", Verdict: "write"}}, Verification: &verification{Status: "verified"}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Updated comment %s\n", cs.ID)
@@ -984,9 +589,6 @@ type CommentDeleteCmd struct {
 }
 
 func (c *CommentDeleteCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if err := confirmDelete(rt, c.Yes, fmt.Sprintf("Delete comment %s?", c.ID)); err != nil {
 		return err
 	}
@@ -994,30 +596,15 @@ func (c *CommentDeleteCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation DeleteComment($id: String!) { commentDelete(id: $id) { success entityId } }`,
-		Variables: map[string]any{"id": c.ID},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var deleted struct {
+		EntityID string `json:"entityId"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation DeleteComment($id: String!) { commentDelete(id: $id) { success entityId } }`, map[string]any{"id": c.ID}, "commentDelete", "Comment deletion", &deleted); err != nil {
+		return err
 	}
-	var mData struct {
-		CommentDelete *struct {
-			Success  bool   `json:"success"`
-			EntityID string `json:"entityId"`
-		} `json:"commentDelete"`
+	if deleted.EntityID != "" && !strings.EqualFold(deleted.EntityID, c.ID) {
+		return receiptMismatch("Comment deletion")
 	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.CommentDelete == nil || !mData.CommentDelete.Success ||
-		(mData.CommentDelete.EntityID != "" && !strings.EqualFold(mData.CommentDelete.EntityID, c.ID)) {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment deletion was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": c.ID}})
 	}
@@ -1034,9 +621,6 @@ type CommentResolveCmd struct {
 }
 
 func (c *CommentResolveCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasResolving := rt.flagSet("resolving-comment")
 	if c.Reopen {
 		if hasResolving {
@@ -1110,37 +694,20 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 	if resolvingID != "" {
 		vars["resolvingCommentId"] = resolvingID
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation ResolveComment($id: String!, $resolvingCommentId: String) { commentResolve(id: $id, resolvingCommentId: $resolvingCommentId) { success comment { id resolvedAt resolvingComment { id } } } }`,
-		Variables: vars,
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Comment map[string]any `json:"comment"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation ResolveComment($id: String!, $resolvingCommentId: String) { commentResolve(id: $id, resolvingCommentId: $resolvingCommentId) { success comment { id resolvedAt resolvingComment { id } } } }`, vars, "commentResolve", "Comment resolve", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		CommentResolve *struct {
-			Success bool           `json:"success"`
-			Comment map[string]any `json:"comment"`
-		} `json:"commentResolve"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.CommentResolve == nil || !mData.CommentResolve.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment resolve was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.CommentResolve.Comment == nil || strField(mData.CommentResolve.Comment, "resolvedAt") == "" {
+	if rcpt.Comment == nil || strField(rcpt.Comment, "resolvedAt") == "" {
 		return clierr.New(clierr.VerificationError, "Comment resolve succeeded, but returned comment lacked `resolvedAt`.", "").WithEffect(clierr.EffectApplied)
 	}
-	if cid := strField(mData.CommentResolve.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
+	if cid := strField(rcpt.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
 		return clierr.New(clierr.VerificationError, "Comment resolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
 	}
 	if resolvingID != "" {
-		if gotRC := nestedStr(mData.CommentResolve.Comment, "resolvingComment", "id"); gotRC != "" && !strings.EqualFold(gotRC, resolvingID) {
+		if gotRC := nestedStr(rcpt.Comment, "resolvingComment", "id"); gotRC != "" && !strings.EqualFold(gotRC, resolvingID) {
 			return clierr.New(clierr.VerificationError, "Comment resolve returned a different `resolvingComment` ID.", "").WithEffect(clierr.EffectApplied)
 		}
 	}
@@ -1148,7 +715,7 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		return err
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentResolve.Comment})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Resolved comment %s\n", cs.ID)
@@ -1174,40 +741,23 @@ func reopenComment(rt *Runtime, id string) error {
 		}
 		return nil
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation UnresolveComment($id: String!) { commentUnresolve(id: $id) { success comment { id resolvedAt } } }`,
-		Variables: map[string]any{"id": cs.ID},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Comment map[string]any `json:"comment"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation UnresolveComment($id: String!) { commentUnresolve(id: $id) { success comment { id resolvedAt } } }`, map[string]any{"id": cs.ID}, "commentUnresolve", "Comment unresolve", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		CommentUnresolve *struct {
-			Success bool           `json:"success"`
-			Comment map[string]any `json:"comment"`
-		} `json:"commentUnresolve"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.CommentUnresolve == nil || !mData.CommentUnresolve.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Comment unresolve was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.CommentUnresolve.Comment == nil || strField(mData.CommentUnresolve.Comment, "resolvedAt") != "" {
+	if rcpt.Comment == nil || strField(rcpt.Comment, "resolvedAt") != "" {
 		return clierr.New(clierr.VerificationError, "Comment unresolve succeeded, but comment still reports `resolvedAt`.", "").WithEffect(clierr.EffectApplied)
 	}
-	if cid := strField(mData.CommentUnresolve.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
+	if cid := strField(rcpt.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
 		return clierr.New(clierr.VerificationError, "Comment unresolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
 	}
 	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, false, ""); err != nil {
 		return err
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.CommentUnresolve.Comment})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Reopened comment %s\n", cs.ID)
@@ -1216,35 +766,23 @@ func reopenComment(rt *Runtime, id string) error {
 }
 
 func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, commentID string, wantResolved bool, wantResolvingID string) error {
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	defer cancel()
-	var lastErr error
-	for attempt := 0; ; attempt++ {
+	status, lastErr := readBackWithBackoff(parentCtx, func(ctx context.Context) (string, error) {
 		after, err := fetchCommentSnap(ctx, client, commentID)
 		if err != nil {
-			lastErr = err
-			break
+			return "unavailable", err
 		}
 		isResolved := after.ResolvedAt != nil && *after.ResolvedAt != ""
 		if wantResolved {
 			if isResolved && (wantResolvingID == "" || (after.ResolvingComment != nil && strings.EqualFold(*after.ResolvingComment, wantResolvingID))) {
-				return nil
+				return "verified", nil
 			}
 		} else if !isResolved {
-			return nil
+			return "verified", nil
 		}
-		if attempt >= len(readBackWaits) || ctx.Err() != nil {
-			break
-		}
-		tm := time.NewTimer(readBackWaits[attempt])
-		select {
-		case <-tm.C:
-		case <-ctx.Done():
-			tm.Stop()
-		}
-		if ctx.Err() != nil {
-			break
-		}
+		return "different", nil
+	})
+	if status == "verified" {
+		return nil
 	}
 	action := "resolve"
 	if !wantResolved {
@@ -1261,8 +799,8 @@ func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, 
 // issue relation (3 leaves: list, add, delete)
 
 type IssueRelationCmd struct {
-	Add    RelationAddCmd    `cmd:"" help:"Add a typed relation between two issues (idempotent)."`
-	Delete RelationDeleteCmd `cmd:"" help:"Delete a typed relation between two issues (idempotent)."`
+	Add    RelationAddCmd    `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Add a typed relation between two issues (idempotent)."`
+	Delete RelationDeleteCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Delete a typed relation between two issues (idempotent)."`
 }
 
 type relationEdge struct {
@@ -1371,9 +909,6 @@ type RelationAddCmd struct {
 }
 
 func (c *RelationAddCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	apiType, flipped, err := normalizeRelationType(c.Type)
 	if err != nil {
 		return err
@@ -1420,37 +955,20 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 			"Delete the existing relation explicitly before adding a different type or direction.",
 		)
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation AddRelation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } } } }`,
-		Variables: map[string]any{"input": map[string]any{"issueId": fromID, "relatedIssueId": toID, "type": apiType}},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		IssueRelation map[string]any `json:"issueRelation"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation AddRelation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } } } }`, map[string]any{"input": map[string]any{"issueId": fromID, "relatedIssueId": toID, "type": apiType}}, "issueRelationCreate", "Relation creation", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		IssueRelationCreate *struct {
-			Success       bool           `json:"success"`
-			IssueRelation map[string]any `json:"issueRelation"`
-		} `json:"issueRelationCreate"`
-	}
-	if len(raw.Errors) > 0 || raw.DecodeData(&mData) != nil || mData.IssueRelationCreate == nil || !mData.IssueRelationCreate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Relation creation was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.IssueRelationCreate.IssueRelation == nil ||
-		strField(mData.IssueRelationCreate.IssueRelation, "id") == "" ||
-		!strings.EqualFold(nestedStr(mData.IssueRelationCreate.IssueRelation, "issue", "id"), fromID) ||
-		!strings.EqualFold(nestedStr(mData.IssueRelationCreate.IssueRelation, "relatedIssue", "id"), toID) {
+	if rcpt.IssueRelation == nil ||
+		strField(rcpt.IssueRelation, "id") == "" ||
+		!strings.EqualFold(nestedStr(rcpt.IssueRelation, "issue", "id"), fromID) ||
+		!strings.EqualFold(nestedStr(rcpt.IssueRelation, "relatedIssue", "id"), toID) {
 		return clierr.New(clierr.VerificationError, "Relation was created, but returned receipt did not match.", "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.IssueRelationCreate.IssueRelation})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.IssueRelation})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Added relation: %s %s %s\n", src.Record.Identifier, c.Type, dst.Record.Identifier)
@@ -1465,9 +983,6 @@ type RelationDeleteCmd struct {
 }
 
 func (c *RelationDeleteCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	apiType, flipped, err := normalizeRelationType(c.Type)
 	if err != nil {
 		return err
@@ -1508,28 +1023,11 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 		}
 		return nil
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     `mutation DeleteRelation($id: String!) { issueRelationDelete(id: $id) { success entityId } }`,
-		Variables: map[string]any{"id": match.ID},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, `mutation DeleteRelation($id: String!) { issueRelationDelete(id: $id) { success entityId } }`, map[string]any{"id": match.ID}, "issueRelationDelete", "Relation deletion", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		IssueRelationDelete *struct {
-			Success bool `json:"success"`
-		} `json:"issueRelationDelete"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.IssueRelationDelete == nil || !mData.IssueRelationDelete.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Relation deletion was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": match.ID}})
 	}

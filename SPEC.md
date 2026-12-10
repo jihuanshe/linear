@@ -113,9 +113,9 @@ v1 最终对照发行版锁定为 `0.0.1796669537-gb1ddffa`（提交 `b1ddffa17a
 
 ### 2.10 `schema`（1）
 
-| 正式路径                           | writes | interactive | outputModes     | 关键参数与语义                                                                                                                                                                                     |
-| ---------------------------------- | ------ | ----------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `linear schema [Type\|Type.field]` | false  | false       | `raw,text,json` | 无参数输出内嵌 `graphql/schema.graphql`（`--live [--unauthenticated]` 改为远端自省，可配 `-o`）；`Type` 查类型定义，`Type.field` 查字段签名，`--search <pattern> [--limit]` 搜索名称；三种用法互斥 |
+| 正式路径                           | writes | interactive | outputModes     | 关键参数与语义                                                                                                                                          |
+| ---------------------------------- | ------ | ----------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `linear schema [Type\|Type.field]` | false  | false       | `raw,text,json` | 无参数输出内嵌 `graphql/schema.graphql`（可配 `-o`）；`Type` 查类型定义，`Type.field` 查字段签名，`--search <pattern> [--limit]` 搜索名称；三种用法互斥 |
 
 ### 2.11 顶层工具（7）
 
@@ -427,6 +427,12 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 | Project（9 字段）    | `description`（≤255 字符）、`content`                                     | `content`                                                         | `teams`、`labels`                                                                       | `name`、`startDate`、`targetDate`、`status`、`lead`（5 项）                                                                                     |
 | Initiative（8 字段） | `description`、`content`                                                  | `content`                                                         | —                                                                                       | `name`、`status`、`targetDate`、`color`、`icon`、`owner`（6 项）                                                                                |
 | Document（4 字段）   | `content`（另受 `--allow-anchor-loss` 锚点守卫）                          | `content`（仍受 `--allow-anchor-loss` 锚点守卫）                  | —                                                                                       | `title`、`icon`、`project`（3 项）                                                                                                              |
+
+离散字段的写前条件在五个实体上语义一致：
+
+- `--expect <field>=<value>`（可重复）对照最终窄读的当前值；引用字段（如 `state`、`team`、`assignee`、`project`、`parent`、`milestone`、`cycle`、`status`、`lead`、`owner`）一律按 ID 比较，值为空写 `""`（如 `--expect assignee=`）；`priority` 另接受 `none|urgent|high|medium|low`。
+- `--expect-field <field>`（可重复）只接字段名，必须配 `--base-file`，比较该字段在快照中的值（引用取 `id`）与当前值；带 `=` 的写法以退出码 `2` 拒绝。
+- 不一致时返回 `ConflictError`（退出码 `6`），不派发 mutation。
 
 ### 6.2 写前最终窄读、写后读回与领域守卫
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -29,11 +28,9 @@ import (
 // schema (1 leaf)
 
 type SchemaCmd struct {
-	Ref             *string `arg:"" optional:"" help:"Type name (e.g. Issue) or Type.field (e.g. Query.issues). Omit to print the whole SDL."`
-	Search          string  `name:"search" help:"Case-insensitive substring to match type or field names."`
-	Limit           int     `name:"limit" default:"50" help:"Maximum --search matches to return."`
-	Live            bool    `name:"live" help:"Print the SDL fetched via GraphQL introspection instead of the embedded snapshot."`
-	Unauthenticated bool    `name:"unauthenticated" help:"Send --live introspection without an Authorization header."`
+	Ref    *string `arg:"" optional:"" help:"Type name (e.g. Issue) or Type.field (e.g. Query.issues). Omit to print the whole SDL."`
+	Search string  `name:"search" help:"Case-insensitive substring to match type or field names."`
+	Limit  int     `name:"limit" default:"50" help:"Maximum --search matches to return."`
 }
 
 func (c *SchemaCmd) Run(rt *Runtime) error {
@@ -45,10 +42,6 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 		return clierr.Validation("`--search` must not be empty.", "")
 	case hasRef && hasSearch:
 		return clierr.Validation("Pass either a type/field reference or `--search`, not both.", "")
-	case (hasRef || hasSearch) && c.Live:
-		return clierr.Validation("`--live` only prints the whole SDL; omit the reference and `--search`.", "")
-	case c.Unauthenticated && !c.Live:
-		return clierr.Validation("`--unauthenticated` requires `--live`.", "")
 	case rt.flagSet("limit") && !hasSearch:
 		return clierr.Validation("`--limit` requires `--search`.", "")
 	}
@@ -56,9 +49,6 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 	case hasSearch:
 		return c.search(rt)
 	case hasRef:
-		if err := requireSupportedOutput(rt, true, false, false); err != nil {
-			return err
-		}
 		info := schemautil.TypeInfo
 		if strings.Contains(*c.Ref, ".") {
 			info = schemautil.FieldInfo
@@ -76,102 +66,14 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 }
 
 func (c *SchemaCmd) dump(rt *Runtime) error {
+	// The whole SDL is raw text only; type/field lookups and --search also offer --json.
 	if err := requireSupportedOutput(rt, false, false, false); err != nil {
 		return err
 	}
-	if !c.Live {
-		return output.EmitBytes(rt.Stdout, []byte(schemautil.RawSDL()), rt.outputOptions(false))
-	}
-	var rawData json.RawMessage
-	if c.Unauthenticated {
-		cfg, err := rt.loadConfig()
-		if err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(rt.DispatchCtx, rt.Timeout)
-		defer cancel()
-		body, _ := json.Marshal(map[string]any{"query": schemautil.IntrospectionQuery})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Endpoint, bytes.NewReader(body))
-		if err != nil {
-			return clierr.Wrap(clierr.NetworkError, "Failed to build introspection request.", "", err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", fmt.Sprintf("jihuanshe-linear/%s", rt.Build.Version))
-		hc := &http.Client{
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			return clierr.Wrap(clierr.NetworkError, fmt.Sprintf("Introspection request failed: %v", err), "", err)
-		}
-		defer resp.Body.Close()
-		respBytes, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return clierr.Wrap(clierr.NetworkError, fmt.Sprintf("Failed to read introspection response: %v", err), "", err)
-		}
-		if resp.StatusCode >= 400 {
-			code := clierr.NetworkError
-			if resp.StatusCode == 401 || resp.StatusCode == 403 {
-				code = clierr.AuthError
-			} else if resp.StatusCode == 429 {
-				code = clierr.RateLimited
-			}
-			return clierr.New(code, fmt.Sprintf("Introspection failed with HTTP %d.", resp.StatusCode), "")
-		}
-		var env struct {
-			Data   json.RawMessage `json:"data"`
-			Errors []struct {
-				Message string `json:"message"`
-			} `json:"errors"`
-		}
-		if err := json.Unmarshal(respBytes, &env); err != nil {
-			return clierr.Wrap(clierr.GraphQLError, "Invalid introspection JSON.", "", err)
-		}
-		if len(env.Errors) > 0 {
-			return clierr.New(clierr.GraphQLError, env.Errors[0].Message, "")
-		}
-		rawData = env.Data
-	} else {
-		client, err := rt.graphqlClient()
-		if err != nil {
-			return err
-		}
-		raw, err := queryExec(rt.InflightCtx, client, schemautil.IntrospectionQuery, nil)
-		if err != nil {
-			return err
-		}
-		var wrap struct {
-			Schema json.RawMessage `json:"__schema"`
-		}
-		if err := raw.DecodeData(&wrap); err != nil || len(wrap.Schema) == 0 {
-			return clierr.New(clierr.GraphQLError, "Introspection response missing `__schema`.", "")
-		}
-		sdl, err := schemautil.RenderIntrospectionSDL(wrap.Schema)
-		if err != nil {
-			return clierr.Wrap(clierr.GraphQLError, fmt.Sprintf("Failed to render introspection SDL: %v", err), "", err)
-		}
-		return output.EmitBytes(rt.Stdout, []byte(sdl), rt.outputOptions(false))
-	}
-	var wrap struct {
-		Schema json.RawMessage `json:"__schema"`
-	}
-	if err := json.Unmarshal(rawData, &wrap); err != nil || len(wrap.Schema) == 0 {
-		return clierr.New(clierr.GraphQLError, "Introspection response missing `__schema`.", "")
-	}
-	sdl, err := schemautil.RenderIntrospectionSDL(wrap.Schema)
-	if err != nil {
-		return clierr.Wrap(clierr.GraphQLError, fmt.Sprintf("Failed to render introspection SDL: %v", err), "", err)
-	}
-	return output.EmitBytes(rt.Stdout, []byte(sdl), rt.outputOptions(false))
+	return output.EmitBytes(rt.Stdout, []byte(schemautil.RawSDL()), rt.outputOptions(false))
 }
 
 func (c *SchemaCmd) search(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	if c.Limit <= 0 {
 		return clierr.Validation("`--limit` must be a positive integer.", "")
 	}
@@ -332,9 +234,6 @@ func extractMarkdownSection(body, target string) (string, bool) {
 }
 
 func (c *GuideCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	guides, err := loadBundledGuides()
 	if err != nil {
 		return err
@@ -413,66 +312,14 @@ type cmdCapability struct {
 	OutputModes []string
 }
 
-// canonicalCapabilities defines machine-readable capability metadata for all
-// 53 canonical leaves in SPEC.md section 2. cli_test.go asserts 1:1 parity
-// between this map and the live Kong command tree.
-var canonicalCapabilities = map[string]cmdCapability{
-	// issue (7)
-	"linear issue list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue get":    {false, false, []string{"text", "json", "quiet"}},
-	"linear issue search": {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue create": {true, false, []string{"text", "json", "quiet"}},
-	"linear issue update": {true, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear issue delete": {true, true, []string{"text", "json", "quiet"}},
-	"linear issue attach": {true, false, []string{"text", "json", "quiet"}},
-	// issue comment (5)
-	"linear issue comment get":     {false, false, []string{"text", "json", "quiet"}},
-	"linear issue comment add":     {true, false, []string{"text", "json", "quiet"}},
-	"linear issue comment update":  {true, false, []string{"text", "json", "quiet"}},
-	"linear issue comment delete":  {true, true, []string{"text", "json", "quiet"}},
-	"linear issue comment resolve": {true, false, []string{"text", "json", "quiet"}},
-	// issue relation (2)
-	"linear issue relation add":    {true, false, []string{"text", "json", "quiet"}},
-	"linear issue relation delete": {true, false, []string{"text", "json", "quiet"}},
-	// favorite (3)
-	"linear favorite list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear favorite add":    {true, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear favorite remove": {true, false, []string{"text", "json", "jsonl", "quiet"}},
-	// project (3)
-	"linear project list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear project get":    {false, false, []string{"text", "json", "quiet"}},
-	"linear project update": {true, false, []string{"text", "json", "quiet"}},
-	// initiative (3)
-	"linear initiative list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear initiative get":    {false, false, []string{"text", "json", "quiet"}},
-	"linear initiative update": {true, false, []string{"text", "json", "quiet"}},
-	// document (4)
-	"linear document list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear document get":    {false, false, []string{"text", "json", "quiet"}},
-	"linear document create": {true, false, []string{"text", "json", "quiet"}},
-	"linear document update": {true, false, []string{"text", "json", "quiet"}},
-	// team, user, label (4)
-	"linear team list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear team states": {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear user list":   {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	"linear label list":  {false, false, []string{"text", "json", "jsonl", "quiet"}},
-	// auth (6)
-	"linear auth login":   {false, true, []string{"text", "json", "quiet"}},
-	"linear auth logout":  {false, false, []string{"text", "json", "quiet"}},
-	"linear auth list":    {false, false, []string{"text", "json", "quiet"}},
-	"linear auth default": {false, false, []string{"text", "json", "quiet"}},
-	"linear auth whoami":  {false, false, []string{"text", "json"}},
-	"linear auth key":     {false, false, []string{"raw", "quiet"}},
-	// schema (1)
-	"linear schema": {false, false, []string{"raw", "text", "json"}},
-	// top-level tools (7)
-	"linear api":        {false, false, []string{"json"}},
-	"linear guide":      {false, false, []string{"text", "json"}},
-	"linear usage":      {false, false, []string{"text", "json"}},
-	"linear upload":     {true, false, []string{"text", "json", "quiet"}},
-	"linear download":   {false, false, []string{"text", "json", "quiet"}},
-	"linear version":    {false, false, []string{"text", "json"}},
-	"linear rate-limit": {false, false, []string{"text", "json"}},
+// leafCapability reads a leaf command's capability metadata from the struct tag
+// on its Kong command field (`outputs`, `writes`, `interactive`).
+func leafCapability(n *kong.Node) cmdCapability {
+	return cmdCapability{
+		Writes:      n.Tag.Get("writes") == "true",
+		Interactive: n.Tag.Get("interactive") == "true",
+		OutputModes: strings.Split(n.Tag.Get("outputs"), ","),
+	}
 }
 
 func nodePath(n *kong.Node) string {
@@ -499,10 +346,7 @@ func visibleSubcommands(n *kong.Node) []*kong.Node {
 func aggregateCapability(n *kong.Node) cmdCapability {
 	subs := visibleSubcommands(n)
 	if len(subs) == 0 {
-		if capMeta, ok := canonicalCapabilities[nodePath(n)]; ok {
-			return capMeta
-		}
-		return cmdCapability{OutputModes: []string{"text", "json"}}
+		return leafCapability(n)
 	}
 	var writes, interactive bool
 	for _, ch := range subs {
@@ -600,9 +444,6 @@ type UsageCmd struct {
 }
 
 func (c *UsageCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, false); err != nil {
-		return err
-	}
 	if rt.KongApp == nil {
 		return clierr.New(clierr.InternalError, "Command tree metadata unavailable.", "")
 	}
@@ -728,42 +569,40 @@ func performFileUpload(
 	if makePublic {
 		vars["makePublic"] = true
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     fileUploadMutation,
-		Variables: vars,
-	})
+	var slot struct {
+		UploadFile *struct {
+			AssetURL    string `json:"assetUrl"`
+			UploadURL   string `json:"uploadUrl"`
+			ContentType string `json:"contentType"`
+			Filename    string `json:"filename"`
+			Size        int    `json:"size"`
+			Headers     []struct {
+				Key   string `json:"key"`
+				Value string `json:"value"`
+			} `json:"headers"`
+		} `json:"uploadFile"`
+	}
+	// A slot only prepares the upload; the file is written by the PUT below.
+	// Until the PUT is dispatched the file effect stays none, and the slot's
+	// own outcome (applied or unknown) is reported as details.slot.
+	prevEffect := rt.effect
+	err := mutate(rt, client, fileUploadMutation, vars, "fileUpload", "Upload slot creation", &slot)
+	rt.effect = prevEffect
 	if err != nil {
 		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return nil, ce
+		slotState := map[clierr.Effect]string{clierr.EffectApplied: "created", clierr.EffectUnknown: "unknown"}[ce.Effect]
+		if slotState == "" {
+			return nil, ce
+		}
+		if ce.Code == clierr.VerificationError {
+			ce.Code = clierr.GraphQLError
+		}
+		return nil, ce.WithEffect(clierr.EffectNone).WithDetails(map[string]any{"slot": slotState})
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return nil, mutationErrorWithoutData(rt, raw)
-	}
-	var mData struct {
-		FileUpload *struct {
-			Success    bool `json:"success"`
-			UploadFile *struct {
-				AssetURL    string `json:"assetUrl"`
-				UploadURL   string `json:"uploadUrl"`
-				ContentType string `json:"contentType"`
-				Filename    string `json:"filename"`
-				Size        int    `json:"size"`
-				Headers     []struct {
-					Key   string `json:"key"`
-					Value string `json:"value"`
-				} `json:"headers"`
-			} `json:"uploadFile"`
-		} `json:"fileUpload"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.FileUpload == nil || !mData.FileUpload.Success || mData.FileUpload.UploadFile == nil {
-		rt.recordEffect(clierr.EffectUnknown)
-		return nil, clierr.New(clierr.GraphQLError, "Upload slot creation was not confirmed.", "").WithEffect(clierr.EffectUnknown)
-	}
-	uf := mData.FileUpload.UploadFile
-	if uf.UploadURL == "" || uf.AssetURL == "" {
-		rt.recordEffect(clierr.EffectUnknown)
-		return nil, clierr.New(clierr.GraphQLError, "Upload response missing uploadUrl or assetUrl.", "").WithEffect(clierr.EffectUnknown)
+	uf := slot.UploadFile
+	if uf == nil || uf.UploadURL == "" || uf.AssetURL == "" {
+		return nil, clierr.New(clierr.GraphQLError, "Upload response missing uploadUrl or assetUrl.", "").
+			WithDetails(map[string]any{"slot": "created"})
 	}
 	// PUT directly to the presigned URL with ONLY signed headers + Content-Type.
 	// NEVER attach Linear's Authorization header, and block all redirects.
@@ -771,7 +610,8 @@ func performFileUpload(
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uf.UploadURL, bytes.NewReader(fileBytes))
 	if err != nil {
-		return nil, clierr.Wrap(clierr.NetworkError, "Failed to build upload PUT request.", "", err)
+		return nil, clierr.Wrap(clierr.NetworkError, "Failed to build upload PUT request.", "", err).
+			WithDetails(map[string]any{"slot": "created", "assetUrl": uf.AssetURL})
 	}
 	req.ContentLength = int64(len(fileBytes))
 	req.Header.Set("Content-Type", contentType)
@@ -823,9 +663,6 @@ type UploadCmd struct {
 }
 
 func (c *UploadCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	// Reject `--output` / `--spill` before creating a presigned upload slot.
 	if rt.Root.Output != "" || rt.Root.Spill != "" {
 		return clierr.Validation(
@@ -879,9 +716,6 @@ func isTrustedLinearAssetURL(u *url.URL) bool {
 }
 
 func (c *DownloadCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if rt.Root.Spill != "" {
 		return clierr.Validation("Use `-o`/`--output <path>` instead of `--spill` for `linear download`.", "")
 	}

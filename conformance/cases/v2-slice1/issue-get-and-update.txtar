@@ -1,4 +1,4 @@
-Single-ID issue get and protected issue update loop: {data, meta}, hashes, --fields cannot seed --base-file, literal --body without @/- expansion, --if-match / --base-file / --unprotected, discrete fields unprotected by default with optional --expect, Markdown read-back normalization, stale token conflict (exit 6), drop-after unknown (exit 7), and read-back mismatch (exit 8).
+Single-ID issue get and protected issue update loop: {data, meta}, hashes, --fields cannot seed --base-file, literal --body without @/- expansion, --if-match / --base-file / --unprotected, discrete fields unprotected by default with optional --expect (references by ID; --expect-field takes only a field name), Markdown read-back normalization, stale token conflict (exit 6), drop-after unknown (exit 7), and read-back mismatch (exit 8).
 -- seed.json --
 {
   "Issue": [
@@ -103,6 +103,25 @@ linear issue update ENG-1 --title "Bad expect" --expect title=Wrong --json
 6
 -- mutations.json --
 {}
+-- run --
+linear issue update ENG-1 --title "Bad expect" --expect team=ENG --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}", "suggestion": "{{*}}", "details": {"fields": ["team"]}}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --title "Bad expect" --expect-field title=Wrong --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
 -- run --
 linear issue update ENG-1 --body "- [文档](https://example.com/反馈)" --if-match description={{TOK1}} --json
 -- stdout.json --

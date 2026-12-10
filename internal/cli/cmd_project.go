@@ -17,9 +17,9 @@ import (
 )
 
 type ProjectCmd struct {
-	List   ProjectListCmd   `cmd:"" help:"List projects."`
-	Get    ProjectGetCmd    `cmd:"" help:"Get a single project by ID, slug, or URL."`
-	Update ProjectUpdateCmd `cmd:"" help:"Update a project with observed-value protection."`
+	List   ProjectListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List projects."`
+	Get    ProjectGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single project by ID, slug, or URL."`
+	Update ProjectUpdateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update a project with observed-value protection."`
 }
 
 type ProjectListCmd struct {
@@ -48,9 +48,6 @@ const projectListQuery = `query ListProjects($first: Int, $after: String, $inclu
 }`
 
 func (c *ProjectListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -105,7 +102,7 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 		return err
 	}
 	for _, n := range nodes {
-		if err := paginateSubConnection(rt.InflightCtx, client, "project", strField(n, "id"), "teams", "id key name", n); err != nil {
+		if err := paginateSubConnection(rt.InflightCtx, client, "project", strField(n, "id"), "teams", subConnectionQuery("project", "teams", "id key name"), n); err != nil {
 			return err
 		}
 	}
@@ -147,9 +144,6 @@ func parseProjectRef(ref string) (id string, workspace string) {
 }
 
 func (c *ProjectGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	inc, err := parseIncludeSet(c.Include, c.Full, projectIncludeAllowed)
 	if err != nil {
 		return err
@@ -243,7 +237,7 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 		{"documents", "documents", "id slugId title url updatedAt"},
 	} {
 		if inc[sub.key] {
-			if err := paginateSubConnection(rt.InflightCtx, client, "project", pid, sub.field, sub.sel, proj); err != nil {
+			if err := paginateSubConnection(rt.InflightCtx, client, "project", pid, sub.field, subConnectionQuery("project", sub.field, sub.sel), proj); err != nil {
 				return err
 			}
 		}
@@ -429,13 +423,13 @@ func fetchProjectSnapshot(ctx context.Context, client *graphql.Client, id string
 	}
 	m := decodeRawMap(d.Project)
 	if withTeams {
-		if err := paginateSubConnection(ctx, client, "project", rec.ID, "teams", "id", m); err != nil {
+		if err := paginateSubConnection(ctx, client, "project", rec.ID, "teams", subConnectionQuery("project", "teams", "id"), m); err != nil {
 			return nil, err
 		}
 		snap.TeamIDs = extractConnIDs(m, "teams")
 	}
 	if withLabels {
-		if err := paginateSubConnection(ctx, client, "project", rec.ID, "labels", "id", m); err != nil {
+		if err := paginateSubConnection(ctx, client, "project", rec.ID, "labels", subConnectionQuery("project", "labels", "id"), m); err != nil {
 			return nil, err
 		}
 		snap.LabelIDs = extractConnIDs(m, "labels")
@@ -580,8 +574,8 @@ type ProjectUpdateCmd struct {
 	RemoveLabel     []string `name:"remove-label" help:"Remove project label(s) incrementally (repeatable)."`
 	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
-	Expect          []string `name:"expect" help:"Expected discrete field value (<field>=<value>; repeatable)."`
-	ExpectField     []string `name:"expect-field" help:"Verify field matches --base-file (<field>) or explicit value (<field>=<value>)."`
+	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
+	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
 	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (keeps domain guards)."`
 }
 
@@ -607,9 +601,6 @@ const projectRemoveLabelMutation = `mutation ProjectRemoveLabel($id: String!, $l
 }`
 
 func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasName := rt.flagSet("name")
 	hasDesc := rt.flagSet("description")
 	hasDescFile := rt.flagSet("description-file")
@@ -654,7 +645,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	expectMap, expectBaseFields, err := splitExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
+	expectMap, expectBaseFields, err := parseExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
 	if err != nil {
 		return err
 	}
@@ -812,51 +803,37 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		if err = checkExpectValues(expectMap, projLookup); err != nil {
 			return err
 		}
-		if err = checkBaseExpectFields(baseDoc, expectBaseFields, projLookup); err != nil {
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, projLookup, snap.Raw); err != nil {
 			return err
 		}
 	}
 	if err := validateAllowedIfMatch(ifMatchMap, "description", "content"); err != nil {
 		return err
 	}
+	descChange := textUntouched
 	if wantDesc {
-		_, dPres := snap.Raw["description"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, c.Unprotected); err != nil {
-			return err
-		}
-	} else if _, hasTok := ifMatchMap["description"]; hasTok && !c.Unprotected {
-		_, dPres := snap.Raw["description"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, false); err != nil {
-			return err
-		}
+		descChange = textReplaced
 	}
-	if c.Edit && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		curTok := basis.TextToken(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content)
-		if curTok != editTok {
-			return clierr.Conflict("Project `content` changed while editing.", "Re-run `--edit` against the latest content.").
-				WithDetails(map[string]any{"fields": []string{"content"}})
-		}
-	} else if wantCont {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected); err != nil {
-			return err
-		}
-	} else if _, hasTok := ifMatchMap["content"]; hasTok && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-			return err
-		}
+	_, dPres := snap.Raw["description"]
+	if err := guardTextField(snap.Org.ID, "Project", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, c.Unprotected, descChange); err != nil {
+		return err
+	}
+	_, cPres := snap.Raw["content"]
+	contChange := textUntouched
+	switch {
+	case c.Edit || hasRepOld:
+		contChange = textDerived
+	case wantCont:
+		contChange = textReplaced
+	}
+	if c.Edit && !c.Unprotected && basis.TextToken(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content) != editTok {
+		return clierr.Conflict("Project `content` changed while editing.", "Re-run `--edit` against the latest content.").
+			WithDetails(map[string]any{"fields": []string{"content"}})
+	}
+	if err := guardTextField(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected, contChange); err != nil {
+		return err
 	}
 	if hasRepOld {
-		if baseDoc != nil && !c.Unprotected {
-			if _, hasTok := ifMatchMap["content"]; !hasTok {
-				_, cPres := snap.Raw["content"]
-				if err := checkTextFieldGuard(snap.Org.ID, "Project", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-					return err
-				}
-			}
-		}
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
@@ -968,14 +945,14 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	var wantTeams []string
 	if needTeams {
 		if hasTeam {
-			wantTeams = dedupSorted(teamSet)
+			wantTeams = types.UniqueSorted(teamSet)
 			if wantTeams == nil {
 				wantTeams = []string{}
 			}
 		} else {
 			wantTeams = applyIDSetDelta(snap.TeamIDs, addTeamIDs, remTeamIDs)
 		}
-		if !equalIDSet(snap.TeamIDs, wantTeams) {
+		if !types.SetEqual(snap.TeamIDs, wantTeams) {
 			input["teamIds"] = wantTeams
 			addChange("teams", "write")
 		} else {
@@ -985,11 +962,11 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	var wantLabels []string
 	var labelsToAdd, labelsToRemove []string
 	if hasLabel {
-		wantLabels = dedupSorted(labelSet)
+		wantLabels = types.UniqueSorted(labelSet)
 		if wantLabels == nil {
 			wantLabels = []string{}
 		}
-		if !equalIDSet(snap.LabelIDs, wantLabels) {
+		if !types.SetEqual(snap.LabelIDs, wantLabels) {
 			input["labelIds"] = wantLabels
 			addChange("labels", "write")
 		} else {
@@ -1003,7 +980,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			remSet[id] = true
 		}
 		if hasAddLabel {
-			for _, id := range dedupSorted(addLabelIDs) {
+			for _, id := range types.UniqueSorted(addLabelIDs) {
 				if !remSet[id] && !slices.Contains(snap.LabelIDs, id) {
 					labelsToAdd = append(labelsToAdd, id)
 				}
@@ -1015,7 +992,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			}
 		}
 		if hasRemLabel {
-			for _, id := range dedupSorted(remLabelIDs) {
+			for _, id := range types.UniqueSorted(remLabelIDs) {
 				if slices.Contains(snap.LabelIDs, id) {
 					labelsToRemove = append(labelsToRemove, id)
 				}
@@ -1033,60 +1010,28 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	}
 	var updatedProj map[string]any
 	if len(input) > 0 {
-		raw, err := client.Do(rt.InflightCtx, graphql.Request{
-			Query:     projectUpdateMutation,
-			Variables: map[string]any{"id": snap.ID, "input": input},
-		})
-		if err != nil {
-			ce := clierr.As(err)
-			rt.recordEffect(ce.Effect)
-			return ce
-		}
-		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			return mutationErrorWithoutData(rt, raw)
-		}
-		var mData struct {
-			ProjectUpdate *struct {
-				Success bool           `json:"success"`
-				Project map[string]any `json:"project"`
-			} `json:"projectUpdate"`
-		}
-		if err := raw.DecodeData(&mData); err != nil || mData.ProjectUpdate == nil || !mData.ProjectUpdate.Success {
-			rt.recordEffect(clierr.EffectUnknown)
-			return clierr.New(clierr.GraphQLError, "Project update receipt was not confirmed.", "Inspect the project before retrying.").WithEffect(clierr.EffectUnknown)
-		}
-		rt.recordEffect(clierr.EffectApplied)
-		if len(raw.Errors) > 0 || mData.ProjectUpdate.Project == nil || strField(mData.ProjectUpdate.Project, "id") == "" {
-			return clierr.New(clierr.VerificationError, "Project updated, but receipt payload was incomplete.", "").WithEffect(clierr.EffectApplied)
-		}
-		updatedProj = mData.ProjectUpdate.Project
-	}
-	runLabelMut := func(query, field, labelID string) error {
-		raw, err := client.Do(rt.InflightCtx, graphql.Request{
-			Query:     query,
-			Variables: map[string]any{"id": snap.ID, "labelId": labelID},
-		})
-		if err != nil {
-			ce := clierr.As(err)
-			rt.recordEffect(ce.Effect)
-			return ce
-		}
-		if len(raw.Errors) > 0 && !raw.DataNonNil {
-			return mutationErrorWithoutData(rt, raw)
-		}
-		var mMap map[string]*struct {
-			Success bool           `json:"success"`
+		var rcpt struct {
 			Project map[string]any `json:"project"`
 		}
-		if err := raw.DecodeData(&mMap); err != nil || mMap[field] == nil || !mMap[field].Success {
-			rt.recordEffect(clierr.EffectUnknown)
-			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s receipt was not confirmed.", field), "Inspect the project before retrying.").WithEffect(clierr.EffectUnknown)
+		if err := mutate(rt, client, projectUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "projectUpdate", "Project update", &rcpt); err != nil {
+			return err
 		}
-		rt.recordEffect(clierr.EffectApplied)
-		if len(raw.Errors) > 0 || mMap[field].Project == nil || strField(mMap[field].Project, "id") == "" {
-			return clierr.New(clierr.VerificationError, fmt.Sprintf("%s succeeded, but receipt payload was incomplete.", field), "").WithEffect(clierr.EffectApplied)
+		if strField(rcpt.Project, "id") == "" {
+			return receiptMismatch("Project update")
 		}
-		updatedProj = mMap[field].Project
+		updatedProj = rcpt.Project
+	}
+	runLabelMut := func(query, field, labelID string) error {
+		var rcpt struct {
+			Project map[string]any `json:"project"`
+		}
+		if err := mutate(rt, client, query, map[string]any{"id": snap.ID, "labelId": labelID}, field, field, &rcpt); err != nil {
+			return err
+		}
+		if strField(rcpt.Project, "id") == "" {
+			return receiptMismatch(field)
+		}
+		updatedProj = rcpt.Project
 		return nil
 	}
 	for _, lid := range labelsToAdd {
@@ -1102,7 +1047,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	// Exact read-back (no Issue Markdown normalization). For incremental labels,
 	// verify target label membership so concurrent collaborators' labels stay intact.
 	checkLabelsAfter := input["labelIds"] != nil || len(labelsToAdd) > 0 || len(labelsToRemove) > 0
-	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
 		after, err := fetchProjectSnapshot(ctx, client, snap.ID, input["teamIds"] != nil, checkLabelsAfter)
 		if err != nil {
 			return "unavailable", nil
@@ -1148,10 +1093,10 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 				diff = append(diff, "lead")
 			}
 		}
-		if _, exists := input["teamIds"]; exists && !equalIDSet(after.TeamIDs, wantTeams) {
+		if _, exists := input["teamIds"]; exists && !types.SetEqual(after.TeamIDs, wantTeams) {
 			diff = append(diff, "teams")
 		}
-		if _, exists := input["labelIds"]; exists && !equalIDSet(after.LabelIDs, wantLabels) {
+		if _, exists := input["labelIds"]; exists && !types.SetEqual(after.LabelIDs, wantLabels) {
 			diff = append(diff, "labels")
 		}
 		for _, lid := range labelsToAdd {

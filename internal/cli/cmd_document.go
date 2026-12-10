@@ -15,10 +15,10 @@ import (
 )
 
 type DocumentCmd struct {
-	List   DocumentListCmd   `cmd:"" help:"List documents."`
-	Get    DocumentGetCmd    `cmd:"" help:"Get a single document by ID or slug."`
-	Create DocumentCreateCmd `cmd:"" help:"Create a document."`
-	Update DocumentUpdateCmd `cmd:"" help:"Update a document with inline-comment anchor guard."`
+	List   DocumentListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List documents."`
+	Get    DocumentGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single document by ID or slug."`
+	Create DocumentCreateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Create a document."`
+	Update DocumentUpdateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update a document with inline-comment anchor guard."`
 }
 
 type DocumentListCmd struct {
@@ -45,9 +45,6 @@ const documentListQuery = `query ListDocuments($first: Int, $after: String, $inc
 }`
 
 func (c *DocumentListCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, true, true); err != nil {
-		return err
-	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -129,9 +126,6 @@ type DocumentGetCmd struct {
 }
 
 func (c *DocumentGetCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	inc, err := parseIncludeSet(c.Include, c.Full, documentIncludeAllowed)
 	if err != nil {
 		return err
@@ -193,7 +187,7 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 	did := strField(docObj, "id")
 	if inc["comments"] {
 		sel := "id body quotedText archivedAt resolvedAt createdAt updatedAt user { id name displayName } parent { id }"
-		if err := paginateSubConnection(rt.InflightCtx, client, "document", did, "comments", sel, docObj); err != nil {
+		if err := paginateSubConnection(rt.InflightCtx, client, "document", did, "comments", subConnectionQuery("document", "comments", sel), docObj); err != nil {
 			return err
 		}
 	}
@@ -259,9 +253,6 @@ const documentCreateMutation = `mutation CreateDocument($input: DocumentCreateIn
 }`
 
 func (c *DocumentCreateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	if strings.TrimSpace(c.Title) == "" {
 		return clierr.Validation("`--title` must not be empty.", "")
 	}
@@ -317,46 +308,23 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 		}
 		input["initiativeId"] = snap.ID
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     documentCreateMutation,
-		Variables: map[string]any{"input": input},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var created struct {
+		Document map[string]any `json:"document"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
-	}
-	var mData struct {
-		DocumentCreate *struct {
-			Success  bool           `json:"success"`
-			Document map[string]any `json:"document"`
-		} `json:"documentCreate"`
-	}
-	if err := raw.DecodeData(&mData); err != nil || mData.DocumentCreate == nil || !mData.DocumentCreate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Document creation receipt was not confirmed.", "Check Linear before retrying.").
-			WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if mData.DocumentCreate.Document == nil || strField(mData.DocumentCreate.Document, "id") == "" || len(raw.Errors) > 0 {
-		msg := "Document created, but receipt payload was incomplete or missing identity."
-		if len(raw.Errors) > 0 {
-			msg = raw.Errors[0].Message
-		}
-		return clierr.New(clierr.VerificationError, msg, "Inspect the workspace documents before retrying.").
-			WithEffect(clierr.EffectApplied)
-	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: mData.DocumentCreate.Document})
-	}
-	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(mData.DocumentCreate.Document, "id"))
+	if err := mutate(rt, client, documentCreateMutation, map[string]any{"input": input}, "documentCreate", "Document creation", &created); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Created document %s (%s)\n", strField(mData.DocumentCreate.Document, "title"), strField(mData.DocumentCreate.Document, "id"))
+	if strField(created.Document, "id") == "" {
+		return receiptMismatch("Document creation")
+	}
+	if rt.Root.JSON {
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: created.Document})
+	}
+	if rt.Root.Quiet {
+		_, err = fmt.Fprintln(rt.Stdout, strField(created.Document, "id"))
+		return err
+	}
+	_, err = fmt.Fprintf(rt.Stdout, "Created document %s (%s)\n", strField(created.Document, "title"), strField(created.Document, "id"))
 	return err
 }
 
@@ -486,8 +454,8 @@ type DocumentUpdateCmd struct {
 	AllowAnchorLoss bool     `name:"allow-anchor-loss" help:"Allow replacing content even when active inline comment anchors exist."`
 	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
-	Expect          []string `name:"expect" help:"Expected discrete field value (<field>=<value>; repeatable)."`
-	ExpectField     []string `name:"expect-field" help:"Verify field matches --base-file (<field>) or explicit value (<field>=<value>)."`
+	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
+	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
 	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (NEVER skips inline comment anchor guard)."`
 }
 
@@ -499,9 +467,6 @@ const documentUpdateMutation = `mutation UpdateDocument($id: String!, $input: Do
 }`
 
 func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
-	if err := requireSupportedOutput(rt, true, false, true); err != nil {
-		return err
-	}
 	hasTitle := rt.flagSet("title")
 	hasBody := rt.flagSet("body")
 	hasBodyFile := rt.flagSet("body-file")
@@ -524,7 +489,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	expectMap, expectBaseFields, err := splitExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
+	expectMap, expectBaseFields, err := parseExpectFlags(c.Expect, c.ExpectField, c.BaseFile != "")
 	if err != nil {
 		return err
 	}
@@ -646,36 +611,26 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		if err = checkExpectValues(expectMap, docLookup); err != nil {
 			return err
 		}
-		if err = checkBaseExpectFields(baseDoc, expectBaseFields, docLookup); err != nil {
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, docLookup, snap.Raw); err != nil {
 			return err
 		}
 	}
-	if c.Edit && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if basis.TextToken(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content) != editTok {
-			return clierr.Conflict("Document `content` changed while editing.", "Re-run `--edit` against the latest content.").
-				WithDetails(map[string]any{"fields": []string{"content"}})
-		}
-	} else if wantCont {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected); err != nil {
-			return err
-		}
-	} else if _, hasTok := ifMatchMap["content"]; hasTok && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-			return err
-		}
+	_, cPres := snap.Raw["content"]
+	contChange := textUntouched
+	switch {
+	case c.Edit || hasRepOld:
+		contChange = textDerived
+	case wantCont:
+		contChange = textReplaced
+	}
+	if c.Edit && !c.Unprotected && basis.TextToken(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content) != editTok {
+		return clierr.Conflict("Document `content` changed while editing.", "Re-run `--edit` against the latest content.").
+			WithDetails(map[string]any{"fields": []string{"content"}})
+	}
+	if err := guardTextField(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected, contChange); err != nil {
+		return err
 	}
 	if hasRepOld {
-		if baseDoc != nil && !c.Unprotected {
-			if _, hasTok := ifMatchMap["content"]; !hasTok {
-				_, cPres := snap.Raw["content"]
-				if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-					return err
-				}
-			}
-		}
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
@@ -743,33 +698,16 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if len(input) == 0 {
 		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "title": snap.Title}, changes, "", nil, snap.ID, fmt.Sprintf("No changes for document %s.", snap.Title))
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{
-		Query:     documentUpdateMutation,
-		Variables: map[string]any{"id": snap.ID, "input": input},
-	})
-	if err != nil {
-		ce := clierr.As(err)
-		rt.recordEffect(ce.Effect)
-		return ce
+	var rcpt struct {
+		Document map[string]any `json:"document"`
 	}
-	if len(raw.Errors) > 0 && !raw.DataNonNil {
-		return mutationErrorWithoutData(rt, raw)
+	if err := mutate(rt, client, documentUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "documentUpdate", "Document update", &rcpt); err != nil {
+		return err
 	}
-	var mData struct {
-		DocumentUpdate *struct {
-			Success  bool           `json:"success"`
-			Document map[string]any `json:"document"`
-		} `json:"documentUpdate"`
+	if strField(rcpt.Document, "id") == "" {
+		return receiptMismatch("Document update")
 	}
-	if err := raw.DecodeData(&mData); err != nil || mData.DocumentUpdate == nil || !mData.DocumentUpdate.Success {
-		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, "Document update receipt was not confirmed.", "Inspect the document before retrying.").WithEffect(clierr.EffectUnknown)
-	}
-	rt.recordEffect(clierr.EffectApplied)
-	if len(raw.Errors) > 0 || mData.DocumentUpdate.Document == nil || strField(mData.DocumentUpdate.Document, "id") == "" {
-		return clierr.New(clierr.VerificationError, "Document updated, but receipt payload was incomplete.", "").WithEffect(clierr.EffectApplied)
-	}
-	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
 		after, err := fetchDocumentSnapshot(ctx, client, snap.ID)
 		if err != nil {
 			return "unavailable", nil
@@ -805,5 +743,5 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		}
 		return "verified", nil
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, mData.DocumentUpdate.Document, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated document %s.", strField(mData.DocumentUpdate.Document, "title")))
+	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Document, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated document %s.", strField(rcpt.Document, "title")))
 }

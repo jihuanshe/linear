@@ -119,14 +119,6 @@ func Truncate(s string, w int) string {
 	return ansi.Truncate(s, w, "…")
 }
 
-// Wrap wraps text to at most w terminal columns (ANSI/CJK safe).
-func Wrap(s string, w int) string {
-	if w <= 0 {
-		return s
-	}
-	return ansi.Wrap(s, w, "")
-}
-
 // RenderTable writes an aligned plain/styled table with CJK-safe column widths.
 func (s Style) RenderTable(w io.Writer, headers []string, rows [][]string, maxWidths []int) {
 	if len(headers) == 0 {

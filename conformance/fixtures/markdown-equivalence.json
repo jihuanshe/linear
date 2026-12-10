@@ -949,6 +949,24 @@
       "actual": "见 [ENG-123](https://linear.app/acme/issue/ENG-123)",
       "expected": "different",
       "source": "jihuanshe/linear#132"
+    },
+    {
+      "name": "domain inside double-backtick code span gained a link",
+      "category": "autolink",
+      "criticalFalsePositiveGuard": true,
+      "written": "Run ``curl -I ` example.com`` now.",
+      "actual": "Run ``curl -I ` [example.com](http://example.com)`` now.",
+      "expected": "different",
+      "source": "edge"
+    },
+    {
+      "name": "multiline double-backtick code span containing ** is unchanged",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "Use ``foo\n**bar**`` here.",
+      "actual": "Use ``foo\n**bar**`` here.",
+      "expected": "exact",
+      "source": "edge"
     }
   ]
 }

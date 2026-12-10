@@ -157,60 +157,6 @@ func InputToMap(input any) (map[string]any, error) {
 	return out, nil
 }
 
-// JSONString models Linear's `scalar JSON`, which is encoded on the wire as a
-// JSON string containing serialized JSON text (schema.graphql:19039-19041).
-type JSONString struct {
-	Value any
-}
-
-func (j JSONString) MarshalJSON() ([]byte, error) {
-	inner, err := marshalCompactNoEscape(j.Value)
-	if err != nil {
-		return nil, err
-	}
-	return marshalCompactNoEscape(string(inner))
-}
-
-func (j *JSONString) UnmarshalJSON(data []byte) error {
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		return fmt.Errorf("JSON scalar must be a JSON-encoded string: %w", err)
-	}
-	dec := json.NewDecoder(strings.NewReader(s))
-	dec.UseNumber()
-	var inner any
-	if err := dec.Decode(&inner); err != nil {
-		return fmt.Errorf("invalid JSON text inside JSON scalar: %w", err)
-	}
-	j.Value = inner
-	return nil
-}
-
-// JSONObject models Linear's `scalar JSONObject`, which is encoded on the wire
-// as an embedded JSON object (schema.graphql:19044-19047).
-type JSONObject map[string]any
-
-func (j JSONObject) MarshalJSON() ([]byte, error) {
-	if j == nil {
-		return []byte("{}"), nil
-	}
-	return marshalCompactNoEscape(map[string]any(j))
-}
-
-func (j *JSONObject) UnmarshalJSON(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var m map[string]any
-	if err := dec.Decode(&m); err != nil {
-		return fmt.Errorf("JSONObject scalar must be a JSON object: %w", err)
-	}
-	if m == nil {
-		return fmt.Errorf("JSONObject scalar must not be null")
-	}
-	*j = JSONObject(m)
-	return nil
-}
-
 // PresenceMap separates JSON field presence from null/empty values using
 // two-value lookup over json.RawMessage.
 type PresenceMap map[string]json.RawMessage

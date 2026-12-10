@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/graphql"
 	"github.com/jihuanshe/linear/internal/output"
+	"github.com/jihuanshe/linear/internal/types"
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
@@ -123,6 +125,34 @@ func checkTextFieldGuard(
 	)
 }
 
+// textChange says how an update touches a protected text field.
+type textChange int
+
+const (
+	textUntouched textChange = iota
+	textReplaced             // full replacement: a basis is mandatory
+	textDerived              // --edit / --replace-old: derived from the current value
+)
+
+// guardTextField applies the observed-value guard for one protected text field.
+// A full replacement always needs a basis; derived and untouched fields are
+// still checked against any basis the caller gave explicitly (an untouched
+// field only against its own --if-match token).
+func guardTextField(
+	orgID, objType, objID, field string,
+	present bool, cur *string,
+	ifMatch map[string]string,
+	baseDoc *basis.BaseDocument,
+	unprotected bool,
+	change textChange,
+) error {
+	_, hasTok := ifMatch[field]
+	if change != textReplaced && !hasTok && (change != textDerived || baseDoc == nil) {
+		return nil
+	}
+	return checkTextFieldGuard(orgID, objType, objID, field, present, cur, ifMatch, baseDoc, unprotected)
+}
+
 func checkBaseIDSet(baseDoc *basis.BaseDocument, field string, currentIDs []string, unprotected bool) error {
 	if unprotected {
 		return nil
@@ -154,35 +184,13 @@ func checkBaseIDSet(baseDoc *basis.BaseDocument, field string, currentIDs []stri
 			baseIDs = append(baseIDs, n.ID)
 		}
 	}
-	if !equalIDSet(baseIDs, currentIDs) {
+	if !types.SetEqual(baseIDs, currentIDs) {
 		return clierr.Conflict(
 			fmt.Sprintf("Field %q changed since `--base-file` was captured.", field),
 			"Re-read the object with `--json` and retry.",
 		).WithDetails(map[string]any{"fields": []string{field}})
 	}
 	return nil
-}
-
-func equalIDSet(a, b []string) bool {
-	sa := dedupSorted(a)
-	sb := dedupSorted(b)
-	return slices.Equal(sa, sb)
-}
-
-func dedupSorted(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, v := range in {
-		if _, ok := seen[v]; !ok {
-			seen[v] = struct{}{}
-			out = append(out, v)
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 func applyIDSetDelta(current, add, remove []string) []string {
@@ -243,64 +251,66 @@ func checkArchivedWritable(kind string, archivedAt *string, trashed *bool) error
 	return nil
 }
 
-func splitExpectFlags(expects []string, expectFields []string, hasBase bool) (map[string]string, []string, error) {
-	pairs := append([]string(nil), expects...)
-	var bareFields []string
-	for _, ef := range expectFields {
-		ef = strings.TrimSpace(ef)
-		if ef == "" {
-			return nil, nil, clierr.Validation("`--expect-field` cannot be empty.", "")
-		}
-		if strings.Contains(ef, "=") {
-			pairs = append(pairs, ef)
-		} else {
-			if !hasBase {
-				return nil, nil, clierr.Validation(
-					fmt.Sprintf("`--expect-field %s` requires `--base-file`.", ef),
-					"Pass `--base-file <path>` to compare against a saved snapshot, or use `--expect <field>=<value>`.",
-				)
-			}
-			bareFields = append(bareFields, ef)
-		}
-	}
-	parsed, err := basis.ParseFieldPairs("--expect", pairs)
+// parseExpectFlags parses `--expect field=value` pairs and bare
+// `--expect-field field` names; the latter are compared against --base-file.
+func parseExpectFlags(expects, expectFields []string, hasBase bool) (map[string]string, []string, error) {
+	parsed, err := basis.ParseFieldPairs("--expect", expects)
 	if err != nil {
 		return nil, nil, err
 	}
-	return parsed, bareFields, nil
+	fields := make([]string, 0, len(expectFields))
+	for _, ef := range expectFields {
+		ef = strings.TrimSpace(ef)
+		switch {
+		case ef == "":
+			return nil, nil, clierr.Validation("`--expect-field` cannot be empty.", "")
+		case strings.Contains(ef, "="):
+			return nil, nil, clierr.Validation(
+				fmt.Sprintf("`--expect-field` takes a field name, got %q.", ef),
+				"Use `--expect <field>=<value>` to assert an explicit value.",
+			)
+		case !hasBase:
+			return nil, nil, clierr.Validation(
+				fmt.Sprintf("`--expect-field %s` requires `--base-file`.", ef),
+				"Pass `--base-file <path>` to compare against a saved snapshot, or use `--expect <field>=<value>`.",
+			)
+		}
+		fields = append(fields, ef)
+	}
+	return parsed, fields, nil
 }
 
-func checkBaseExpectFields(baseDoc *basis.BaseDocument, fields []string, lookup func(string) (string, bool)) error {
+// checkBaseExpectFields compares each `--expect-field` against --base-file
+// using the final read's raw fields: a key missing from the read differs from
+// an explicit value (null included), references compare by `id`, and scalars
+// compare by JSON value (2 equals 2.0, not "2"). lookup only validates names.
+func checkBaseExpectFields(baseDoc *basis.BaseDocument, fields []string, lookup func(string) (string, bool), current types.PresenceMap) error {
 	if baseDoc == nil || len(fields) == 0 {
 		return nil
 	}
+	idOrScalar := func(v any) any {
+		if m, ok := v.(map[string]any); ok {
+			return m["id"]
+		}
+		return v
+	}
 	for _, f := range fields {
-		got, ok := lookup(f)
-		if !ok {
+		if _, ok := lookup(f); !ok {
 			return clierr.Validation(fmt.Sprintf("Unknown field %q in `--expect-field`.", f), "")
 		}
-		rawVal, present, err := baseDoc.Data.Decode(f)
+		want, present, err := baseDoc.Data.Decode(f)
 		if err != nil || !present {
 			return clierr.Validation(fmt.Sprintf("`--base-file` is missing field `data.%s` required by `--expect-field`.", f), "")
 		}
-		want := ""
-		switch v := rawVal.(type) {
-		case nil:
-			want = ""
-		case string:
-			want = v
-		case map[string]any:
-			if id, ok := v["id"].(string); ok {
-				want = id
-			} else {
+		if m, ok := want.(map[string]any); ok {
+			if _, ok := m["id"].(string); !ok {
 				return clierr.Validation(fmt.Sprintf("`--base-file` field `data.%s` is missing `id`.", f), "")
 			}
-		default:
-			want = fmt.Sprint(v)
 		}
-		if got != want {
+		got, curPresent, _ := current.Decode(f)
+		if !curPresent || !types.SemanticEqual(idOrScalar(want), idOrScalar(got)) {
 			return clierr.Conflict(
-				fmt.Sprintf("Field %q changed since `--base-file` (expected %q, observed %q).", f, want, got),
+				fmt.Sprintf("Field %q changed since `--base-file` (expected %v, observed %v).", f, idOrScalar(want), idOrScalar(got)),
 				"Re-read the object with `--json` and retry.",
 			).WithDetails(map[string]any{"fields": []string{f}})
 		}
@@ -308,26 +318,48 @@ func checkBaseExpectFields(baseDoc *basis.BaseDocument, fields []string, lookup 
 	return nil
 }
 
+// checkExpectValues rejects any unsupported field first (exit 2), then
+// reports every stale field in name order in one conflict.
 func checkExpectValues(expects map[string]string, lookup func(string) (string, bool)) error {
-	for k, want := range expects {
-		got, ok := lookup(k)
+	keys := slices.Sorted(maps.Keys(expects))
+	got := make(map[string]string, len(keys))
+	for _, k := range keys {
+		v, ok := lookup(k)
 		if !ok {
 			return clierr.Validation(fmt.Sprintf("Unknown field %q in `--expect`/`--expect-field`.", k), "")
 		}
-		if got != want {
-			return clierr.Conflict(
-				fmt.Sprintf("Expected field %q to be %q, but observed %q.", k, want, got),
-				"Re-read the object with `--json` and retry.",
-			).WithDetails(map[string]any{"fields": []string{k}})
+		got[k] = v
+	}
+	var stale, parts []string
+	for _, k := range keys {
+		if got[k] != expects[k] {
+			stale = append(stale, k)
+			parts = append(parts, fmt.Sprintf("%q expected %q, observed %q", k, expects[k], got[k]))
 		}
 	}
-	return nil
+	if len(stale) == 0 {
+		return nil
+	}
+	return clierr.Conflict(
+		fmt.Sprintf("Expected field values changed: %s.", strings.Join(parts, "; ")),
+		"Re-read the object with `--json` and retry.",
+	).WithDetails(map[string]any{"fields": stale})
 }
 
-func verifyExactWithBackoff(parentCtx context.Context, checkOnce func(ctx context.Context) (string, []string)) (string, []string) {
+var readBackWaits = []time.Duration{
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	1000 * time.Millisecond,
+	2000 * time.Millisecond,
+}
+
+// readBackWithBackoff runs checkOnce until it reports a status other than
+// "different" ("verified", "unavailable", ...), waiting readBackWaits between
+// attempts within a 10s budget. It returns the last status and result.
+func readBackWithBackoff[R any](parentCtx context.Context, checkOnce func(ctx context.Context) (string, R)) (string, R) {
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	defer cancel()
-	status, diff := checkOnce(ctx)
+	status, res := checkOnce(ctx)
 	for _, wait := range readBackWaits {
 		if status != "different" || ctx.Err() != nil {
 			break
@@ -337,11 +369,11 @@ func verifyExactWithBackoff(parentCtx context.Context, checkOnce func(ctx contex
 		case <-t.C:
 		case <-ctx.Done():
 			t.Stop()
-			return status, diff
+			return status, res
 		}
-		status, diff = checkOnce(ctx)
+		status, res = checkOnce(ctx)
 	}
-	return status, diff
+	return status, res
 }
 
 func emitSingleEntity(rt *Runtime, data map[string]any, meta entityMeta, quietVal string, render func(ui.Style, io.Writer)) error {
@@ -391,7 +423,7 @@ func emitUpdateResult(
 }
 
 func validateAllowedIfMatch(ifMatch map[string]string, allowed ...string) error {
-	for field := range ifMatch {
+	for _, field := range slices.Sorted(maps.Keys(ifMatch)) {
 		if !slices.Contains(allowed, field) {
 			return clierr.Validation(
 				fmt.Sprintf("Unsupported `--if-match` field %q.", field),
@@ -443,10 +475,27 @@ func omitUnselected(allowed []string, inc map[string]bool) []string {
 	return omitted
 }
 
+// subConnectionQuery reads one later page of `<rootField>(id).<connField>`,
+// selecting nodeFields.
+func subConnectionQuery(rootField, connField, nodeFields string) string {
+	return fmt.Sprintf(`query Cont($id: String!, $after: String) {
+  %s(id: $id) {
+    %s(first: 50, after: $after) {
+      nodes { %s }
+      pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+    }
+  }
+}`, rootField, connField, nodeFields)
+}
+
+// paginateSubConnection appends every remaining page of initial[connField]
+// using query (which selects `<rootField>.<connField>`), keeping the
+// `{nodes, pageInfo}` shape. Empty or repeated cursors and a continuation
+// page without the connection fail instead of truncating.
 func paginateSubConnection(
 	ctx context.Context,
 	client *graphql.Client,
-	rootField, id, connField, nodeFields string,
+	rootField, id, connField, query string,
 	initial map[string]any,
 ) error {
 	rawConn, ok := initial[connField].(map[string]any)
@@ -455,20 +504,9 @@ func paginateSubConnection(
 	}
 	piMap, _ := rawConn["pageInfo"].(map[string]any)
 	hasNext, _ := piMap["hasNextPage"].(bool)
-	if !hasNext {
-		return nil
-	}
 	nodes, _ := rawConn["nodes"].([]any)
 	endCursor, _ := piMap["endCursor"].(string)
 	seen := map[string]struct{}{}
-	q := fmt.Sprintf(`query Cont($id: String!, $after: String) {
-  %s(id: $id) {
-    %s(first: 50, after: $after) {
-      nodes { %s }
-      pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
-    }
-  }
-}`, rootField, connField, nodeFields)
 	for hasNext {
 		if endCursor == "" {
 			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s.%s reported hasNextPage=true with empty endCursor.", rootField, connField), "")
@@ -477,22 +515,23 @@ func paginateSubConnection(
 			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s.%s pagination repeated cursor %q.", rootField, connField, endCursor), "")
 		}
 		seen[endCursor] = struct{}{}
-		raw, err := queryExec(ctx, client, q, map[string]any{"id": id, "after": endCursor})
+		raw, err := queryExec(ctx, client, query, map[string]any{"id": id, "after": endCursor})
 		if err != nil {
 			return err
 		}
-		var top map[string]map[string]map[string]any
+		var top map[string]map[string]*struct {
+			Nodes    []any          `json:"nodes"`
+			PageInfo map[string]any `json:"pageInfo"`
+		}
 		if err := raw.DecodeData(&top); err != nil {
 			return clierr.Wrap(clierr.GraphQLError, "Invalid continuation page.", "", err)
 		}
-		nextConn := top[rootField][connField]
-		if nextConn == nil {
-			break
+		conn := top[rootField][connField]
+		if conn == nil {
+			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s.%s continuation page returned no connection.", rootField, connField), "Re-run the read; the object may have been deleted or become inaccessible.")
 		}
-		if more, ok := nextConn["nodes"].([]any); ok {
-			nodes = append(nodes, more...)
-		}
-		piMap, _ = nextConn["pageInfo"].(map[string]any)
+		nodes = append(nodes, conn.Nodes...)
+		piMap = conn.PageInfo
 		hasNext, _ = piMap["hasNextPage"].(bool)
 		endCursor, _ = piMap["endCursor"].(string)
 	}

@@ -57,14 +57,14 @@ type Root struct {
 	User       UserCmd       `cmd:"" help:"List workspace users."`
 	Label      LabelCmd      `cmd:"" help:"List issue labels."`
 	Auth       AuthCmd       `cmd:"" help:"Manage credentials and inspect active identity."`
-	Schema     SchemaCmd     `cmd:"" help:"Inspect embedded or live Linear GraphQL schema."`
-	API        APICmd        `cmd:"" help:"Execute a raw GraphQL query or mutation."`
-	Guide      GuideCmd      `cmd:"" help:"Read embedded Linear CLI workflow guides."`
-	Usage      UsageCmd      `cmd:"" help:"Inspect live command capability metadata."`
-	Upload     UploadCmd     `cmd:"" help:"Upload a local file via presigned URL."`
-	Download   DownloadCmd   `cmd:"" help:"Download a Linear-hosted asset."`
-	Version    VersionCmd    `cmd:"" help:"Show CLI version and contract metadata."`
-	RateLimit  RateLimitCmd  `cmd:"rate-limit" help:"Inspect current API rate-limit status (omits identifier)."`
+	Schema     SchemaCmd     `cmd:"" outputs:"raw,text,json" help:"Inspect the embedded Linear GraphQL schema."`
+	API        APICmd        `cmd:"" outputs:"json" help:"Execute a raw GraphQL query or mutation."`
+	Guide      GuideCmd      `cmd:"" outputs:"text,json" help:"Read embedded Linear CLI workflow guides."`
+	Usage      UsageCmd      `cmd:"" outputs:"text,json" help:"Inspect live command capability metadata."`
+	Upload     UploadCmd     `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Upload a local file via presigned URL."`
+	Download   DownloadCmd   `cmd:"" outputs:"text,json,quiet" help:"Download a Linear-hosted asset."`
+	Version    VersionCmd    `cmd:"" outputs:"text,json" help:"Show CLI version and contract metadata."`
+	RateLimit  RateLimitCmd  `cmd:"rate-limit" outputs:"text,json" help:"Inspect current API rate-limit status (omits identifier)."`
 }
 
 // Runtime holds per-invocation I/O, lifecycle contexts, and resolved clients.
@@ -295,7 +295,31 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		return 1
 	}
 
-	normalizedArgs := normalizeLiteralFlagValues(args)
+	newRuntime := func(kc *kong.Context, jsonMode bool) *Runtime {
+		return &Runtime{
+			Build:       build,
+			Args:        args,
+			Cwd:         cwd,
+			Stdin:       stdin,
+			Stdout:      stdout,
+			Stderr:      stderr,
+			StdoutTTY:   stdoutTTY,
+			StdinGuard:  output.NewStdinGuard(stdin),
+			BaseEnv:     os.LookupEnv,
+			Root:        root,
+			KongApp:     parser.Model.Node,
+			flags:       givenFlags(kc),
+			Timeout:     graphql.DefaultTimeout,
+			DispatchCtx: dispatchCtx,
+			InflightCtx: inflightCtx,
+			SignalCode:  func() int { return int(sigCode.Load()) },
+			effect:      clierr.EffectNone,
+			jsonMode:    jsonMode,
+			debug:       debug,
+		}
+	}
+
+	normalizedArgs := normalizeLiteralFlagValues(args, modelFlags(parser.Model.Node))
 	var kctx *kong.Context
 	func() {
 		defer func() {
@@ -321,27 +345,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		var pe *kong.ParseError
 		if errors.As(pErr, &pe) && strings.HasPrefix(pErr.Error(), "expected one of ") {
 			groupPath := selectedGroupPath(pe.Context)
-			rt := &Runtime{
-				Build:       build,
-				Args:        args,
-				Cwd:         cwd,
-				Stdin:       stdin,
-				Stdout:      stdout,
-				Stderr:      stderr,
-				StdoutTTY:   stdoutTTY,
-				StdinGuard:  output.NewStdinGuard(stdin),
-				BaseEnv:     os.LookupEnv,
-				Root:        root,
-				KongApp:     parser.Model.Node,
-				flags:       givenFlags(pe.Context),
-				Timeout:     graphql.DefaultTimeout,
-				DispatchCtx: dispatchCtx,
-				InflightCtx: inflightCtx,
-				SignalCode:  func() int { return int(sigCode.Load()) },
-				effect:      clierr.EffectNone,
-				jsonMode:    root.JSON || root.JSONL,
-				debug:       debug,
-			}
+			rt := newRuntime(pe.Context, root.JSON || root.JSONL)
 			if gErr := rt.validateGlobalFlags(); gErr != nil {
 				return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, debug)
 			}
@@ -362,30 +366,15 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		return 0
 	}
 
-	rt := &Runtime{
-		Build:       build,
-		Args:        args,
-		Cwd:         cwd,
-		Stdin:       stdin,
-		Stdout:      stdout,
-		Stderr:      stderr,
-		StdoutTTY:   stdoutTTY,
-		StdinGuard:  output.NewStdinGuard(stdin),
-		BaseEnv:     os.LookupEnv,
-		Root:        root,
-		KongApp:     parser.Model.Node,
-		flags:       givenFlags(kctx),
-		Timeout:     graphql.DefaultTimeout,
-		DispatchCtx: dispatchCtx,
-		InflightCtx: inflightCtx,
-		SignalCode:  func() int { return int(sigCode.Load()) },
-		effect:      clierr.EffectNone,
-		jsonMode:    root.JSON || root.JSONL || isRawAPICommand(kctx.Command()),
-		debug:       debug,
-	}
+	rt := newRuntime(kctx, root.JSON || root.JSONL || isRawAPICommand(kctx.Command()))
 
 	if gErr := rt.validateGlobalFlags(); gErr != nil {
 		return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, rt.debug)
+	}
+	// Reject output modes the selected command does not offer before any side effect.
+	modes := leafCapability(kctx.Selected()).OutputModes
+	if err := requireSupportedOutput(rt, slices.Contains(modes, "json"), slices.Contains(modes, "jsonl"), slices.Contains(modes, "quiet")); err != nil {
+		return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, rt.debug)
 	}
 
 	runErr := kctx.Run(rt)
@@ -401,40 +390,22 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 
 	if runErr != nil {
 		if rawExit, ok := errors.AsType[*rawExitError](runErr); ok {
-			// Raw GraphQL envelope was already written verbatim to stdout.
-			if rt.effect == clierr.EffectUnknown {
-				return 7
+			// Raw GraphQL envelope or batch receipts were already written to stdout.
+			code := rawExit.code
+			if revokeErr != nil && code == 0 {
+				code = 4
 			}
-			if rt.effect == clierr.EffectApplied {
-				return 8
-			}
-			if revokeErr != nil && rawExit.code == 0 {
-				return 4
-			}
-			return rawExit.code
+			return clierr.EffectExitCode(rt.effect, code)
 		}
 		ce := clierr.As(runErr)
 		ce.Effect = clierr.MergeEffect(ce.Effect, rt.effect)
 		return emitError(stdout, stderr, ce, rt.jsonMode, stdoutTTY, rt.debug)
 	}
-
 	if revokeErr != nil {
-		if rt.effect == clierr.EffectUnknown {
-			return 7
-		}
-		if rt.effect == clierr.EffectApplied {
-			return 8
-		}
-		return 4
+		return clierr.EffectExitCode(rt.effect, 4)
 	}
 	if code := int(sigCode.Load()); code != 0 {
-		if rt.effect == clierr.EffectUnknown {
-			return 7
-		}
-		if rt.effect == clierr.EffectApplied {
-			return 8
-		}
-		return code
+		return clierr.EffectExitCode(rt.effect, code)
 	}
 	return 0
 }
@@ -497,7 +468,7 @@ func isRawAPICommand(cmd string) bool {
 // and literal text flags when `<val>` starts with `-` (e.g. Markdown bullet
 // lists `- item` or thematic breaks `---`) so Kong does not misread prose as a
 // short flag. Known CLI flags (e.g. `--json`, `-j`, `--help`) are never swallowed.
-func normalizeLiteralFlagValues(args []string) []string {
+func normalizeLiteralFlagValues(args []string, knownFlags map[string]bool) []string {
 	literalFlags := map[string]bool{
 		"--body":        true,
 		"--title":       true,
@@ -507,43 +478,6 @@ func normalizeLiteralFlagValues(args []string) []string {
 		"--replace-new": true,
 		"--quoted-text": true,
 		"--estimate":    true,
-	}
-	knownFlags := map[string]bool{
-		"-h": true, "--help": true, "-j": true, "--json": true, "--jsonl": true,
-		"-q": true, "--quiet": true, "-o": true, "--output": true, "--spill": true,
-		"-p": true, "-y": true,
-		"--fields": true, "--timeout": true, "--no-pager": true, "--workspace": true,
-		"--version": true, "--unprotected": true, "--if-match": true, "--base-file": true,
-		"--expect": true, "--expect-field": true, "--include-values": true, "--yes": true,
-		"--body": true, "--body-file": true, "--title": true, "--subtitle": true,
-		"--name": true, "--description": true, "--description-file": true,
-		"--content": true, "--content-file": true, "--edit": true,
-		"--priority": true, "--estimate": true, "--due-date": true,
-		"--start-date": true, "--target-date": true, "--status": true,
-		"--lead": true, "--owner": true, "--color": true, "--icon": true,
-		"--state": true, "--state-type": true, "--assignee": true,
-		"--team": true, "--add-team": true, "--remove-team": true, "--all-teams": true,
-		"--project": true, "--issue": true, "--initiative": true,
-		"--parent": true, "--milestone": true, "--cycle": true,
-		"--label": true, "--add-label": true, "--remove-label": true,
-		"--unassign": true, "--unassigned": true, "--clear-estimate": true,
-		"--clear-due-date": true, "--clear-start-date": true, "--clear-target-date": true,
-		"--clear-project": true, "--clear-parent": true, "--clear-milestone": true,
-		"--clear-cycle": true, "--clear-lead": true, "--clear-owner": true,
-		"--clear-color": true, "--clear-icon": true,
-		"--replace-old": true, "--replace-new": true, "--quoted-text": true,
-		"--allow-anchor-loss": true, "--no-use-default-template": true,
-		"--permanent": true, "--public": true, "--content-type": true, "--filename": true,
-		"--metadata": true, "--resolving-comment": true,
-		"--id": true, "--id-file": true, "--url": true, "--url-file": true,
-		"--include": true, "--full": true, "--web": true, "--filter": true,
-		"--limit": true, "--all": true, "--sort": true, "--updated-since": true,
-		"--include-archived": true, "--include-disabled": true, "--with-teams": true,
-		"--search-comments": true, "--type": true, "--folder": true,
-		"--vars": true, "--operation-name": true, "--paginate": true,
-		"--live": true, "--unauthenticated": true,
-		"--list": true, "--toc": true, "--section": true, "--summary": true,
-		"--key-stdin": true, "--plaintext": true,
 	}
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -566,6 +500,26 @@ func normalizeLiteralFlagValues(args []string) []string {
 		out = append(out, a)
 	}
 	return out
+}
+
+// modelFlags returns every `--long` and `-s` flag spelling declared anywhere in
+// the Kong command tree.
+func modelFlags(n *kong.Node) map[string]bool {
+	flags := map[string]bool{}
+	var walk func(*kong.Node)
+	walk = func(n *kong.Node) {
+		for _, f := range n.Flags {
+			flags["--"+f.Name] = true
+			if f.Short != 0 {
+				flags["-"+string(f.Short)] = true
+			}
+		}
+		for _, ch := range n.Children {
+			walk(ch)
+		}
+	}
+	walk(n)
+	return flags
 }
 
 // givenFlags returns the long names of the flags Kong parsed from the command

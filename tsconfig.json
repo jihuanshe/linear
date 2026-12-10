@@ -17,5 +17,5 @@
     "allowUnusedLabels": false,
     "noImplicitOverride": true
   },
-  "include": ["conformance/**/*.ts", "test/**/*.ts"]
+  "include": ["conformance/**/*.ts", "graphql/**/*.ts", "test/**/*.ts"]
 }

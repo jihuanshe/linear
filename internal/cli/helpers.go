@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -194,6 +195,86 @@ type batchReceipt struct {
 	Effect clierr.Effect        `json:"effect"`
 	Data   any                  `json:"data,omitempty"`
 	Error  *clierr.ErrorPayload `json:"error,omitempty"`
+}
+
+// stopBatch marks a target failure that leaves state shared with later targets
+// unconfirmed; runTargets reports it and leaves the rest unattempted.
+type stopBatch struct{ error }
+
+func (e stopBatch) Unwrap() error { return e.error }
+
+// runTargets applies doOne to each target in order (SPEC §4.6). Machine modes
+// stream one NDJSON receipt per target, flushed before the next dispatch; text
+// mode prints textLine for each success and a diagnostic for each failure on
+// stderr. A failure continues with the next target; an unknown effect or a
+// signal stops dispatching and reports the rest as unattempted, as does a
+// stopBatch failure.
+func runTargets(rt *Runtime, targets []string, doOne func(string) (any, clierr.Effect, error), textLine func(string, clierr.Effect) string) error {
+	machine := rt.Root.JSON || rt.Root.JSONL
+	unattempted := func(rest []string) {
+		if machine {
+			for _, t := range rest {
+				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "unattempted", Effect: clierr.EffectNone})
+			}
+		}
+	}
+	var anyOK bool
+	var firstErr *clierr.Error
+	for i, t := range targets {
+		if rt.DispatchCtx.Err() != nil {
+			unattempted(targets[i:])
+			break
+		}
+		data, eff, err := doOne(t)
+		rt.recordEffect(eff)
+		if err == nil {
+			anyOK = true
+			if machine {
+				if wErr := emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "completed", Effect: eff, Data: data}); wErr != nil {
+					return wErr
+				}
+			} else if !rt.Root.Quiet {
+				_, _ = fmt.Fprintln(rt.Stdout, textLine(t, eff))
+			}
+			continue
+		}
+		ce := clierr.As(err)
+		ce.Effect = clierr.MergeEffect(ce.Effect, eff)
+		if firstErr == nil {
+			firstErr = ce
+		}
+		ep := ce.Envelope().Error
+		if ce.Effect == clierr.EffectUnknown {
+			if machine {
+				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "unknown", Effect: clierr.EffectUnknown, Error: &ep})
+			} else {
+				_, _ = fmt.Fprintf(rt.Stderr, "%s: unknown (%s); stopping remaining %d item(s)\n", t, ce.Message, len(targets)-i-1)
+			}
+			unattempted(targets[i+1:])
+			return &rawExitError{code: 7}
+		}
+		_, stop := errors.AsType[stopBatch](err)
+		if machine {
+			_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "failed", Effect: ce.Effect, Error: &ep})
+		} else if stop {
+			_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s); stopping remaining %d item(s)\n", t, ce.Message, len(targets)-i-1)
+		} else {
+			_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, ce.Message)
+		}
+		if stop {
+			unattempted(targets[i+1:])
+			break
+		}
+	}
+	switch {
+	case firstErr == nil:
+		return nil
+	case anyOK || rt.effect == clierr.EffectApplied:
+		return &rawExitError{code: 8}
+	case machine:
+		return &rawExitError{code: firstErr.ExitCode()}
+	}
+	return firstErr
 }
 
 // emitBatchLine serializes one compact NDJSON receipt and immediately flushes
@@ -461,6 +542,52 @@ func mutationErrorWithoutData(rt *Runtime, raw *graphql.RawResponse) error {
 		).WithEffect(clierr.EffectUnknown)
 	}
 	return clierr.New(code, msg, "")
+}
+
+// mutate dispatches one mutation and judges its receipt the same way for every
+// command (SPEC §5, applied wins): a transport error keeps its classified
+// effect, errors without data go through mutationErrorWithoutData, a missing or
+// false `data.<field>.success` is unknown, and `success: true` is applied — any
+// GraphQL error next to it then becomes VerificationError. On success it
+// decodes `data.<field>` into receipt (when non-nil). what names the write in
+// messages, e.g. "Comment deletion".
+func mutate(rt *Runtime, client *graphql.Client, query string, vars map[string]any, field, what string, receipt any) error {
+	raw, err := client.Do(rt.InflightCtx, graphql.Request{Query: query, Variables: vars})
+	if err != nil {
+		ce := clierr.As(err)
+		rt.recordEffect(ce.Effect)
+		return ce
+	}
+	if len(raw.Errors) > 0 && !raw.DataNonNil {
+		return mutationErrorWithoutData(rt, raw)
+	}
+	var data map[string]json.RawMessage
+	var ack struct {
+		Success bool `json:"success"`
+	}
+	if raw.DecodeData(&data) != nil || json.Unmarshal(data[field], &ack) != nil || !ack.Success {
+		rt.recordEffect(clierr.EffectUnknown)
+		return clierr.New(clierr.GraphQLError, what+" was not confirmed.", "Inspect Linear before retrying this write.").
+			WithEffect(clierr.EffectUnknown)
+	}
+	rt.recordEffect(clierr.EffectApplied)
+	if len(raw.Errors) > 0 {
+		return clierr.New(clierr.VerificationError, fmt.Sprintf("%s succeeded, but Linear also returned an error: %s", what, raw.Errors[0].Message),
+			"Inspect Linear to confirm the final state before retrying.").WithEffect(clierr.EffectApplied)
+	}
+	if receipt != nil {
+		if err := json.Unmarshal(data[field], receipt); err != nil {
+			return clierr.Wrap(clierr.VerificationError, what+" succeeded, but the receipt payload was invalid.", "", err).
+				WithEffect(clierr.EffectApplied)
+		}
+	}
+	return nil
+}
+
+// receiptMismatch reports an applied write whose receipt payload is incomplete or mismatched.
+func receiptMismatch(what string) error {
+	return clierr.New(clierr.VerificationError, what+" succeeded, but the receipt payload was incomplete or mismatched.",
+		"Inspect Linear to confirm the final state before retrying.").WithEffect(clierr.EffectApplied)
 }
 
 // recordRawMutationEffect inspects a raw `linear api` mutation envelope and

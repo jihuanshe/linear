@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/jihuanshe/linear/internal/clierr"
@@ -25,7 +24,6 @@ type Config struct {
 	IssueSort             string
 	IssueCreateAssignSelf string
 	Endpoint              string
-	Now                   *time.Time
 	Debug                 bool
 }
 
@@ -33,8 +31,7 @@ type Config struct {
 type EnvLookup func(string) (string, bool)
 
 // Load reads .env (without overriding already-set env vars), validates user and
-// project TOML configs, rejects legacy project `linear.toml` and `api_key` keys,
-// and validates `LINEAR_NOW`.
+// project TOML configs, and rejects legacy project `linear.toml` and `api_key` keys.
 func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 	dotEnv, err := readDotEnv(filepath.Join(cwd, ".env"))
 	if err != nil {
@@ -122,18 +119,6 @@ func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 		endpoint = strings.TrimSpace(ep)
 	}
 
-	var now *time.Time
-	if rawNow, ok := lookup("LINEAR_NOW"); ok {
-		parsed, pErr := parseISO8601WithZone(rawNow)
-		if pErr != nil {
-			return nil, nil, clierr.Validation(
-				fmt.Sprintf("Invalid LINEAR_NOW timestamp %q.", rawNow),
-				"Use an ISO 8601 / RFC 3339 timestamp with timezone, e.g. 2026-01-01T00:00:00Z.",
-			)
-		}
-		now = &parsed
-	}
-
 	debugVal, _ := lookup("LINEAR_DEBUG")
 	return &Config{
 		Workspace:             ws,
@@ -141,19 +126,8 @@ func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 		IssueSort:             issueSort,
 		IssueCreateAssignSelf: assignSelf,
 		Endpoint:              endpoint,
-		Now:                   now,
 		Debug:                 debugVal == "1" || strings.EqualFold(debugVal, "true"),
 	}, dotEnv, nil
-}
-
-func parseISO8601WithZone(s string) (time.Time, error) {
-	if s == "" {
-		return time.Time{}, errors.New("empty timestamp")
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, nil
-	}
-	return time.Parse(time.RFC3339, s)
 }
 
 func userConfigPath(goos string, lookup EnvLookup) string {
