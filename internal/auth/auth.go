@@ -399,11 +399,11 @@ func (s *OAuthSession) startExchangeLocked() *exchangeCall {
 		rawTok, _ := data["access_token"].(string)
 		tokType, _ := data["token_type"].(string)
 		s.mu.Lock()
-		if rawTok != "" {
-			// Retain for revocation on Close even if token_type fails validation.
-			s.token = rawTok
-		}
 		if rawTok == "" || !bearerTokenRe.MatchString(rawTok) || tokType != "Bearer" {
+			// Never authenticate with an invalid response; still revoke it on Close.
+			if rawTok != "" {
+				s.retired = append(s.retired, rawTok)
+			}
 			if s.pending == call {
 				s.pending = nil
 			}
@@ -414,6 +414,7 @@ func (s *OAuthSession) startExchangeLocked() *exchangeCall {
 			)
 			return
 		}
+		s.token = rawTok
 		grantedScope := s.cfg.Scope
 		if sc, ok := data["scope"].(string); ok && sc != "" {
 			grantedScope = sc
