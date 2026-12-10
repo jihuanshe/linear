@@ -123,6 +123,34 @@ func checkTextFieldGuard(
 	)
 }
 
+// textChange says how an update touches a protected text field.
+type textChange int
+
+const (
+	textUntouched textChange = iota
+	textReplaced             // full replacement: a basis is mandatory
+	textDerived              // --edit / --replace-old: derived from the current value
+)
+
+// guardTextField applies the observed-value guard for one protected text field.
+// A full replacement always needs a basis; derived and untouched fields are
+// still checked against any basis the caller gave explicitly (an untouched
+// field only against its own --if-match token).
+func guardTextField(
+	orgID, objType, objID, field string,
+	present bool, cur *string,
+	ifMatch map[string]string,
+	baseDoc *basis.BaseDocument,
+	unprotected bool,
+	change textChange,
+) error {
+	_, hasTok := ifMatch[field]
+	if change != textReplaced && !hasTok && (change != textDerived || baseDoc == nil) {
+		return nil
+	}
+	return checkTextFieldGuard(orgID, objType, objID, field, present, cur, ifMatch, baseDoc, unprotected)
+}
+
 func checkBaseIDSet(baseDoc *basis.BaseDocument, field string, currentIDs []string, unprotected bool) error {
 	if unprotected {
 		return nil

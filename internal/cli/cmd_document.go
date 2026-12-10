@@ -650,32 +650,22 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
-	if c.Edit && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if basis.TextToken(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content) != editTok {
-			return clierr.Conflict("Document `content` changed while editing.", "Re-run `--edit` against the latest content.").
-				WithDetails(map[string]any{"fields": []string{"content"}})
-		}
-	} else if wantCont {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected); err != nil {
-			return err
-		}
-	} else if _, hasTok := ifMatchMap["content"]; hasTok && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-			return err
-		}
+	_, cPres := snap.Raw["content"]
+	contChange := textUntouched
+	switch {
+	case c.Edit || hasRepOld:
+		contChange = textDerived
+	case wantCont:
+		contChange = textReplaced
+	}
+	if c.Edit && !c.Unprotected && basis.TextToken(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content) != editTok {
+		return clierr.Conflict("Document `content` changed while editing.", "Re-run `--edit` against the latest content.").
+			WithDetails(map[string]any{"fields": []string{"content"}})
+	}
+	if err := guardTextField(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected, contChange); err != nil {
+		return err
 	}
 	if hasRepOld {
-		if baseDoc != nil && !c.Unprotected {
-			if _, hasTok := ifMatchMap["content"]; !hasTok {
-				_, cPres := snap.Raw["content"]
-				if err := checkTextFieldGuard(snap.Org.ID, "Document", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-					return err
-				}
-			}
-		}
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err

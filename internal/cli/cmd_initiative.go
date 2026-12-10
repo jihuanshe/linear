@@ -492,43 +492,30 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if err := validateAllowedIfMatch(ifMatchMap, "description", "content"); err != nil {
 		return err
 	}
+	descChange := textUntouched
 	if wantDesc {
-		_, dPres := snap.Raw["description"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, c.Unprotected); err != nil {
-			return err
-		}
-	} else if _, hasTok := ifMatchMap["description"]; hasTok && !c.Unprotected {
-		_, dPres := snap.Raw["description"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, false); err != nil {
-			return err
-		}
+		descChange = textReplaced
 	}
-	if c.Edit && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if basis.TextToken(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content) != editTok {
-			return clierr.Conflict("Initiative `content` changed while editing.", "Re-run `--edit` against the latest content.").
-				WithDetails(map[string]any{"fields": []string{"content"}})
-		}
-	} else if wantCont {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected); err != nil {
-			return err
-		}
-	} else if _, hasTok := ifMatchMap["content"]; hasTok && !c.Unprotected {
-		_, cPres := snap.Raw["content"]
-		if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-			return err
-		}
+	_, dPres := snap.Raw["description"]
+	if err := guardTextField(snap.Org.ID, "Initiative", snap.ID, "description", dPres, snap.Desc, ifMatchMap, baseDoc, c.Unprotected, descChange); err != nil {
+		return err
+	}
+	_, cPres := snap.Raw["content"]
+	contChange := textUntouched
+	switch {
+	case c.Edit || hasRepOld:
+		contChange = textDerived
+	case wantCont:
+		contChange = textReplaced
+	}
+	if c.Edit && !c.Unprotected && basis.TextToken(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content) != editTok {
+		return clierr.Conflict("Initiative `content` changed while editing.", "Re-run `--edit` against the latest content.").
+			WithDetails(map[string]any{"fields": []string{"content"}})
+	}
+	if err := guardTextField(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, c.Unprotected, contChange); err != nil {
+		return err
 	}
 	if hasRepOld {
-		if baseDoc != nil && !c.Unprotected {
-			if _, hasTok := ifMatchMap["content"]; !hasTok {
-				_, cPres := snap.Raw["content"]
-				if err := checkTextFieldGuard(snap.Org.ID, "Initiative", snap.ID, "content", cPres, snap.Content, ifMatchMap, baseDoc, false); err != nil {
-					return err
-				}
-			}
-		}
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
