@@ -17,7 +17,7 @@
 | GraphQL 传输、请求期限、重试与错误分类 | `internal/graphql/`、`internal/clierr/`                                                                             |
 | 原始依据比较与 Markdown 往返等价       | `internal/basis/`、`internal/markdown/`                                                                             |
 | 结构化输出、`--spill` 与终端渲染       | `internal/output/`、`internal/ui/`、`internal/editor/`                                                              |
-| 语言无关的行为用例与 fake Linear       | `conformance/`（格式与校准见 `conformance/README.md`）                                                              |
+| 语言无关的行为用例与 fake Linear       | `conformance/`（格式见 `conformance/README.md`）                                                                    |
 | 独立 Python 可执行文件验收             | `test/contract/`（只依赖 Python 标准库，运行方式见 `test/contract/README.md`）                                      |
 | 开发工具版本与任务                     | `go.mod`、`mise.toml`、`mise.lock`、`package.json`、`package-lock.json`、`tsconfig.json`、`dprint.json`             |
 | 提交前检查与 Markdown 规则             | `prek.toml`、`.markdownlint-cli2.jsonc`、`.autocorrectrc`                                                           |
