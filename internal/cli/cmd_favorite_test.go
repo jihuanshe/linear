@@ -128,3 +128,56 @@ func TestFavoriteAddNDJSONReceiptIncludesNewlyCreatedFolderEffect(t *testing.T) 
 	run(false, "applied", 8)
 	run(true, "none", 4)
 }
+
+// TestFavoriteBatchStopsWhenFolderCreationUnconfirmed asserts that when the
+// shared folder was created but its receipt is unusable, later targets are not
+// dispatched (no second folder) and are reported as unattempted.
+func TestFavoriteBatchStopsWhenFolderCreationUnconfirmed(t *testing.T) {
+	var folderCreates, favCreates atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "CreateFavFolder"):
+			folderCreates.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"favoriteCreate":{"success":true,"favorite":{"id":"f-new","folderName":null}}},"errors":[{"message":"folderName failed","path":["favoriteCreate","favorite","folderName"]}]}`))
+		case strings.Contains(req.Query, "AddFavorite"):
+			favCreates.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"favoriteCreate":{"success":true,"favorite":{"id":"fav-x","type":"issue"}}}}`))
+		case strings.Contains(req.Query, "favorites("):
+			_, _ = w.Write([]byte(`{"data":{"favorites":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		default:
+			id, ident := testIssueUUID, "ENG-1"
+			if req.Variables["id"] == "ENG-2" {
+				id, ident = "20000000-0000-4000-8000-000000000002", "ENG-2"
+			}
+			_, _ = w.Write([]byte(issueSnapJSON(id, ident, "d", 0)))
+		}
+	})
+	rc, out, errOut := runCLI("", "favorite", "add", "ENG-1", "ENG-2", "--type", "issue", "--folder", "Review", "--jsonl")
+	if rc != 8 {
+		t.Fatalf("rc=%d stdout=%s stderr=%s, want 8", rc, out, errOut)
+	}
+	if n := folderCreates.Load(); n != 1 {
+		t.Fatalf("CreateFavFolder requests = %d, want 1", n)
+	}
+	if n := favCreates.Load(); n != 0 {
+		t.Fatalf("AddFavorite requests = %d, want 0", n)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 receipts, got %q", out)
+	}
+	var first, second batchReceipt
+	_ = json.Unmarshal([]byte(lines[0]), &first)
+	_ = json.Unmarshal([]byte(lines[1]), &second)
+	if first.ID != "ENG-1" || first.Status != "failed" || first.Effect != "applied" {
+		t.Fatalf("first receipt = %+v", first)
+	}
+	if second.ID != "ENG-2" || second.Status != "unattempted" || second.Effect != "none" {
+		t.Fatalf("second receipt = %+v", second)
+	}
+
+	rc, _, errOut = runCLI("", "favorite", "add", "ENG-1", "ENG-2", "--type", "issue", "--folder", "Review")
+	if rc != 8 || !strings.Contains(errOut, "stopping remaining 1 item(s)") {
+		t.Fatalf("text mode rc=%d stderr=%q, want 8 with stop notice", rc, errOut)
+	}
+}

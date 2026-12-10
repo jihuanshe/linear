@@ -231,10 +231,15 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		}
 		if err := mutate(rt, client, `mutation CreateFavFolder($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id folderName } } }`,
 			map[string]any{"input": map[string]any{"folderName": c.Folder}}, "favoriteCreate", "Favorite folder creation", &fd); err != nil {
+			if clierr.As(err).Effect == clierr.EffectApplied {
+				// The folder exists but its ID is unconfirmed: stop before
+				// a later target creates a second one.
+				return "", false, stopBatch{err}
+			}
 			return "", false, err
 		}
 		if strField(fd.Favorite, "id") == "" {
-			return "", false, receiptMismatch("Favorite folder creation")
+			return "", false, stopBatch{receiptMismatch("Favorite folder creation")}
 		}
 		parentFolderID = strField(fd.Favorite, "id")
 		existing = append(existing, map[string]any{"id": parentFolderID, "type": "folder", "folderName": c.Folder})

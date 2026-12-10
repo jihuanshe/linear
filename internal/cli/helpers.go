@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -196,11 +197,18 @@ type batchReceipt struct {
 	Error  *clierr.ErrorPayload `json:"error,omitempty"`
 }
 
+// stopBatch marks a target failure that leaves state shared with later targets
+// unconfirmed; runTargets reports it and leaves the rest unattempted.
+type stopBatch struct{ error }
+
+func (e stopBatch) Unwrap() error { return e.error }
+
 // runTargets applies doOne to each target in order (SPEC §4.6). Machine modes
 // stream one NDJSON receipt per target, flushed before the next dispatch; text
 // mode prints textLine for each success and a diagnostic for each failure on
 // stderr. A failure continues with the next target; an unknown effect or a
-// signal stops dispatching and reports the rest as unattempted.
+// signal stops dispatching and reports the rest as unattempted, as does a
+// stopBatch failure.
 func runTargets(rt *Runtime, targets []string, doOne func(string) (any, clierr.Effect, error), textLine func(string, clierr.Effect) string) error {
 	machine := rt.Root.JSON || rt.Root.JSONL
 	unattempted := func(rest []string) {
@@ -245,10 +253,17 @@ func runTargets(rt *Runtime, targets []string, doOne func(string) (any, clierr.E
 			unattempted(targets[i+1:])
 			return &rawExitError{code: 7}
 		}
+		_, stop := errors.AsType[stopBatch](err)
 		if machine {
 			_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "failed", Effect: ce.Effect, Error: &ep})
+		} else if stop {
+			_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s); stopping remaining %d item(s)\n", t, ce.Message, len(targets)-i-1)
 		} else {
 			_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, ce.Message)
+		}
+		if stop {
+			unattempted(targets[i+1:])
+			break
 		}
 	}
 	switch {
