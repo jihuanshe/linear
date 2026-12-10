@@ -67,6 +67,12 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 
 func (c *SchemaCmd) dump(rt *Runtime) error {
 	// The whole SDL is raw text only; type/field lookups and --search also offer --json.
+	if rt.Root.JSON {
+		return clierr.Validation(
+			"Dumping the full raw SDL does not support `--json`.",
+			"Omit `--json` for raw SDL, or pass a type/field reference (e.g. `linear schema Issue --json`) or `--search <pattern> --json`.",
+		)
+	}
 	if err := requireSupportedOutput(rt, false, false, false); err != nil {
 		return err
 	}

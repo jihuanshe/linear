@@ -200,6 +200,12 @@ func (c *AuthKeyCmd) Run(rt *Runtime) error {
 type AuthListCmd struct{}
 
 func (c *AuthListCmd) Run(rt *Runtime) error {
+	if rt.flagSet("workspace") {
+		return clierr.Validation(
+			"`auth list` does not accept `--workspace`.",
+			"Omit `--workspace` to list all locally configured workspaces.",
+		)
+	}
 	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before inspecting saved credentials.")
@@ -246,6 +252,12 @@ type AuthDefaultCmd struct {
 }
 
 func (c *AuthDefaultCmd) Run(rt *Runtime) error {
+	if rt.flagSet("workspace") {
+		return clierr.Validation(
+			"`auth default` does not accept `--workspace`.",
+			"Pass the workspace slug as a positional argument: `linear auth default <slug>`.",
+		)
+	}
 	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before changing default workspace.")
@@ -274,6 +286,12 @@ type AuthLogoutCmd struct {
 }
 
 func (c *AuthLogoutCmd) Run(rt *Runtime) error {
+	if rt.flagSet("workspace") {
+		return clierr.Validation(
+			"`auth logout` does not accept `--workspace`.",
+			"Pass the workspace slug as a positional argument: `linear auth logout <slug>`.",
+		)
+	}
 	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before logging out.")
@@ -345,6 +363,12 @@ type AuthLoginCmd struct {
 }
 
 func (c *AuthLoginCmd) Run(rt *Runtime) error {
+	if rt.flagSet("workspace") {
+		return clierr.Validation(
+			"`auth login` does not accept `--workspace`.",
+			"Remove `--workspace`; the workspace slug is detected automatically from the provided credential.",
+		)
+	}
 	if !c.KeyStdin {
 		return clierr.Validation(
 			"Non-interactive `auth login` requires `--key-stdin`.",
@@ -548,7 +572,7 @@ func (c *APICmd) Run(rt *Runtime) error {
 	if len(raw.Errors) > 0 {
 		return emitRawGraphQLError(rt, op.Kind, raw)
 	}
-	if err := emitRawGraphQL(rt, raw, rt.outputOptions(false)); err != nil {
+	if err := emitRawGraphQL(rt.Stdout, raw, rt.outputOptions(false)); err != nil {
 		return err
 	}
 	if op.Kind == graphql.OpQuery {
@@ -562,13 +586,13 @@ func (c *APICmd) Run(rt *Runtime) error {
 func emitRawGraphQLError(rt *Runtime, kind graphql.OpKind, raw *graphql.RawResponse) error {
 	// Failure receipts never write to --output or --spill (SPEC §3 & §4.8):
 	// print the raw GraphQL response to stdout and a human diagnostic to stderr.
-	_ = emitRawGraphQL(rt, raw, output.Options{Pretty: rt.StdoutTTY})
+	_ = emitRawGraphQL(rt.realStdout(), raw, output.Options{Pretty: rt.StdoutTTY})
 	code := graphql.ClassifyErrors(raw)
 	msg := "GraphQL request returned errors."
 	if len(raw.Errors) > 0 && raw.Errors[0].Message != "" {
 		msg = raw.Errors[0].Message
 	}
-	ce := clierr.New(code, msg, "").WithEffect(rt.effect)
+	ce := clierr.Wrap(code, msg, "", raw.DebugError()).WithEffect(rt.effect)
 	_, _ = io.WriteString(rt.Stderr, ce.FormatStderr(rt.debug))
 	if kind == graphql.OpMutation && rt.principal != nil && rt.principal.OAuth != nil {
 		_, _ = fmt.Fprintln(rt.Stderr, rt.principal.OAuth.WriteFailureHint())
@@ -576,14 +600,14 @@ func emitRawGraphQLError(rt *Runtime, kind graphql.OpKind, raw *graphql.RawRespo
 	return &rawExitError{code: clierr.CodeExitStatus(code)}
 }
 
-func emitRawGraphQL(rt *Runtime, raw *graphql.RawResponse, opts output.Options) error {
+func emitRawGraphQL(w io.Writer, raw *graphql.RawResponse, opts output.Options) error {
 	dec := json.NewDecoder(bytes.NewReader(raw.RawBody))
 	dec.UseNumber()
 	var decoded any
 	if err := dec.Decode(&decoded); err != nil {
-		return output.EmitBytes(rt.Stdout, append(raw.RawBody, '\n'), opts)
+		return output.EmitBytes(w, append(raw.RawBody, '\n'), opts)
 	}
-	return output.EmitJSON(rt.Stdout, decoded, opts)
+	return output.EmitJSON(w, decoded, opts)
 }
 
 func readJSONObjectSpec(flagName, spec string, stdinGuard *output.StdinGuard) (map[string]any, error) {

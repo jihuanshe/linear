@@ -28,11 +28,21 @@ func nextCursorStrict(hasNextPage bool, endCursor *string, seen map[string]struc
 		return nil, false, nil
 	}
 	if endCursor == nil || strings.TrimSpace(*endCursor) == "" {
-		return nil, false, clierr.New(clierr.GraphQLError, fmt.Sprintf("Pagination error on %s: hasNextPage is true without endCursor.", label), "")
+		return nil, false, clierr.Wrap(
+			clierr.GraphQLError,
+			fmt.Sprintf("Pagination error on %s: hasNextPage is true without endCursor.", label),
+			"",
+			fmt.Errorf("pagination: target=%s hasNextPage=true endCursor=<empty>", label),
+		)
 	}
 	c := *endCursor
 	if _, dup := seen[c]; dup {
-		return nil, false, clierr.New(clierr.GraphQLError, fmt.Sprintf("Pagination error on %s: repeated endCursor %q.", label, c), "")
+		return nil, false, clierr.Wrap(
+			clierr.GraphQLError,
+			fmt.Sprintf("Pagination error on %s: repeated endCursor %q.", label, c),
+			"",
+			fmt.Errorf("pagination: target=%s repeated_cursor=%q seen_count=%d", label, c, len(seen)),
+		)
 	}
 	seen[c] = struct{}{}
 	return &c, true, nil
@@ -67,7 +77,9 @@ func fetchAllPages[T any](
 	var all []T
 	var cursor *string
 	seen := map[string]struct{}{}
-	var lastPI PageInfo
+	var firstPI, lastPI PageInfo
+	hasAnyPage := false
+	hasFirstNonEmpty := false
 	for {
 		first := defaultPage
 		if !fetchAll && limit > 0 {
@@ -83,6 +95,14 @@ func fetchAllPages[T any](
 		if err != nil {
 			return nil, PageInfo{}, err
 		}
+		if !hasAnyPage {
+			firstPI = page.PageInfo
+			hasAnyPage = true
+		}
+		if !hasFirstNonEmpty && len(page.Nodes) > 0 {
+			firstPI = page.PageInfo
+			hasFirstNonEmpty = true
+		}
 		all = append(all, page.Nodes...)
 		lastPI = page.PageInfo
 		if !fetchAll && limit > 0 && len(all) >= limit {
@@ -96,14 +116,28 @@ func fetchAllPages[T any](
 			break
 		}
 		if page.PageInfo.EndCursor == nil || *page.PageInfo.EndCursor == "" {
-			return nil, PageInfo{}, clierr.New(clierr.GraphQLError, "Upstream reported hasNextPage=true with empty endCursor.", "")
+			return nil, PageInfo{}, clierr.Wrap(
+				clierr.GraphQLError,
+				"Upstream reported hasNextPage=true with empty endCursor.",
+				"",
+				fmt.Errorf("pagination: collected=%d hasNextPage=true endCursor=<empty>", len(all)),
+			)
 		}
 		next := *page.PageInfo.EndCursor
 		if _, dup := seen[next]; dup {
-			return nil, PageInfo{}, clierr.New(clierr.GraphQLError, fmt.Sprintf("Pagination aborted: repeated cursor %q.", next), "")
+			return nil, PageInfo{}, clierr.Wrap(
+				clierr.GraphQLError,
+				fmt.Sprintf("Pagination aborted: repeated cursor %q.", next),
+				"",
+				fmt.Errorf("pagination: collected=%d repeated_cursor=%q seen_count=%d", len(all), next, len(seen)),
+			)
 		}
 		seen[next] = struct{}{}
 		cursor = &next
+	}
+	if hasAnyPage {
+		lastPI.StartCursor = firstPI.StartCursor
+		lastPI.HasPreviousPage = firstPI.HasPreviousPage
 	}
 	if all == nil {
 		all = []T{}
@@ -173,7 +207,9 @@ func emitList[T any](
 			}
 		}
 		if rt.Root.Output != "" || rt.Root.Spill != "" {
-			return output.EmitBytes(rt.Stdout, buf.Bytes(), rt.outputOptions(false))
+			opts := rt.outputOptions(false)
+			opts.SpillExt = ".jsonl"
+			return output.EmitBytes(rt.Stdout, buf.Bytes(), opts)
 		}
 		return nil
 	}
@@ -417,7 +453,7 @@ func readTextInput(
 		edited, err := editor.Edit(initialForEdit, func(k string) string {
 			v, _ := rt.mergedEnv(k)
 			return v
-		}, rt.Stdin, rt.Stdout, rt.Stderr)
+		}, rt.Stdin, rt.realStdout(), rt.Stderr)
 		if err != nil {
 			return "", false, err
 		}
@@ -559,7 +595,7 @@ func queryExec(ctx context.Context, client *graphql.Client, query string, vars m
 		return nil, err
 	}
 	if len(raw.Errors) > 0 {
-		return raw, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
+		return raw, clierr.Wrap(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "", raw.DebugError())
 	}
 	return raw, nil
 }
@@ -585,13 +621,14 @@ func mutationErrorWithoutData(rt *Runtime, raw *graphql.RawResponse) error {
 	msg := raw.Errors[0].Message
 	if hasSubfieldError(raw.Errors) {
 		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(
+		return clierr.Wrap(
 			code,
 			msg,
 			"A receipt subfield failed after mutation execution; inspect Linear before retrying.",
+			raw.DebugError(),
 		).WithEffect(clierr.EffectUnknown)
 	}
-	return clierr.New(code, msg, "")
+	return clierr.Wrap(code, msg, "", raw.DebugError())
 }
 
 // mutate dispatches one mutation and judges its receipt the same way for every
@@ -617,13 +654,13 @@ func mutate(rt *Runtime, client *graphql.Client, query string, vars map[string]a
 	}
 	if raw.DecodeData(&data) != nil || json.Unmarshal(data[field], &ack) != nil || !ack.Success {
 		rt.recordEffect(clierr.EffectUnknown)
-		return clierr.New(clierr.GraphQLError, what+" was not confirmed.", "Inspect Linear before retrying this write.").
+		return clierr.Wrap(clierr.GraphQLError, what+" was not confirmed.", "Inspect Linear before retrying this write.", raw.DebugError()).
 			WithEffect(clierr.EffectUnknown)
 	}
 	rt.recordEffect(clierr.EffectApplied)
 	if len(raw.Errors) > 0 {
-		return clierr.New(clierr.VerificationError, fmt.Sprintf("%s succeeded, but Linear also returned an error: %s", what, raw.Errors[0].Message),
-			"Inspect Linear to confirm the final state before retrying.").WithEffect(clierr.EffectApplied)
+		return clierr.Wrap(clierr.VerificationError, fmt.Sprintf("%s succeeded, but Linear also returned an error: %s", what, raw.Errors[0].Message),
+			"Inspect Linear to confirm the final state before retrying.", raw.DebugError()).WithEffect(clierr.EffectApplied)
 	}
 	if receipt != nil {
 		if err := json.Unmarshal(data[field], receipt); err != nil {

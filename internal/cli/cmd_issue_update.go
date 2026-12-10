@@ -115,9 +115,17 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 			)
 		}
 	}
+	prep, err := c.prepare(rt)
+	if err != nil {
+		return err
+	}
+	client, err := rt.graphqlClient()
+	if err != nil {
+		return err
+	}
 	if len(c.IDs) > 1 || rt.Root.JSONL {
 		return runTargets(rt, c.IDs, func(id string) (any, clierr.Effect, error) {
-			r, err := c.update(rt, id)
+			r, err := c.update(rt, client, prep, id)
 			if err != nil {
 				return nil, clierr.As(err).Effect, err
 			}
@@ -133,7 +141,7 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 			return id
 		})
 	}
-	r, err := c.update(rt, c.IDs[0])
+	r, err := c.update(rt, client, prep, c.IDs[0])
 	if err != nil {
 		return err
 	}
@@ -153,34 +161,67 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 	return err
 }
 
-// update applies the update to one issue and returns its receipt without printing it.
-func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, error) {
-	hasTitle := rt.flagSet("title")
-	hasBody := rt.flagSet("body")
-	hasBodyFile := rt.flagSet("body-file")
-	hasReplaceOld := rt.flagSet("replace-old")
+type preparedIssueUpdate struct {
+	hasTitle       bool
+	hasBody        bool
+	hasBodyFile    bool
+	hasReplaceOld  bool
+	hasPriority    bool
+	hasEstimate    bool
+	hasDueDate     bool
+	hasState       bool
+	hasAssignee    bool
+	hasTeam        bool
+	hasProject     bool
+	hasParent      bool
+	hasMilestone   bool
+	hasCycle       bool
+	hasLabel       bool
+	hasAddLabel    bool
+	hasRemoveLabel bool
+	hasBaseFile    bool
+	fullBodyChange bool
+
+	parsedPriority int
+	parsedEstimate int
+	ifMatchMap     map[string]string
+	expectMap      map[string]string
+	expectFields   []string
+	baseDoc        *basis.BaseDocument
+	desiredBody    string
+}
+
+// prepare validates all local flags, guards, and file/stdin inputs once before
+// authentication or dispatching any target.
+func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
+	p := &preparedIssueUpdate{
+		hasTitle:       rt.flagSet("title"),
+		hasBody:        rt.flagSet("body"),
+		hasBodyFile:    rt.flagSet("body-file"),
+		hasReplaceOld:  rt.flagSet("replace-old"),
+		hasPriority:    rt.flagSet("priority"),
+		hasEstimate:    rt.flagSet("estimate"),
+		hasDueDate:     rt.flagSet("due-date"),
+		hasState:       rt.flagSet("state"),
+		hasAssignee:    rt.flagSet("assignee"),
+		hasTeam:        rt.flagSet("team"),
+		hasProject:     rt.flagSet("project"),
+		hasParent:      rt.flagSet("parent"),
+		hasMilestone:   rt.flagSet("milestone"),
+		hasCycle:       rt.flagSet("cycle"),
+		hasLabel:       rt.flagSet("label"),
+		hasAddLabel:    len(c.AddLabel) > 0,
+		hasRemoveLabel: len(c.RemoveLabel) > 0,
+		hasBaseFile:    rt.flagSet("base-file"),
+	}
 	hasReplaceNew := rt.flagSet("replace-new")
-	hasPriority := rt.flagSet("priority")
-	hasEstimate := rt.flagSet("estimate")
-	hasDueDate := rt.flagSet("due-date")
-	hasState := rt.flagSet("state")
-	hasAssignee := rt.flagSet("assignee")
-	hasTeam := rt.flagSet("team")
-	hasProject := rt.flagSet("project")
-	hasParent := rt.flagSet("parent")
-	hasMilestone := rt.flagSet("milestone")
-	hasCycle := rt.flagSet("cycle")
-	hasLabel := rt.flagSet("label")
-	hasAddLabel := len(c.AddLabel) > 0
-	hasRemoveLabel := len(c.RemoveLabel) > 0
-	hasBaseFile := rt.flagSet("base-file")
 
 	// 1. Validate all local flag mutex rules before claiming auth or network.
 	bodyModes := 0
-	if hasBody {
+	if p.hasBody {
 		bodyModes++
 	}
-	if hasBodyFile {
+	if p.hasBodyFile {
 		bodyModes++
 	}
 	if c.Edit {
@@ -192,25 +233,25 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	if c.Edit && (rt.Root.JSON || rt.Root.JSONL) {
 		return nil, clierr.Validation("`--edit` cannot be used with `--json` or `--jsonl`.", "Provide `--body` or `--body-file` instead.")
 	}
-	if err := checkReplacePair(hasReplaceOld, hasReplaceNew, c.ReplaceOld, bodyModes > 0); err != nil {
+	if err := checkReplacePair(p.hasReplaceOld, hasReplaceNew, c.ReplaceOld, bodyModes > 0); err != nil {
 		return nil, err
 	}
-	if hasLabel && (hasAddLabel || hasRemoveLabel) {
+	if p.hasLabel && (p.hasAddLabel || p.hasRemoveLabel) {
 		return nil, clierr.Validation("Cannot combine `--label` (full replacement) with `--add-label` or `--remove-label`.", "")
 	}
-	if hasAssignee && c.Unassign {
+	if p.hasAssignee && c.Unassign {
 		return nil, clierr.Validation("Cannot combine `--assignee` and `--unassign`.", "")
 	}
-	if hasEstimate && c.ClearEstimate {
+	if p.hasEstimate && c.ClearEstimate {
 		return nil, clierr.Validation("Cannot combine `--estimate` and `--clear-estimate`.", "")
 	}
-	if hasDueDate && c.ClearDueDate {
+	if p.hasDueDate && c.ClearDueDate {
 		return nil, clierr.Validation("Cannot combine `--due-date` and `--clear-due-date`.", "")
 	}
-	if hasProject && c.ClearProject {
+	if p.hasProject && c.ClearProject {
 		return nil, clierr.Validation("Cannot combine `--project` and `--clear-project`.", "")
 	}
-	if hasMilestone && c.ClearProject {
+	if p.hasMilestone && c.ClearProject {
 		return nil, clierr.Validation("Cannot combine `--milestone` and `--clear-project`.", "Clear the project without setting a milestone, or pass `--project`.")
 	}
 	for _, pair := range []struct {
@@ -218,37 +259,37 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		flag string
 		val  string
 	}{
-		{hasTitle, "--title", c.Title},
-		{hasTeam, "--team", c.Team},
-		{hasState, "--state", c.State},
-		{hasAssignee, "--assignee", c.Assignee},
-		{hasProject, "--project", c.Project},
-		{hasParent, "--parent", c.Parent},
-		{hasMilestone, "--milestone", c.Milestone},
-		{hasCycle, "--cycle", c.Cycle},
+		{p.hasTitle, "--title", c.Title},
+		{p.hasTeam, "--team", c.Team},
+		{p.hasState, "--state", c.State},
+		{p.hasAssignee, "--assignee", c.Assignee},
+		{p.hasProject, "--project", c.Project},
+		{p.hasParent, "--parent", c.Parent},
+		{p.hasMilestone, "--milestone", c.Milestone},
+		{p.hasCycle, "--cycle", c.Cycle},
 	} {
 		if pair.set && strings.TrimSpace(pair.val) == "" {
 			return nil, clierr.Validation(fmt.Sprintf("`%s` cannot be empty.", pair.flag), "Provide a non-empty value or use the corresponding `--clear-*` / `--unassign` flag.")
 		}
 	}
-	if hasParent && c.ClearParent {
+	if p.hasParent && c.ClearParent {
 		return nil, clierr.Validation("Cannot combine `--parent` and `--clear-parent`.", "")
 	}
-	if hasMilestone && c.ClearMilestone {
+	if p.hasMilestone && c.ClearMilestone {
 		return nil, clierr.Validation("Cannot combine `--milestone` and `--clear-milestone`.", "")
 	}
-	if hasCycle && c.ClearCycle {
+	if p.hasCycle && c.ClearCycle {
 		return nil, clierr.Validation("Cannot combine `--cycle` and `--clear-cycle`.", "")
 	}
 
-	if hasBaseFile && c.BaseFile == "" {
+	if p.hasBaseFile && c.BaseFile == "" {
 		return nil, clierr.Validation("`--base-file` cannot be empty.", "")
 	}
 	ifMatchMap, err := basis.ParseFieldPairs("--if-match", c.IfMatch)
 	if err != nil {
 		return nil, err
 	}
-	expectMap, expectFields, err := parseExpectFlags(c.Expect, c.ExpectField, hasBaseFile)
+	expectMap, expectFields, err := parseExpectFlags(c.Expect, c.ExpectField, p.hasBaseFile)
 	if err != nil {
 		return nil, err
 	}
@@ -256,67 +297,78 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		return nil, err
 	}
 	// guardTextField rejects this too, but only after the first read.
-	if _, ok := ifMatchMap["description"]; ok && hasBaseFile {
+	if _, ok := ifMatchMap["description"]; ok && p.hasBaseFile {
 		return nil, clierr.Validation(
 			"Cannot combine `--if-match description=...` and `--base-file` for the same field.",
 			"Specify only one basis source.",
 		)
 	}
+	if pr, ok := expectMap["priority"]; ok {
+		if n, err := parsePriority(pr); err == nil {
+			expectMap["priority"] = strconv.Itoa(n)
+		}
+	}
+	for i, f := range expectFields {
+		if f == "milestone" {
+			expectFields[i] = "projectMilestone"
+		}
+	}
+	p.ifMatchMap = ifMatchMap
+	p.expectMap = expectMap
+	p.expectFields = expectFields
 
 	// Single stdin `-` consumer check BEFORE reading or authenticating.
-	if hasBodyFile && c.BodyFile == "-" {
+	if p.hasBodyFile && c.BodyFile == "-" {
 		if err := rt.StdinGuard.Claim("`--body-file -`"); err != nil {
 			return nil, err
 		}
 	}
-	if hasBaseFile && c.BaseFile == "-" {
+	if p.hasBaseFile && c.BaseFile == "-" {
 		if err := rt.StdinGuard.Claim("`--base-file -`"); err != nil {
 			return nil, err
 		}
 	}
 
 	// Validate scalar input syntax locally.
-	var parsedPriority int
-	if hasPriority {
-		p, pErr := parsePriority(c.Priority)
+	if p.hasPriority {
+		pr, pErr := parsePriority(c.Priority)
 		if pErr != nil {
 			return nil, pErr
 		}
-		parsedPriority = p
+		p.parsedPriority = pr
 	}
-	var parsedEstimate int
-	if hasEstimate {
+	if p.hasEstimate {
 		est, eErr := parseEstimate(c.Estimate)
 		if eErr != nil {
 			return nil, eErr
 		}
-		parsedEstimate = est
+		p.parsedEstimate = est
 	}
-	if hasDueDate {
+	if p.hasDueDate {
 		if _, dErr := time.Parse("2006-01-02", c.DueDate); dErr != nil {
 			return nil, clierr.Validation(fmt.Sprintf("Invalid `--due-date` %q: expected YYYY-MM-DD.", c.DueDate), "")
 		}
 	}
 
 	// Full long-text or full collection replacement requires an explicit guard (unless --edit captures the pre-edit snapshot).
-	fullBodyChange := hasBody || hasBodyFile || c.Edit
-	if (hasBody || hasBodyFile) && !c.Unprotected && !hasBaseFile && ifMatchMap["description"] == "" {
+	p.fullBodyChange = p.hasBody || p.hasBodyFile || c.Edit
+	if (p.hasBody || p.hasBodyFile) && !c.Unprotected && !p.hasBaseFile && ifMatchMap["description"] == "" {
 		return nil, clierr.Validation(
 			"Updating `description` requires `--if-match description=<token>`, `--base-file <path|->`, or `--unprotected`.",
 			"Read the issue first with `linear issue get <id> --json` and pass `meta.hashes.description` to `--if-match`.",
 		)
 	}
-	if hasLabel && !c.Unprotected && !hasBaseFile {
+	if p.hasLabel && !c.Unprotected && !p.hasBaseFile {
 		return nil, clierr.Validation(
 			"Full label replacement (`--label`) requires `--base-file <path|->` or `--unprotected`.",
 			"Use incremental `--add-label`/`--remove-label` to update labels without a basis file.",
 		)
 	}
 
-	anyChange := hasTitle || fullBodyChange || hasReplaceOld || hasPriority || hasEstimate || c.ClearEstimate ||
-		hasDueDate || c.ClearDueDate || hasState || hasAssignee || c.Unassign || hasTeam ||
-		hasProject || c.ClearProject || hasParent || c.ClearParent || hasMilestone || c.ClearMilestone ||
-		hasCycle || c.ClearCycle || hasLabel || hasAddLabel || hasRemoveLabel
+	anyChange := p.hasTitle || p.fullBodyChange || p.hasReplaceOld || p.hasPriority || p.hasEstimate || c.ClearEstimate ||
+		p.hasDueDate || c.ClearDueDate || p.hasState || p.hasAssignee || c.Unassign || p.hasTeam ||
+		p.hasProject || c.ClearProject || p.hasParent || c.ClearParent || p.hasMilestone || c.ClearMilestone ||
+		p.hasCycle || c.ClearCycle || p.hasLabel || p.hasAddLabel || p.hasRemoveLabel
 	if !anyChange {
 		return nil, clierr.Validation("No fields specified to update.", "Pass at least one field flag such as `--title`, `--priority`, or `--body`.")
 	}
@@ -326,16 +378,44 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	if err != nil {
 		return nil, err
 	}
+	p.baseDoc = baseDoc
 
-	desiredBody, _, err := readTextInput(rt, "body", hasBody, c.Body, hasBodyFile, c.BodyFile, false, "")
+	desiredBody, _, err := readTextInput(rt, "body", p.hasBody, c.Body, p.hasBodyFile, c.BodyFile, false, "")
 	if err != nil {
 		return nil, err
 	}
+	p.desiredBody = desiredBody
+	return p, nil
+}
 
-	client, err := rt.graphqlClient()
-	if err != nil {
-		return nil, err
-	}
+// update applies the update to one issue and returns its receipt without printing it.
+func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *preparedIssueUpdate, targetID string) (*writeReceipt, error) {
+	hasTitle := p.hasTitle
+	hasBody := p.hasBody
+	hasBodyFile := p.hasBodyFile
+	hasReplaceOld := p.hasReplaceOld
+	hasPriority := p.hasPriority
+	hasEstimate := p.hasEstimate
+	hasDueDate := p.hasDueDate
+	hasState := p.hasState
+	hasAssignee := p.hasAssignee
+	hasTeam := p.hasTeam
+	hasProject := p.hasProject
+	hasParent := p.hasParent
+	hasMilestone := p.hasMilestone
+	hasCycle := p.hasCycle
+	hasLabel := p.hasLabel
+	hasAddLabel := p.hasAddLabel
+	hasRemoveLabel := p.hasRemoveLabel
+	hasBaseFile := p.hasBaseFile
+	fullBodyChange := p.fullBodyChange
+	parsedPriority := p.parsedPriority
+	parsedEstimate := p.parsedEstimate
+	ifMatchMap := p.ifMatchMap
+	expectMap := p.expectMap
+	expectFields := p.expectFields
+	baseDoc := p.baseDoc
+	desiredBody := p.desiredBody
 
 	// 2. Initial narrow read.
 	snap, err := fetchIssueSnapshot(rt.InflightCtx, client, targetID)
@@ -557,18 +637,8 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		return nil, err
 	}
 	issueLookup := func(f string) (string, bool) { return discreteIssueFieldString(&snap.Record, f) }
-	if p, ok := expectMap["priority"]; ok {
-		if n, err := parsePriority(p); err == nil {
-			expectMap["priority"] = strconv.Itoa(n)
-		}
-	}
 	if err := checkExpectValues(expectMap, issueLookup); err != nil {
 		return nil, err
-	}
-	for i, f := range expectFields {
-		if f == "milestone" {
-			expectFields[i] = "projectMilestone"
-		}
 	}
 	if err := checkBaseExpectFields(baseDoc, expectFields, issueLookup, snap.Fields); err != nil {
 		return nil, err

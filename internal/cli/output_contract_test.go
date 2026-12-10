@@ -3,8 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -700,5 +702,501 @@ func TestFavoriteListMetaOrganizationAndLimitAll(t *testing.T) {
 	}
 	if len(firsts) != 0 {
 		t.Fatalf("expected 0 requests on invalid limit flags, got %v", firsts)
+	}
+}
+
+func TestAuthCommandsRejectWorkspaceFlag(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("LINEAR_TEST_OS", "linux")
+
+	credDir := filepath.Join(xdg, "linear")
+	if err := os.MkdirAll(credDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	credPath := filepath.Join(credDir, "credentials.toml")
+	initialCreds := "default = \"ws1\"\nws1 = \"key-ws1\"\nws2 = \"key-ws2\"\n"
+	if err := os.WriteFile(credPath, []byte(initialCreds), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var hits atomic.Int32
+	var lastAuth string
+	serveLinear(t, func(w http.ResponseWriter, r *http.Request, _ gqlRequest) {
+		hits.Add(1)
+		lastAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org2","name":"WS Two","urlKey":"ws2"},"viewer":{"id":"u2","name":"Bob","displayName":"bob","email":"b@example.test","admin":false,"app":false,"active":true}}}`))
+	})
+	// Unset LINEAR_API_KEY so saved credentials.toml is active.
+	t.Setenv("LINEAR_API_KEY", "")
+	_ = os.Unsetenv("LINEAR_API_KEY")
+
+	for _, tc := range []struct {
+		name     string
+		stdin    string
+		args     []string
+		wantHint string
+	}{
+		{
+			name:     "auth logout --workspace",
+			args:     []string{"auth", "logout", "--workspace", "ws2"},
+			wantHint: "linear auth logout <slug>",
+		},
+		{
+			name:     "auth logout --workspace --json",
+			args:     []string{"auth", "logout", "--workspace", "ws2", "--json"},
+			wantHint: "linear auth logout <slug>",
+		},
+		{
+			name:  "auth login --workspace",
+			stdin: "lin_api_new\n",
+			args:  []string{"auth", "login", "--key-stdin", "--plaintext", "--workspace", "other"},
+		},
+		{
+			name:  "auth login --workspace --json",
+			stdin: "lin_api_new\n",
+			args:  []string{"auth", "login", "--key-stdin", "--plaintext", "--workspace", "other", "--json"},
+		},
+		{
+			name:     "auth default --workspace",
+			args:     []string{"auth", "default", "ws1", "--workspace", "ws2"},
+			wantHint: "linear auth default <slug>",
+		},
+		{
+			name: "auth list --workspace",
+			args: []string{"auth", "list", "--workspace", "ws2"},
+		},
+		{
+			name: "auth list --workspace --json",
+			args: []string{"auth", "list", "--workspace", "ws2", "--json"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc, out, errOut := runCLI(tc.stdin, tc.args...)
+			if rc != 2 {
+				t.Fatalf("rc=%d want 2; stdout=%q stderr=%q", rc, out, errOut)
+			}
+			if !strings.Contains(errOut, "ValidationError") {
+				t.Fatalf("stderr missing ValidationError: %q", errOut)
+			}
+			if tc.wantHint != "" && !strings.Contains(errOut, tc.wantHint) {
+				t.Fatalf("stderr missing hint %q: %q", tc.wantHint, errOut)
+			}
+		})
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests for rejected --workspace flags, got %d", hits.Load())
+	}
+	afterCreds, err := os.ReadFile(credPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterCreds) != initialCreds {
+		t.Fatalf("credentials.toml was mutated:\ngot:\n%s\nwant:\n%s", afterCreds, initialCreds)
+	}
+
+	// Control: auth whoami and auth key still honor --workspace.
+	rc, out, errOut := runCLI("", "auth", "key", "--workspace", "ws2")
+	if rc != 0 || strings.TrimSpace(out) != "key-ws2" || errOut != "" {
+		t.Fatalf("auth key --workspace ws2: rc=%d stdout=%q stderr=%q", rc, out, errOut)
+	}
+	rc, out, errOut = runCLI("", "auth", "whoami", "--workspace", "ws2", "--json")
+	if rc != 0 || errOut != "" || lastAuth != "key-ws2" || !strings.Contains(out, `"workspace":"ws2"`) {
+		t.Fatalf("auth whoami --workspace ws2: rc=%d auth=%q stdout=%q stderr=%q", rc, lastAuth, out, errOut)
+	}
+}
+
+func TestPaginationOrderAndPageInfoPreservation(t *testing.T) {
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "ForwardAPI"):
+			after, _ := req.Variables["after"].(string)
+			switch after {
+			case "":
+				_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"A"},{"id":"B"}],"pageInfo":{"startCursor":"cA","endCursor":"cB","hasPreviousPage":false,"hasNextPage":true}}}}`))
+			case "cB":
+				_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"C"},{"id":"D"}],"pageInfo":{"startCursor":"cC","endCursor":"cD","hasPreviousPage":true,"hasNextPage":true}}}}`))
+			case "cD":
+				_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"E"}],"pageInfo":{"startCursor":"cE","endCursor":"cE","hasPreviousPage":true,"hasNextPage":false}}}}`))
+			default:
+				w.WriteHeader(500)
+			}
+		case strings.Contains(req.Query, "ReverseAPI"):
+			before, _ := req.Variables["before"].(string)
+			switch before {
+			case "":
+				_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"D"},{"id":"E"}],"pageInfo":{"startCursor":"cD","endCursor":"cE","hasPreviousPage":true,"hasNextPage":false}}}}`))
+			case "cF":
+				_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"D"},{"id":"E"}],"pageInfo":{"startCursor":"cD","endCursor":"cE","hasPreviousPage":true,"hasNextPage":true}}}}`))
+			case "cD":
+				_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"B"},{"id":"C"}],"pageInfo":{"startCursor":"cB","endCursor":"cC","hasPreviousPage":true,"hasNextPage":true}}}}`))
+			case "cB":
+				_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"A"}],"pageInfo":{"startCursor":"cA","endCursor":"cA","hasPreviousPage":false,"hasNextPage":true}}}}`))
+			default:
+				w.WriteHeader(500)
+			}
+		case strings.Contains(req.Query, "ListTeams"):
+			after, _ := req.Variables["after"].(string)
+			if after == "" {
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"teams":{"nodes":[{"id":"t1","key":"A","name":"Alpha"}],"pageInfo":{"startCursor":"t1","endCursor":"t1","hasPreviousPage":false,"hasNextPage":true}}}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"teams":{"nodes":[{"id":"t2","key":"B","name":"Beta"}],"pageInfo":{"startCursor":"t2","endCursor":"t2","hasPreviousPage":true,"hasNextPage":false}}}}`))
+		case strings.Contains(req.Query, "FavoritesPage"):
+			after, _ := req.Variables["after"].(string)
+			if after == "" {
+				// Page 1 has only issue favorites (filtered out by --type project).
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"favorites":{"nodes":[{"id":"f1","type":"issue","createdAt":"2026-01-01T00:00:00Z","issue":{"id":"i1","identifier":"ENG-1","title":"One"}}],"pageInfo":{"startCursor":"f1","endCursor":"f1","hasPreviousPage":false,"hasNextPage":true}}}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"favorites":{"nodes":[{"id":"f2","type":"project","createdAt":"2026-01-02T00:00:00Z","project":{"id":"p1","slugId":"proj","name":"Proj"}}],"pageInfo":{"startCursor":"f2","endCursor":"f2","hasPreviousPage":true,"hasNextPage":false}}}}`))
+		}
+	})
+
+	extractIDs := func(nodes []map[string]any) []string {
+		ids := make([]string, 0, len(nodes))
+		for _, n := range nodes {
+			ids = append(ids, n["id"].(string))
+		}
+		return ids
+	}
+
+	// 1. Forward api --paginate preserves first page's startCursor/hasPreviousPage and latest endCursor/hasNextPage.
+	rc, out, errOut := runCLI("", "api", `query ForwardAPI($after: String) { issues(first: 2, after: $after) { nodes { id } pageInfo { startCursor endCursor hasPreviousPage hasNextPage } } }`, "--paginate")
+	if rc != 0 {
+		t.Fatalf("forward api --paginate: rc=%d stdout=%s stderr=%s", rc, out, errOut)
+	}
+	var apiResp struct {
+		Data struct {
+			Issues struct {
+				Nodes    []map[string]any `json:"nodes"`
+				PageInfo map[string]any   `json:"pageInfo"`
+			} `json:"issues"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &apiResp); err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{"A", "B", "C", "D", "E"}
+	if !slices.Equal(extractIDs(apiResp.Data.Issues.Nodes), wantOrder) {
+		t.Fatalf("forward nodes = %v, want %v", extractIDs(apiResp.Data.Issues.Nodes), wantOrder)
+	}
+	pi := apiResp.Data.Issues.PageInfo
+	if pi["startCursor"] != "cA" || pi["endCursor"] != "cE" || pi["hasPreviousPage"] != false || pi["hasNextPage"] != false {
+		t.Fatalf("forward pageInfo = %#v, want startCursor=cA endCursor=cE hasPreviousPage=false hasNextPage=false", pi)
+	}
+
+	// 2. Reverse api --paginate prepends earlier pages to preserve canonical order and keeps first page's endCursor/hasNextPage.
+	rc, out, errOut = runCLI("", "api", `query ReverseAPI($before: String) { issues(last: 2, before: $before) { nodes { id } pageInfo { startCursor endCursor hasPreviousPage hasNextPage } } }`, "--paginate")
+	if rc != 0 {
+		t.Fatalf("reverse api --paginate: rc=%d stdout=%s stderr=%s", rc, out, errOut)
+	}
+	apiResp = struct {
+		Data struct {
+			Issues struct {
+				Nodes    []map[string]any `json:"nodes"`
+				PageInfo map[string]any   `json:"pageInfo"`
+			} `json:"issues"`
+		} `json:"data"`
+	}{}
+	if err := json.Unmarshal([]byte(out), &apiResp); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(extractIDs(apiResp.Data.Issues.Nodes), wantOrder) {
+		t.Fatalf("reverse nodes = %v, want %v", extractIDs(apiResp.Data.Issues.Nodes), wantOrder)
+	}
+	pi = apiResp.Data.Issues.PageInfo
+	if pi["startCursor"] != "cA" || pi["endCursor"] != "cE" || pi["hasPreviousPage"] != false || pi["hasNextPage"] != false {
+		t.Fatalf("reverse pageInfo = %#v, want startCursor=cA endCursor=cE hasPreviousPage=false hasNextPage=false", pi)
+	}
+
+	// 3. Reverse api --paginate with initial $before preserves page 0's hasNextPage:true and endCursor.
+	rc, out, errOut = runCLI("", "api", `query ReverseAPI($before: String) { issues(last: 2, before: $before) { nodes { id } pageInfo { startCursor endCursor hasPreviousPage hasNextPage } } }`, "--paginate", "--vars", `{"before":"cF"}`)
+	if rc != 0 {
+		t.Fatalf("reverse api --paginate resumed: rc=%d stdout=%s stderr=%s", rc, out, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &apiResp); err != nil {
+		t.Fatal(err)
+	}
+	pi = apiResp.Data.Issues.PageInfo
+	if pi["startCursor"] != "cA" || pi["endCursor"] != "cE" || pi["hasPreviousPage"] != false || pi["hasNextPage"] != true {
+		t.Fatalf("resumed reverse pageInfo = %#v, want startCursor=cA endCursor=cE hasPreviousPage=false hasNextPage=true", pi)
+	}
+
+	// 4. Built-in fetchAllPages preserves first page's startCursor and hasPreviousPage.
+	rc, out, errOut = runCLI("", "team", "list", "--all", "--json")
+	if rc != 0 {
+		t.Fatalf("team list --all: rc=%d stdout=%s stderr=%s", rc, out, errOut)
+	}
+	var listRes struct {
+		Nodes    []map[string]any `json:"nodes"`
+		PageInfo PageInfo         `json:"pageInfo"`
+	}
+	if err := json.Unmarshal([]byte(out), &listRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(listRes.Nodes) != 2 || listRes.PageInfo.StartCursor == nil || *listRes.PageInfo.StartCursor != "t1" ||
+		listRes.PageInfo.EndCursor == nil || *listRes.PageInfo.EndCursor != "t2" ||
+		listRes.PageInfo.HasPreviousPage || listRes.PageInfo.HasNextPage {
+		t.Fatalf("team list --all pageInfo = %+v (start=%v end=%v)", listRes.PageInfo, listRes.PageInfo.StartCursor, listRes.PageInfo.EndCursor)
+	}
+
+	// 5. Built-in fetchAllPages skips filtered-empty first page and takes startCursor/hasPreviousPage from first non-empty page.
+	rc, out, errOut = runCLI("", "favorite", "list", "--type", "project", "--all", "--json")
+	if rc != 0 {
+		t.Fatalf("favorite list --type project --all: rc=%d stdout=%s stderr=%s", rc, out, errOut)
+	}
+	listRes = struct {
+		Nodes    []map[string]any `json:"nodes"`
+		PageInfo PageInfo         `json:"pageInfo"`
+	}{}
+	if err := json.Unmarshal([]byte(out), &listRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(listRes.Nodes) != 1 || listRes.PageInfo.StartCursor == nil || *listRes.PageInfo.StartCursor != "f2" ||
+		!listRes.PageInfo.HasPreviousPage || listRes.PageInfo.EndCursor == nil || *listRes.PageInfo.EndCursor != "f2" {
+		t.Fatalf("filtered favorite list pageInfo = %+v", listRes.PageInfo)
+	}
+}
+
+func TestTextAndQuietOutputAndSpillUniversal(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("LINEAR_TEST_OS", "linux")
+	credDir := filepath.Join(xdg, "linear")
+	if err := os.MkdirAll(credDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(credDir, "credentials.toml"), []byte("default = \"kadoraba\"\nkadoraba = \"key-1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "Whoami"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"Kadoraba","urlKey":"kadoraba"},"viewer":{"id":"u1","name":"Alex","displayName":"alex","email":"a@b.c","admin":true,"app":false,"active":true}}}`))
+		case strings.Contains(req.Query, "RateLimitStatus"):
+			_, _ = w.Write([]byte(`{"data":{"rateLimitStatus":{"kind":"api","limits":[{"type":"requests","allowedAmount":1500,"remainingAmount":1499,"requestedAmount":1,"period":3600000,"reset":0}]}}}`))
+		case strings.Contains(req.Query, "ListTeams"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"Kadoraba","urlKey":"kadoraba"},"teams":{"nodes":[{"id":"t1","key":"ENG","name":"Engineering","triageEnabled":false}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		default:
+			w.WriteHeader(500)
+		}
+	})
+
+	cases := []struct {
+		name    string
+		args    []string
+		wantSub string
+		wantExt string
+	}{
+		{name: "version text", args: []string{"version"}, wantSub: "linear 0.0.1-g0000000", wantExt: ".txt"},
+		{name: "--version flag", args: []string{"--version"}, wantSub: "linear 0.0.1-g0000000", wantExt: ".txt"},
+		{name: "version json", args: []string{"version", "--json"}, wantSub: `"contract":2`, wantExt: ".json"},
+		{name: "root nav text", args: []string{}, wantSub: "linear", wantExt: ".txt"},
+		{name: "domain nav text", args: []string{"issue"}, wantSub: "linear issue", wantExt: ".txt"},
+		{name: "domain nav json", args: []string{"issue", "--json"}, wantSub: `"linear issue"`, wantExt: ".json"},
+		{name: "usage text", args: []string{"usage"}, wantSub: "SUBCOMMAND", wantExt: ".txt"},
+		{name: "usage summary text", args: []string{"usage", "--summary"}, wantSub: "COMMAND", wantExt: ".txt"},
+		{name: "guide list text", args: []string{"guide", "--list"}, wantSub: "core", wantExt: ".txt"},
+		{name: "guide toc text", args: []string{"guide", "core", "--toc"}, wantSub: "授权与身份", wantExt: ".txt"},
+		{name: "guide body", args: []string{"guide", "core"}, wantSub: "#", wantExt: ".txt"},
+		{name: "schema search text", args: []string{"schema", "--search", "RateLimitStatus", "--limit", "1"}, wantSub: "rateLimitStatus", wantExt: ".txt"},
+		{name: "schema dump sdl", args: []string{"schema"}, wantSub: "type Query", wantExt: ".txt"},
+		{name: "auth whoami text", args: []string{"auth", "whoami"}, wantSub: "Kadoraba (kadoraba)", wantExt: ".txt"},
+		{name: "auth list text", args: []string{"auth", "list"}, wantSub: "* kadoraba", wantExt: ".txt"},
+		{name: "auth list quiet", args: []string{"auth", "list", "--quiet"}, wantSub: "kadoraba", wantExt: ".txt"},
+		{name: "rate-limit text", args: []string{"rate-limit"}, wantSub: "kind: api", wantExt: ".txt"},
+		{name: "team list text", args: []string{"team", "list"}, wantSub: "ENG", wantExt: ".txt"},
+		{name: "team list quiet", args: []string{"team", "list", "--quiet"}, wantSub: "ENG", wantExt: ".txt"},
+		{name: "team list jsonl", args: []string{"team", "list", "--jsonl"}, wantSub: `"key":"ENG"`, wantExt: ".jsonl"},
+	}
+
+	tmp := t.TempDir()
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outFile := filepath.Join(tmp, "out", tc.name+".out")
+			rc, out, errOut := runCLI("", append(slices.Clone(tc.args), "-o", outFile)...)
+			if rc != 0 || out != "" || errOut != "" {
+				t.Fatalf("-o: rc=%d stdout=%q stderr=%q", rc, out, errOut)
+			}
+			gotBytes, err := os.ReadFile(outFile)
+			if err != nil {
+				t.Fatalf("-o missing file: %v", err)
+			}
+			if !strings.Contains(string(gotBytes), tc.wantSub) {
+				t.Fatalf("-o file content = %q, want substring %q", string(gotBytes), tc.wantSub)
+			}
+
+			spillDir := filepath.Join(tmp, "spill", string(rune('a'+i)))
+			rc, out, errOut = runCLI("", append(slices.Clone(tc.args), "--spill", spillDir)...)
+			if rc != 0 || errOut != "" {
+				t.Fatalf("--spill: rc=%d stdout=%q stderr=%q", rc, out, errOut)
+			}
+			var sum struct {
+				Path   string `json:"path"`
+				Bytes  int    `json:"bytes"`
+				SHA256 string `json:"sha256"`
+			}
+			if err := json.Unmarshal([]byte(out), &sum); err != nil {
+				t.Fatalf("--spill stdout not JSON summary: %v; stdout=%q", err, out)
+			}
+			if filepath.Ext(sum.Path) != tc.wantExt {
+				t.Fatalf("--spill ext = %q, want %q (path=%s)", filepath.Ext(sum.Path), tc.wantExt, sum.Path)
+			}
+			spilled, err := os.ReadFile(sum.Path)
+			if err != nil {
+				t.Fatalf("--spill file missing: %v", err)
+			}
+			if len(spilled) != sum.Bytes || !strings.Contains(string(spilled), tc.wantSub) {
+				t.Fatalf("--spill file len=%d summary.bytes=%d content=%q", len(spilled), sum.Bytes, string(spilled))
+			}
+			if strings.Contains(string(spilled), `"sha256"`) && tc.wantExt == ".txt" {
+				t.Fatalf("--spill wrote spill metadata into spill file: %q", string(spilled))
+			}
+		})
+	}
+
+	// Invalid output path (parent is an existing regular file) fails cleanly instead of writing to stdout.
+	blockingFile := filepath.Join(tmp, "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc, out, errOut := runCLI("", "version", "-o", filepath.Join(blockingFile, "out.txt"))
+	if rc == 0 || out != "" || errOut == "" {
+		t.Fatalf("invalid -o path should fail cleanly: rc=%d stdout=%q stderr=%q", rc, out, errOut)
+	}
+
+	// Empty -o / --spill rejected with exit 2.
+	for _, args := range [][]string{{"version", "-o", ""}, {"version", "--spill", ""}} {
+		if rc, _, _ := runCLI("", args...); rc != 2 {
+			t.Fatalf("%v: rc=%d want 2", args, rc)
+		}
+	}
+
+	// Error paths never create -o or --spill files.
+	errOutFile := filepath.Join(tmp, "never-created.txt")
+	errSpillDir := filepath.Join(tmp, "never-spill")
+	if rc, _, _ := runCLI("", "guide", "no-such-guide", "-o", errOutFile); rc != 3 {
+		t.Fatalf("guide missing -o: rc=%d want 3", rc)
+	}
+	if _, err := os.Stat(errOutFile); !os.IsNotExist(err) {
+		t.Fatalf("error must not create %s", errOutFile)
+	}
+	if rc, _, _ := runCLI("", "guide", "no-such-guide", "--spill", errSpillDir); rc != 3 {
+		t.Fatalf("guide missing --spill: rc=%d want 3", rc)
+	}
+	if _, err := os.Stat(errSpillDir); !os.IsNotExist(err) {
+		t.Fatalf("error must not create %s", errSpillDir)
+	}
+
+	// Control: `linear download <url> -o <file>` writes asset bytes to <file> and receipt to stdout.
+	assetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte("BINARY-ASSET-BYTES"))
+	}))
+	t.Cleanup(assetSrv.Close)
+	dlPath := filepath.Join(tmp, "asset.bin")
+	rc, out, errOut = runCLI("", "download", assetSrv.URL+"/asset.bin", "-o", dlPath)
+	if rc != 0 || errOut != "" || !strings.Contains(out, "Downloaded 18 bytes") {
+		t.Fatalf("download -o: rc=%d stdout=%q stderr=%q", rc, out, errOut)
+	}
+	dlBytes, err := os.ReadFile(dlPath)
+	if err != nil || string(dlBytes) != "BINARY-ASSET-BYTES" {
+		t.Fatalf("download -o file corrupted: err=%v content=%q", err, string(dlBytes))
+	}
+}
+
+func TestBatchWriteUnauthenticatedPreDispatchConsistency(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("LINEAR_TEST_OS", "linux")
+	t.Setenv("LINEAR_API_KEY", "")
+	_ = os.Unsetenv("LINEAR_API_KEY")
+	t.Setenv("LINEAR_CLIENT_ID", "")
+	_ = os.Unsetenv("LINEAR_CLIENT_ID")
+	t.Setenv("LINEAR_CLIENT_SECRET", "")
+	_ = os.Unsetenv("LINEAR_CLIENT_SECRET")
+
+	for _, args := range [][]string{
+		{"issue", "update", "ENG-1", "ENG-2", "--priority", "1", "--jsonl"},
+		{"favorite", "add", "ENG-1", "ENG-2", "--jsonl"},
+		{"favorite", "remove", "ENG-1", "ENG-2", "--jsonl"},
+	} {
+		rc, out, errOut := runCLI("", args...)
+		if rc != 4 {
+			t.Fatalf("%v: rc=%d want 4; stdout=%q stderr=%q", args, rc, out, errOut)
+		}
+		var env struct {
+			OK     bool   `json:"ok"`
+			Effect string `json:"effect"`
+			Error  struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatalf("%v: expected single top-level JSON error envelope, got %q (%v)", args, out, err)
+		}
+		if env.OK || env.Effect != "none" || env.Error.Code != "AuthError" {
+			t.Fatalf("%v: unexpected envelope %+v", args, env)
+		}
+		if !strings.Contains(errOut, "AuthError") {
+			t.Fatalf("%v: expected stderr AuthError diagnostic, got %q", args, errOut)
+		}
+	}
+
+	// Offline flag validation still runs BEFORE auth on multi-ID issue update.
+	rc, out, errOut := runCLI("", "issue", "update", "ENG-1", "ENG-2", "--priority", "bogus", "--jsonl")
+	if rc != 2 || !strings.Contains(out, `"ValidationError"`) || !strings.Contains(errOut, "ValidationError") {
+		t.Fatalf("multi-ID invalid flag before auth: rc=%d stdout=%q stderr=%q", rc, out, errOut)
+	}
+}
+
+func TestDebugEnvPrintsGraphQLDiagnostics(t *testing.T) {
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, _ gqlRequest) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"data":null,"errors":[{"message":"Upstream boom","path":["teams"],"extensions":{"code":"INTERNAL_SERVER_ERROR","traceId":"trace-xyz-999"}}]}`))
+	})
+
+	for _, args := range [][]string{
+		{"team", "list", "--json"},
+		{"api", `query { teams { nodes { id } } }`},
+	} {
+		t.Setenv("LINEAR_DEBUG", "")
+		rcNoDbg, outNoDbg, errNoDbg := runCLI("", args...)
+		if rcNoDbg != 1 {
+			t.Fatalf("%v (no debug): rc=%d want 1; stdout=%q stderr=%q", args, rcNoDbg, outNoDbg, errNoDbg)
+		}
+		if strings.Contains(errNoDbg, "Debug:") || strings.Contains(errNoDbg, "trace-xyz-999") {
+			t.Fatalf("%v (no debug): stderr leaked debug info: %q", args, errNoDbg)
+		}
+
+		t.Setenv("LINEAR_DEBUG", "1")
+		rcDbg, outDbg, errDbg := runCLI("", args...)
+		if rcDbg != rcNoDbg {
+			t.Fatalf("%v (debug): rc=%d want %d", args, rcDbg, rcNoDbg)
+		}
+		if outDbg != outNoDbg {
+			t.Fatalf("%v: LINEAR_DEBUG=1 must not change stdout JSON:\nno-debug: %q\ndebug:    %q", args, outNoDbg, outDbg)
+		}
+		if errDbg == errNoDbg {
+			t.Fatalf("%v: LINEAR_DEBUG=1 stderr was identical to non-debug stderr: %q", args, errDbg)
+		}
+		if !strings.Contains(errDbg, "Debug:") || !strings.Contains(errDbg, "http_status=200") ||
+			!strings.Contains(errDbg, "trace-xyz-999") || !strings.Contains(errDbg, `"teams"`) {
+			t.Fatalf("%v (debug): stderr missing diagnostic details: %q", args, errDbg)
+		}
+	}
+}
+
+func TestSchemaDumpJSONValidationMessage(t *testing.T) {
+	rc, out, errOut := runCLI("", "schema", "--json")
+	if rc != 2 {
+		t.Fatalf("schema --json: rc=%d want 2; stdout=%q stderr=%q", rc, out, errOut)
+	}
+	if strings.Contains(out, "This command does not support `--json`.") {
+		t.Fatalf("schema --json should not say generic command unsupported message: %q", out)
+	}
+	if !strings.Contains(out, "SDL") || !strings.Contains(out, "--search") {
+		t.Fatalf("schema --json should explain raw SDL and suggest type/field or --search: stdout=%q stderr=%q", out, errOut)
 	}
 }

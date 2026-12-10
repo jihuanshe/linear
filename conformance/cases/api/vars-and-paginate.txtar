@@ -39,7 +39,7 @@ linear api - --vars -
 2
 -- no-requests --
 -- run --
-linear api 'query ($after: String) { issues(first: 1, after: $after) { nodes { identifier } pageInfo { hasNextPage endCursor } } }' --paginate
+linear api 'query ($after: String) { issues(first: 1, after: $after) { nodes { identifier } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }' --paginate
 -- stdout.json --
 {
   "data": {
@@ -51,6 +51,8 @@ linear api 'query ($after: String) { issues(first: 1, after: $after) { nodes { i
       ],
       "pageInfo": {
         "hasNextPage": false,
+        "hasPreviousPage": false,
+        "startCursor": "10000000-0000-4000-8000-000000000003",
         "endCursor": "10000000-0000-4000-8000-000000000001"
       }
     }
@@ -78,19 +80,21 @@ linear api 'query ($after: String) { issues(first: 1, after: $after) { nodes { i
 -- request-count --
 2
 -- run --
-linear api 'query ($before: String) { issues(last: 1, before: $before) { nodes { identifier } pageInfo { hasPreviousPage startCursor } } }' --paginate
+linear api 'query ($before: String) { issues(last: 1, before: $before) { nodes { identifier } pageInfo { hasPreviousPage hasNextPage startCursor endCursor } } }' --paginate
 -- stdout.json --
 {
   "data": {
     "issues": {
       "nodes": [
-        {"identifier": "ENG-1"},
+        {"identifier": "ENG-3"},
         {"identifier": "ENG-2"},
-        {"identifier": "ENG-3"}
+        {"identifier": "ENG-1"}
       ],
       "pageInfo": {
         "hasPreviousPage": false,
-        "startCursor": "10000000-0000-4000-8000-000000000003"
+        "hasNextPage": false,
+        "startCursor": "10000000-0000-4000-8000-000000000003",
+        "endCursor": "10000000-0000-4000-8000-000000000001"
       }
     }
   }

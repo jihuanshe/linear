@@ -233,8 +233,9 @@ func (c *Client) ExecutePaginated(ctx context.Context, req Request, mode Paginat
 	hasFirstExtensions := false
 	var connPath []string
 	var mergedData map[string]any
-	var allNodes []any
-	var lastPageInfo map[string]any
+	var pages [][]any
+	var totalNodes int
+	var mergedPageInfo map[string]any
 
 	for page := 0; ; page++ {
 		pageVars := make(map[string]any, len(baseVars)+1)
@@ -260,7 +261,7 @@ func (c *Client) ExecutePaginated(ctx context.Context, req Request, mode Paginat
 		}
 		dataObj, ok := doc["data"].(map[string]any)
 		if !ok || dataObj == nil {
-			return nil, nil, clierr.New(clierr.GraphQLError, "Paginated response is missing `data` object.", "")
+			return nil, nil, clierr.Wrap(clierr.GraphQLError, "Paginated response is missing `data` object.", "", raw.DebugError())
 		}
 		if page == 0 {
 			if ext, hasExt := doc["extensions"]; hasExt {
@@ -269,6 +270,9 @@ func (c *Client) ExecutePaginated(ctx context.Context, req Request, mode Paginat
 			}
 			path, findErr := findSingleConnectionPath(dataObj)
 			if findErr != nil {
+				if ce := clierr.As(findErr); ce != nil && ce.Cause == nil {
+					ce.Cause = raw.DebugError()
+				}
 				return nil, nil, findErr
 			}
 			connPath = path
@@ -277,63 +281,107 @@ func (c *Client) ExecutePaginated(ctx context.Context, req Request, mode Paginat
 
 		connObj, getErr := lookupConnection(dataObj, connPath)
 		if getErr != nil {
+			if ce := clierr.As(getErr); ce != nil && ce.Cause == nil {
+				ce.Cause = raw.DebugError()
+			}
 			return nil, nil, getErr
 		}
 		nodesRaw, hasNodes := connObj["nodes"]
 		if !hasNodes {
-			return nil, nil, clierr.New(clierr.GraphQLError, "Paginated connection is missing `nodes`.", "")
+			return nil, nil, clierr.Wrap(clierr.GraphQLError, "Paginated connection is missing `nodes`.", "", raw.DebugError())
 		}
 		nodes, isArr := nodesRaw.([]any)
 		if !isArr {
-			return nil, nil, clierr.New(clierr.GraphQLError, "Paginated connection `nodes` is not an array.", "")
+			return nil, nil, clierr.Wrap(clierr.GraphQLError, "Paginated connection `nodes` is not an array.", "", raw.DebugError())
 		}
 		pageInfoRaw, hasPI := connObj["pageInfo"]
 		if !hasPI {
-			return nil, nil, clierr.New(clierr.GraphQLError, "Paginated connection is missing `pageInfo`.", "")
+			return nil, nil, clierr.Wrap(clierr.GraphQLError, "Paginated connection is missing `pageInfo`.", "", raw.DebugError())
 		}
 		pageInfo, isPIObj := pageInfoRaw.(map[string]any)
 		if !isPIObj || pageInfo == nil {
-			return nil, nil, clierr.New(clierr.GraphQLError, "Paginated connection `pageInfo` is not an object.", "")
+			return nil, nil, clierr.Wrap(clierr.GraphQLError, "Paginated connection `pageInfo` is not an object.", "", raw.DebugError())
 		}
 		hasMore, isBool := pageInfo[mode.HasMoreField].(bool)
 		if !isBool {
-			return nil, nil, clierr.New(
+			return nil, nil, clierr.Wrap(
 				clierr.GraphQLError,
 				fmt.Sprintf("Paginated connection `pageInfo.%s` must be a boolean.", mode.HasMoreField),
 				"",
+				raw.DebugError(),
 			)
 		}
-		allNodes = append(allNodes, nodes...)
-		lastPageInfo = pageInfo
+		pages = append(pages, nodes)
+		totalNodes += len(nodes)
+		if page == 0 {
+			mergedPageInfo = maps.Clone(pageInfo)
+		} else if mode.VarName == "after" {
+			// Forward (`after`): preserve first page's startCursor/hasPreviousPage;
+			// update endCursor/hasNextPage from the latest page.
+			if v, ok := pageInfo["hasNextPage"]; ok {
+				mergedPageInfo["hasNextPage"] = v
+			}
+			if v, ok := pageInfo["endCursor"]; ok {
+				if v != nil || mergedPageInfo["endCursor"] == nil {
+					mergedPageInfo["endCursor"] = v
+				}
+			}
+			if v, ok := pageInfo["startCursor"]; ok && mergedPageInfo["startCursor"] == nil && v != nil {
+				mergedPageInfo["startCursor"] = v
+			}
+		} else {
+			// Reverse (`before`): preserve first page's endCursor/hasNextPage;
+			// update startCursor/hasPreviousPage from each earlier page.
+			if v, ok := pageInfo["hasPreviousPage"]; ok {
+				mergedPageInfo["hasPreviousPage"] = v
+			}
+			if v, ok := pageInfo["startCursor"]; ok {
+				if v != nil || mergedPageInfo["startCursor"] == nil {
+					mergedPageInfo["startCursor"] = v
+				}
+			}
+			if v, ok := pageInfo["endCursor"]; ok && mergedPageInfo["endCursor"] == nil && v != nil {
+				mergedPageInfo["endCursor"] = v
+			}
+		}
 
 		if !hasMore {
 			break
 		}
 		nextCursor, isStr := pageInfo[mode.CursorField].(string)
 		if !isStr || nextCursor == "" {
-			return nil, nil, clierr.New(
+			return nil, nil, clierr.Wrap(
 				clierr.GraphQLError,
 				fmt.Sprintf("Paginated response reported `%s: true` with an empty `%s`.", mode.HasMoreField, mode.CursorField),
 				"",
+				raw.DebugError(),
 			)
 		}
 		if _, dup := seenCursors[nextCursor]; dup {
-			return nil, nil, clierr.New(
+			return nil, nil, clierr.Wrap(
 				clierr.GraphQLError,
 				fmt.Sprintf("Pagination aborted: repeated cursor %q.", nextCursor),
 				"",
+				raw.DebugError(),
 			)
 		}
 		seenCursors[nextCursor] = struct{}{}
 		cursor = nextCursor
 	}
 
-	if allNodes == nil {
-		allNodes = []any{}
+	allNodes := make([]any, 0, totalNodes)
+	if mode.VarName == "before" {
+		for i := len(pages) - 1; i >= 0; i-- {
+			allNodes = append(allNodes, pages[i]...)
+		}
+	} else {
+		for _, p := range pages {
+			allNodes = append(allNodes, p...)
+		}
 	}
 	targetConn, _ := lookupConnection(mergedData, connPath)
 	targetConn["nodes"] = allNodes
-	targetConn["pageInfo"] = lastPageInfo
+	targetConn["pageInfo"] = mergedPageInfo
 
 	out := map[string]any{"data": mergedData}
 	if hasFirstExtensions {
