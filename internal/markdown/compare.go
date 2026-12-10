@@ -42,6 +42,10 @@ var (
 	bareHTTPRe   = regexp.MustCompile(`(?i)^https?://\S+$`)
 	// Linear rewrites a bare Issue URL to [ENG-123](url).
 	linearIssueURLRe = regexp.MustCompile(`^https://linear\.app/[A-Za-z0-9_-]+/issue/([A-Z][A-Z0-9]*-[0-9]+)(?:/[A-Za-z0-9_-]*)?$`)
+	// Linear rewrites a profile URL, bare or as a link, to @handle. Compare
+	// does not know the workspace, so any slug is accepted; the handle must
+	// match. A trailing "." is sentence punctuation, not part of the handle.
+	linearProfileURLRe = regexp.MustCompile(`^https://linear\.app/[A-Za-z0-9_-]+/profiles/([A-Za-z0-9_.-]*[A-Za-z0-9_-])`)
 )
 
 // unescapeCommonMark decodes CommonMark backslash-escaped ASCII punctuation
@@ -85,7 +89,6 @@ type mdNode struct {
 	level    int
 	ordered  bool
 	start    int
-	spread   bool
 	checked  *bool
 	cols     int
 	children []*mdNode
@@ -100,7 +103,6 @@ func (n *mdNode) propsEqual(other *mdNode) bool {
 		n.level != other.level ||
 		n.ordered != other.ordered ||
 		n.start != other.start ||
-		n.spread != other.spread ||
 		n.cols != other.cols {
 		return false
 	}
@@ -231,6 +233,9 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 	case *ast.HTMLBlock:
 		return []*mdNode{{kind: "html", value: readLines(node, src)}}
 	case *ast.List:
+		// Tight and loose lists compare alike: Linear inserts a blank line
+		// before a blockquote nested in an item, loosening the whole list.
+		// Item structure still has to match.
 		items := convertChildren(node, src)
 		start := 0
 		if node.IsOrdered() {
@@ -240,7 +245,6 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 			kind:     "list",
 			ordered:  node.IsOrdered(),
 			start:    start,
-			spread:   !node.IsTight,
 			children: items,
 		}}
 	case *ast.ListItem:
@@ -358,7 +362,6 @@ func normalizeTree(node *mdNode) {
 				prev := merged[len(merged)-1]
 				if prev.kind == "list" && !prev.ordered && curr.kind == "list" && !curr.ordered {
 					prev.children = append(prev.children, curr.children...)
-					prev.spread = prev.spread || curr.spread
 					continue
 				}
 			}
@@ -366,24 +369,9 @@ func normalizeTree(node *mdNode) {
 		}
 		node.children = merged
 	}
-	if node.kind == "list" && allSingleParagraph(node.children) {
-		node.spread = false
-		for _, item := range node.children {
-			item.spread = false
-		}
-	}
 	for _, child := range node.children {
 		normalizeTree(child)
 	}
-}
-
-func allSingleParagraph(items []*mdNode) bool {
-	for _, item := range items {
-		if len(item.children) != 1 || item.children[0].kind != "paragraph" {
-			return false
-		}
-	}
-	return true
 }
 
 func liftCodeOutOfStrong(node *mdNode) {
@@ -570,6 +558,54 @@ func bareTextBoundary(w []token, start, length int) bool {
 	return !(after == '.' && (isASCIIWord(next.ch) || next.ch == '%'))
 }
 
+// profileMention returns the handle of a Linear profile URL that starts at
+// w[i], as a link without title (any label) or as bare text, and how many
+// written tokens it spans.
+func profileMention(w []token, i int) (string, int, bool) {
+	if !w[i].isChar {
+		node := w[i].node
+		if node.kind != "link" || node.title != "" {
+			return "", 0, false
+		}
+		m := linearProfileURLRe.FindStringSubmatch(node.url)
+		if m == nil || len(m[0]) != len(node.url) {
+			return "", 0, false
+		}
+		return m[1], 1, true
+	}
+	var b strings.Builder
+	for k := i; k < len(w) && w[k].isChar; k++ {
+		b.WriteRune(w[k].ch)
+	}
+	m := linearProfileURLRe.FindStringSubmatch(b.String())
+	if m == nil || !bareTextBoundary(w, i, len(m[0])) {
+		return "", 0, false
+	}
+	return m[1], len(m[0]), true
+}
+
+// mentionAt reports whether a holds exactly "@" + handle at j, not followed by
+// more handle characters.
+func mentionAt(a []token, j int, handle string) bool {
+	end := j + 1 + len(handle)
+	if end > len(a) {
+		return false
+	}
+	for k, ch := range "@" + handle {
+		if !a[j+k].isChar || a[j+k].ch != ch {
+			return false
+		}
+	}
+	if end >= len(a) || !a[end].isChar {
+		return true
+	}
+	next := a[end].ch
+	if next == '.' {
+		return end+1 >= len(a) || !a[end+1].isChar || !(isASCIIWord(a[end+1].ch) || a[end+1].ch == '-')
+	}
+	return !isASCIIWord(next) && next != '-'
+}
+
 func sameNode(written, actual *mdNode) bool {
 	if !written.propsEqual(actual) {
 		return false
@@ -579,6 +615,13 @@ func sameNode(written, actual *mdNode) bool {
 	i, j := 0, 0
 	for i < len(w) && j < len(a) {
 		left, right := w[i], a[j]
+		if right.isChar && right.ch == '@' {
+			if handle, n, ok := profileMention(w, i); ok && mentionAt(a, j, handle) {
+				i += n
+				j += 1 + len(handle)
+				continue
+			}
+		}
 		if right.isChar {
 			if !left.isChar || left.ch != right.ch {
 				return false
@@ -616,8 +659,9 @@ func sameNode(written, actual *mdNode) bool {
 
 // Compare checks how read-back actual Markdown matches the written Markdown.
 // The comparison is directional: bare domains auto-linked by Linear in actual
-// may match bare text in written, while explicit links dropped in actual are
-// always reported as Different.
+// may match bare text in written, and profile URLs (bare or linked) in written
+// may match an @handle mention in actual, while explicit links dropped in
+// actual and mentions turned into links are always reported as Different.
 func Compare(written, actual string) Result {
 	if written == actual {
 		return Exact
