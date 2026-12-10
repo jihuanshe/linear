@@ -1,6 +1,8 @@
 /**
- * How Linear rewrites the issue descriptions it stores. Comment bodies are
- * stored verbatim (observed on Kadoraba).
+ * How Linear rewrites the issue descriptions and document content it stores.
+ * Comment bodies are stored verbatim (observed on Kadoraba). Document content
+ * gets the same bullet and link rewrites (observed downstream on
+ * `document update`).
  *
  * Only rewrites observed on Kadoraba are modeled; each rule names its
  * observation. Text the rules do not cover is stored unchanged, so a live case

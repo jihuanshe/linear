@@ -14,6 +14,7 @@ import (
 	"github.com/jihuanshe/linear/internal/basis"
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/graphql"
+	"github.com/jihuanshe/linear/internal/markdown"
 	"github.com/jihuanshe/linear/internal/output"
 	"github.com/jihuanshe/linear/internal/types"
 	"github.com/jihuanshe/linear/internal/ui"
@@ -346,6 +347,35 @@ func checkExpectValues(expects map[string]string, lookup func(string) (string, b
 	).WithDetails(map[string]any{"fields": stale})
 }
 
+// readBackDiff is one read-back attempt: fields that differ from what was
+// written, and Markdown fields Linear stored in an equivalent rewritten form.
+type readBackDiff struct {
+	different, normalized []string
+}
+
+// checkMarkdown compares a Markdown long-text field read back after a write
+// with the written value using the directional round-trip comparator.
+func (d *readBackDiff) checkMarkdown(field, written string, actual *string) {
+	result := markdown.Different
+	if actual != nil {
+		result = markdown.Compare(written, *actual)
+	}
+	switch result {
+	case markdown.Exact:
+	case markdown.Normalized:
+		d.normalized = append(d.normalized, field)
+	default:
+		d.different = append(d.different, field)
+	}
+}
+
+func (d readBackDiff) status() string {
+	if len(d.different) > 0 {
+		return "different"
+	}
+	return "verified"
+}
+
 var readBackWaits = []time.Duration{
 	250 * time.Millisecond,
 	500 * time.Millisecond,
@@ -394,23 +424,23 @@ func emitUpdateResult(
 	data any,
 	changes []changeEntry,
 	verStatus string,
-	diffFields []string,
+	rb readBackDiff,
 	quietVal string,
 	textMsg string,
 ) error {
 	if effect == clierr.EffectApplied && verStatus != "verified" {
 		msg := "Write was confirmed, but read-back verification could not confirm final state."
 		if verStatus == "different" {
-			msg = fmt.Sprintf("Write was confirmed, but read-back differed on: %s.", strings.Join(diffFields, ", "))
+			msg = fmt.Sprintf("Write was confirmed, but read-back differed on: %s.", strings.Join(rb.different, ", "))
 		}
 		return clierr.New(clierr.VerificationError, msg, "Inspect the object with `--json` to reconcile.").
 			WithEffect(clierr.EffectApplied).
-			WithDetails(map[string]any{"verification": verStatus, "fields": diffFields})
+			WithDetails(map[string]any{"verification": verStatus, "fields": rb.different})
 	}
 	if rt.Root.JSON {
 		r := writeReceipt{Effect: effect, Data: data, Changes: changes}
 		if effect == clierr.EffectApplied {
-			r.Verification = &verification{Status: verStatus}
+			r.Verification = &verification{Status: verStatus, NormalizedFields: rb.normalized}
 		}
 		return emitReceipt(rt, r)
 	}

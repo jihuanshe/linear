@@ -580,7 +580,7 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	setNullable("owner", "ownerId", hasOwner, ownerID, c.ClearOwner, curOwner)
 
 	if len(input) == 0 {
-		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", nil, snap.ID, fmt.Sprintf("No changes for initiative %s.", snap.Name))
+		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", readBackDiff{}, snap.ID, fmt.Sprintf("No changes for initiative %s.", snap.Name))
 	}
 	var rcpt struct {
 		Initiative map[string]any `json:"initiative"`
@@ -591,23 +591,23 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if strField(rcpt.Initiative, "id") == "" {
 		return receiptMismatch("Initiative update")
 	}
-	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, rb := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, readBackDiff) {
 		after, err := fetchInitiativeSnapshot(ctx, client, snap.ID)
 		if err != nil {
-			return "unavailable", nil
+			return "unavailable", readBackDiff{}
 		}
-		var diff []string
+		var d readBackDiff
 		if v, ok := input["name"].(string); ok && after.Name != v {
-			diff = append(diff, "name")
+			d.different = append(d.different, "name")
 		}
 		if v, ok := input["description"].(string); ok && (after.Desc == nil || *after.Desc != v) {
-			diff = append(diff, "description")
+			d.different = append(d.different, "description")
 		}
-		if v, ok := input["content"].(string); ok && (after.Content == nil || *after.Content != v) {
-			diff = append(diff, "content")
+		if v, ok := input["content"].(string); ok {
+			d.checkMarkdown("content", v, after.Content)
 		}
 		if v, ok := input["status"].(string); ok && after.Status != v {
-			diff = append(diff, "status")
+			d.different = append(d.different, "status")
 		}
 		chk := func(key, field string, cur *string) {
 			if v, ok := input[key]; ok {
@@ -616,7 +616,7 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 					wp = &s
 				}
 				if !strPtrEqual(cur, wp) {
-					diff = append(diff, field)
+					d.different = append(d.different, field)
 				}
 			}
 		}
@@ -629,10 +629,7 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 			ao = &id
 		}
 		chk("ownerId", "owner", ao)
-		if len(diff) > 0 {
-			return "different", diff
-		}
-		return "verified", nil
+		return d.status(), d
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Initiative, changes, verStatus, diffFields, snap.ID, fmt.Sprintf("Updated initiative %s.", strField(rcpt.Initiative, "name")))
+	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Initiative, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated initiative %s.", strField(rcpt.Initiative, "name")))
 }
