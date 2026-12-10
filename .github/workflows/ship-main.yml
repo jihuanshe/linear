@@ -122,7 +122,7 @@ jobs:
                 '.distribution == "jihuanshe/linear" and .version == $v and .contract == 2' >/dev/null
               "$release_binary" usage --json | jq -e \
                 '.command.path == "linear" and (["linear issue", "linear favorite", "linear guide", "linear schema"] - [.subcommands[].path] == [])' >/dev/null
-              "$release_binary" guide --json | jq -e 'any(.[]; .name == "core")' >/dev/null
+              "$release_binary" guide --json | jq -e 'any(.guides[]; .name == "core")' >/dev/null
               "$release_binary" guide core --json | jq -e '.name == "core" and (.body | test("\\S"))' >/dev/null
               "$release_binary" schema Issue --json | jq -e '.name == "Issue"' >/dev/null
             )
