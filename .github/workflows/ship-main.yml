@@ -118,32 +118,13 @@ jobs:
               fi
 
               "$release_binary" guide --list >/dev/null
-              RELEASE_BINARY="$release_binary" EXPECTED_VERSION="$VERSION" python3 - <<'PY'
-          import json, os, subprocess
-
-          def run_json(*args):
-              out = subprocess.check_output([os.environ["RELEASE_BINARY"], *args], text=True)
-              return json.loads(out)
-
-          ident = run_json("version", "--json")
-          assert ident["distribution"] == "jihuanshe/linear", ident
-          assert ident["version"] == os.environ["EXPECTED_VERSION"], ident
-          assert ident["contract"] == 2, ident
-
-          usage = run_json("usage", "--json")
-          assert usage["command"]["path"] == "linear", usage
-          sub_paths = {c["path"] for c in usage["subcommands"]}
-          assert {"linear issue", "linear favorite", "linear guide", "linear schema"} <= sub_paths, sub_paths
-
-          guides = run_json("guide", "--json")
-          guide_names = {g["name"] for g in guides}
-          assert "core" in guide_names, guide_names
-          core = run_json("guide", "core", "--json")
-          assert core["name"] == "core" and core["body"].strip(), core
-
-          issue_type = run_json("schema", "Issue", "--json")
-          assert issue_type["name"] == "Issue", issue_type
-          PY
+              "$release_binary" version --json | jq -e --arg v "$VERSION" \
+                '.distribution == "jihuanshe/linear" and .version == $v and .contract == 2' >/dev/null
+              "$release_binary" usage --json | jq -e \
+                '.command.path == "linear" and (["linear issue", "linear favorite", "linear guide", "linear schema"] - [.subcommands[].path] == [])' >/dev/null
+              "$release_binary" guide --json | jq -e 'any(.[]; .name == "core")' >/dev/null
+              "$release_binary" guide core --json | jq -e '.name == "core" and (.body | test("\\S"))' >/dev/null
+              "$release_binary" schema Issue --json | jq -e '.name == "Issue"' >/dev/null
             )
             rm -rf "$smoke_dir"
           fi

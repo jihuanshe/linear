@@ -1,2 +1,3 @@
 graphql/schema.graphql linguist-generated=true
 *.snap whitespace=-trailing-space
+conformance/** text eol=lf

@@ -1,0 +1,49 @@
+api classifies a document by its executed operation, not by keywords in fragment names, string arguments, comments or line breaks; only mutations need --unprotected.
+-- run --
+linear api '{ viewer { id } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- requests.json --
+[{"...": true, "operation": "query"}]
+-- run --
+linear api 'fragment mutation on User { id } query Read { viewer { ...mutation } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- requests.json --
+[{"...": true, "operation": "query"}]
+-- stdin --
+# mutation Fake { ignored }
+query Read { viewer { id } }
+-- run --
+linear api -
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- requests.json --
+[{"...": true, "operation": "query"}]
+-- faults.json --
+[{"on": "mutation", "action": "status", "status": 200, "body": {"data": {"issueDelete": {"success": true}}}}]
+-- run --
+linear api 'mutation{ issueDelete(id: "x") { success } }' --unprotected
+-- stdout.json --
+{"data": {"issueDelete": {"success": true}}}
+-- requests.json --
+[{"...": true, "operation": "mutation"}]
+-- faults.json --
+[{"on": "mutation", "action": "status", "status": 200, "body": {"data": {"issueDelete": {"success": true}}}}]
+-- stdin --
+mutation
+mutation { issueDelete(id: "query { fake }") { success } }
+-- run --
+linear api - --unprotected
+-- stdout.json --
+{"data": {"issueDelete": {"success": true}}}
+-- requests.json --
+[{"...": true, "operation": "mutation"}]
+-- faults.json --
+[{"on": "mutation", "action": "status", "status": 200, "body": {"data": {"issueDelete": {"success": true}}}}]
+-- run --
+linear api 'fragment Fields on IssueArchivePayload { success } mutation Write { issueDelete(id: "x") { ...Fields } }' --unprotected
+-- stdout.json --
+{"data": {"issueDelete": {"success": true}}}
+-- requests.json --
+[{"...": true, "operation": "mutation"}]

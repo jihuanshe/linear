@@ -1,0 +1,25 @@
+Help goes to stdout and exits 0; an unknown option or command prints its usage diagnostic on stderr only and exits 2, without any request.
+-- run --
+linear --help
+-- stdout --
+{{*}}Usage:{{*}}
+-- no-requests --
+-- run --
+linear issue update --help
+-- stdout --
+{{*}}Usage:{{*}}
+-- no-requests --
+-- run --
+linear --unknown-contract-option
+-- stderr --
+{{*}}--unknown-contract-option{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear unknown-contract-command
+-- stderr --
+{{*}}unknown-contract-command{{*}}
+-- exit --
+2
+-- no-requests --

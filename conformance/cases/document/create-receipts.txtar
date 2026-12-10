@@ -1,0 +1,73 @@
+document create reports what its receipt proves: a missing, null or unconfirmed payload is unknown (exit 7); a confirmed write without a usable document identity, or with field errors beside the identity, is applied but failed (exit 8). The mutation is sent once.
+-- faults.json --
+[{"on": "mutation:documentCreate", "action": "status", "status": 200, "body": {"data": {}}}]
+-- run --
+linear document create --title probe --json
+-- stdout.json --
+{"ok": false, "effect": "unknown", "error": {"...": true}, "...": true}
+-- stderr --
+{{*}}
+-- exit --
+7
+-- mutations.json --
+{"documentCreate": 1}
+-- faults.json --
+[{"on": "mutation:documentCreate", "action": "status", "status": 200, "body": {"data": {"documentCreate": null}}}]
+-- run --
+linear document create --title probe --json
+-- stdout.json --
+{"ok": false, "effect": "unknown", "error": {"...": true}, "...": true}
+-- stderr --
+{{*}}
+-- exit --
+7
+-- mutations.json --
+{"documentCreate": 1}
+-- faults.json --
+[{"on": "mutation:documentCreate", "action": "status", "status": 200, "body": {"data": {"documentCreate": {"success": false}}}}]
+-- run --
+linear document create --title probe --json
+-- stdout.json --
+{"ok": false, "effect": "unknown", "error": {"...": true}, "...": true}
+-- stderr --
+{{*}}
+-- exit --
+7
+-- mutations.json --
+{"documentCreate": 1}
+-- faults.json --
+[{"on": "mutation:documentCreate", "action": "status", "status": 200, "body": {"data": {"documentCreate": {"success": true, "document": {"title": "probe"}}}}}]
+-- run --
+linear document create --title probe --json
+-- stdout.json --
+{"ok": false, "effect": "applied", "error": {"...": true}, "...": true}
+-- stderr --
+{{*}}
+-- exit --
+8
+-- mutations.json --
+{"documentCreate": 1}
+-- faults.json --
+[{"on": "mutation:documentCreate", "action": "status", "status": 200, "body": {"data": {"documentCreate": {"success": true, "document": null}}}}]
+-- run --
+linear document create --title probe --json
+-- stdout.json --
+{"ok": false, "effect": "applied", "error": {"...": true}, "...": true}
+-- stderr --
+{{*}}
+-- exit --
+8
+-- mutations.json --
+{"documentCreate": 1}
+-- faults.json --
+[{"on": "mutation:documentCreate", "action": "status", "status": 200, "body": {"data": {"documentCreate": {"success": true, "document": {"id": "00000000-0000-4000-8000-000000000001"}}}, "errors": [{"message": "receipt field unavailable", "path": ["documentCreate", "document", "title"]}]}}]
+-- run --
+linear document create --title probe --json
+-- stdout.json --
+{"ok": false, "effect": "applied", "error": {"...": true}, "...": true}
+-- stderr --
+{{*}}
+-- exit --
+8
+-- mutations.json --
+{"documentCreate": 1}

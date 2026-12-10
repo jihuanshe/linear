@@ -82,7 +82,8 @@ export interface FaultRule {
   nth?: number
   times?: number
   /**
-   * `status` returns `status`/`body` without executing.
+   * `status` returns `status`/`body` without executing; a string body is
+   *   sent verbatim instead of as JSON.
    * `partial` executes and merges `errors` into the GraphQL response (for
    *   example complexity errors alongside partial `data`).
    * `drop-after` executes, then closes the connection without a response.
@@ -215,7 +216,9 @@ export class FakeLinear {
     return this.store.snapshot()
   }
 
+  /** Every matching rule counts the request; the first one in range applies. */
   #fault(operation: string, fields: string[]): FaultRule | undefined {
+    let applied: FaultRule | undefined
     for (const rule of this.#faults) {
       const [kind, field] = rule.on.split(":")
       if (kind !== operation || (field != null && !fields.includes(field))) {
@@ -225,9 +228,11 @@ export class FakeLinear {
       const seen = (this.#seen.get(rule) ?? 0) + 1
       this.#seen.set(rule, seen)
       const nth = rule.nth ?? 1
-      if (seen >= nth && seen < nth + (rule.times ?? 1)) return rule
+      if (applied == null && seen >= nth && seen < nth + (rule.times ?? 1)) {
+        applied = rule
+      }
     }
-    return undefined
+    return applied
   }
 
   async #handle(request: Request): Promise<Response> {
@@ -713,7 +718,8 @@ function json(
   body: unknown,
   headers: Record<string, string> = {},
 ): Response {
-  return new Response(JSON.stringify(body), {
+  // A string body goes out as is, such as an HTML page from a failing proxy.
+  return new Response(typeof body === "string" ? body : JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json", ...headers },
   })
