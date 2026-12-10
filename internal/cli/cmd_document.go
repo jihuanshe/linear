@@ -44,6 +44,23 @@ const documentListQuery = `query ListDocuments($first: Int, $after: String, $inc
   }
 }`
 
+// documentRow is the typed view of a `document list` node (see teamRow).
+type documentRow struct {
+	ID        string `json:"id"`
+	SlugID    string `json:"slugId"`
+	Title     string `json:"title"`
+	UpdatedAt string `json:"updatedAt"`
+	Project   struct {
+		Name string `json:"name"`
+	} `json:"project"`
+	Issue struct {
+		Identifier string `json:"identifier"`
+	} `json:"issue"`
+	Initiative struct {
+		Name string `json:"name"`
+	} `json:"initiative"`
+}
+
 func (c *DocumentListCmd) Run(rt *Runtime) error {
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
@@ -76,21 +93,21 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 		filter["initiative"] = map[string]any{"id": map[string]any{"eq": snap.ID}}
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[documentRow]], error) {
 		vars := map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived}
 		if len(filter) > 0 {
 			vars["filter"] = filter
 		}
 		raw, err := queryExec(ctx, client, documentListQuery, vars)
 		if err != nil {
-			return Connection[passNode[linearNode]]{}, err
+			return Connection[passNode[documentRow]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                          `json:"organization"`
-			Documents    Connection[passNode[linearNode]] `json:"documents"`
+			Organization orgMeta                           `json:"organization"`
+			Documents    Connection[passNode[documentRow]] `json:"documents"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid documents response.", "", err)
+			return Connection[passNode[documentRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid documents response.", "", err)
 		}
 		org = d.Organization
 		return d.Documents, nil
@@ -98,7 +115,7 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[linearNode]) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[documentRow]) string {
 		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))

@@ -47,6 +47,22 @@ const projectListQuery = `query ListProjects($first: Int, $after: String, $inclu
   }
 }`
 
+// projectRow is the typed view of a `project list` node (see teamRow).
+type projectRow struct {
+	ID         string `json:"id"`
+	SlugID     string `json:"slugId"`
+	Name       string `json:"name"`
+	TargetDate string `json:"targetDate"`
+	Status     struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	} `json:"status"`
+	Lead struct {
+		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+	} `json:"lead"`
+}
+
 func (c *ProjectListCmd) Run(rt *Runtime) error {
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
@@ -79,21 +95,21 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 		filter["lead"] = map[string]any{"id": map[string]any{"eq": uid}}
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[objectStatusNode]], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[projectRow]], error) {
 		vars := map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived}
 		if len(filter) > 0 {
 			vars["filter"] = filter
 		}
 		raw, err := queryExec(ctx, client, projectListQuery, vars)
 		if err != nil {
-			return Connection[passNode[objectStatusNode]]{}, err
+			return Connection[passNode[projectRow]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                                `json:"organization"`
-			Projects     Connection[passNode[objectStatusNode]] `json:"projects"`
+			Organization orgMeta                          `json:"organization"`
+			Projects     Connection[passNode[projectRow]] `json:"projects"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[objectStatusNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid projects response.", "", err)
+			return Connection[passNode[projectRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid projects response.", "", err)
 		}
 		org = d.Organization
 		return d.Projects, nil
@@ -106,7 +122,7 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[objectStatusNode]) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[projectRow]) string {
 		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
@@ -458,11 +474,17 @@ func extractConnIDs(m map[string]any, field string) []string {
 	return out
 }
 
+// idNameRow is the typed view of a node matched by name.
+type idNameRow struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 func resolveProjectStatusID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
 	if uuidRe.MatchString(ref) {
 		return ref, nil
 	}
-	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearRef]], error) {
+	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[idNameRow]], error) {
 		raw, err := queryExec(ctx, client, `query ProjectStatuses($first: Int, $after: String) {
   projectStatuses(first: $first, after: $after) {
     nodes { id name type }
@@ -470,13 +492,13 @@ func resolveProjectStatusID(ctx context.Context, client *graphql.Client, ref str
   }
 }`, map[string]any{"first": first, "after": after})
 		if err != nil {
-			return Connection[passNode[linearRef]]{}, err
+			return Connection[passNode[idNameRow]]{}, err
 		}
 		var d struct {
-			ProjectStatuses Connection[passNode[linearRef]] `json:"projectStatuses"`
+			ProjectStatuses Connection[passNode[idNameRow]] `json:"projectStatuses"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearRef]]{}, err
+			return Connection[passNode[idNameRow]]{}, err
 		}
 		return d.ProjectStatuses, nil
 	})
@@ -512,7 +534,7 @@ func resolveProjectLabelIDs(ctx context.Context, client *graphql.Client, refs []
 	if allUUID {
 		return append([]string(nil), refs...), nil
 	}
-	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearRef]], error) {
+	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[idNameRow]], error) {
 		raw, err := queryExec(ctx, client, `query ProjectLabels($first: Int, $after: String) {
   projectLabels(first: $first, after: $after) {
     nodes { id name }
@@ -520,13 +542,13 @@ func resolveProjectLabelIDs(ctx context.Context, client *graphql.Client, refs []
   }
 }`, map[string]any{"first": first, "after": after})
 		if err != nil {
-			return Connection[passNode[linearRef]]{}, err
+			return Connection[passNode[idNameRow]]{}, err
 		}
 		var d struct {
-			ProjectLabels Connection[passNode[linearRef]] `json:"projectLabels"`
+			ProjectLabels Connection[passNode[idNameRow]] `json:"projectLabels"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearRef]]{}, err
+			return Connection[passNode[idNameRow]]{}, err
 		}
 		return d.ProjectLabels, nil
 	})

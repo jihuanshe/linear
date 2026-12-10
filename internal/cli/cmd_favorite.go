@@ -22,8 +22,27 @@ type FavoriteCmd struct {
 	Remove FavoriteRemoveCmd `cmd:"" outputs:"text,json,jsonl,quiet" writes:"true" help:"Remove one or more issues/projects from favorites (idempotent)."`
 }
 
-func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]passNode[linearNode], PageInfo, error) {
-	return fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
+// favoriteRow is the typed view of a favorite node (see teamRow).
+type favoriteRow struct {
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	FolderName string `json:"folderName"`
+	CreatedAt  string `json:"createdAt"`
+	Parent     struct {
+		FolderName string `json:"folderName"`
+	} `json:"parent"`
+	Issue struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	} `json:"issue"`
+	Project struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"project"`
+}
+
+func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]passNode[favoriteRow], PageInfo, error) {
+	return fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[favoriteRow]], error) {
 		raw, err := queryExec(ctx, client, `query FavoritesPage($first: Int, $after: String) {
   favorites(first: $first, after: $after) {
     nodes {
@@ -36,13 +55,13 @@ func fetchAllFavorites(ctx context.Context, client *graphql.Client) ([]passNode[
   }
 }`, map[string]any{"first": first, "after": after})
 		if err != nil {
-			return Connection[passNode[linearNode]]{}, err
+			return Connection[passNode[favoriteRow]]{}, err
 		}
 		var d struct {
-			Favorites Connection[passNode[linearNode]] `json:"favorites"`
+			Favorites Connection[passNode[favoriteRow]] `json:"favorites"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid favorites response.", "", err)
+			return Connection[passNode[favoriteRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid favorites response.", "", err)
 		}
 		return d.Favorites, nil
 	})
@@ -154,7 +173,7 @@ func (c *FavoriteListCmd) Run(rt *Runtime) error {
 	}
 	nodes := all
 	if ft != "" {
-		nodes = make([]passNode[linearNode], 0, len(all))
+		nodes = make([]passNode[favoriteRow], 0, len(all))
 		for _, n := range all {
 			if strings.EqualFold(n.View.Type, ft) {
 				nodes = append(nodes, n)
@@ -162,7 +181,7 @@ func (c *FavoriteListCmd) Run(rt *Runtime) error {
 		}
 	}
 	return emitList(rt, nodes, pi, nil,
-		func(n passNode[linearNode]) string { return n.View.ID },
+		func(n passNode[favoriteRow]) string { return n.View.ID },
 		func(st ui.Style, w io.Writer) {
 			rows := make([][]string, 0, len(nodes))
 			for _, node := range nodes {
@@ -228,7 +247,7 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			return parentFolderID, false, nil
 		}
 		var fd struct {
-			Favorite passNode[linearNode] `json:"favorite"`
+			Favorite passNode[favoriteRow] `json:"favorite"`
 		}
 		if err := mutate(rt, client, `mutation CreateFavFolder($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id folderName } } }`,
 			map[string]any{"input": map[string]any{"folderName": c.Folder}}, "favoriteCreate", "Favorite folder creation", &fd); err != nil {
@@ -243,10 +262,9 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			return "", false, stopBatch{receiptMismatch("Favorite folder creation")}
 		}
 		parentFolderID = fd.Favorite.View.ID
-		folder := linearRef{ID: parentFolderID, Type: "folder", FolderName: c.Folder}
-		existing = append(existing, passNode[linearNode]{
-			Raw:  map[string]any{"id": folder.ID, "type": folder.Type, "folderName": folder.FolderName},
-			View: linearNode{linearRef: folder},
+		existing = append(existing, passNode[favoriteRow]{
+			Raw:  map[string]any{"id": parentFolderID, "type": "folder", "folderName": c.Folder},
+			View: favoriteRow{ID: parentFolderID, Type: "folder", FolderName: c.Folder},
 		})
 		return parentFolderID, true, nil
 	}
@@ -291,7 +309,7 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			inp["parentId"] = folderID
 		}
 		var md struct {
-			Favorite passNode[linearNode] `json:"favorite"`
+			Favorite passNode[favoriteRow] `json:"favorite"`
 		}
 		if err := mutate(rt, client, `mutation AddFavorite($input: FavoriteCreateInput!) { favoriteCreate(input: $input) { success favorite { id type url createdAt issue { id identifier } project { id slugId name } parent { id folderName } } } }`,
 			map[string]any{"input": inp}, "favoriteCreate", "Favorite creation", &md); err != nil {

@@ -56,6 +56,19 @@ const initiativeListQuery = `query ListInitiatives($first: Int, $after: String, 
   }
 }`
 
+// initiativeRow is the typed view of an `initiative list` node (see teamRow).
+type initiativeRow struct {
+	ID         string `json:"id"`
+	SlugID     string `json:"slugId"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	TargetDate string `json:"targetDate"`
+	Owner      struct {
+		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+	} `json:"owner"`
+}
+
 func (c *InitiativeListCmd) Run(rt *Runtime) error {
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
@@ -81,21 +94,21 @@ func (c *InitiativeListCmd) Run(rt *Runtime) error {
 		filter["owner"] = map[string]any{"id": map[string]any{"eq": uid}}
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[enumStatusNode]], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[initiativeRow]], error) {
 		vars := map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived}
 		if len(filter) > 0 {
 			vars["filter"] = filter
 		}
 		raw, err := queryExec(ctx, client, initiativeListQuery, vars)
 		if err != nil {
-			return Connection[passNode[enumStatusNode]]{}, err
+			return Connection[passNode[initiativeRow]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                              `json:"organization"`
-			Initiatives  Connection[passNode[enumStatusNode]] `json:"initiatives"`
+			Organization orgMeta                             `json:"organization"`
+			Initiatives  Connection[passNode[initiativeRow]] `json:"initiatives"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[enumStatusNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid initiatives response.", "", err)
+			return Connection[passNode[initiativeRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid initiatives response.", "", err)
 		}
 		org = d.Organization
 		return d.Initiatives, nil
@@ -103,7 +116,7 @@ func (c *InitiativeListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[enumStatusNode]) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[initiativeRow]) string {
 		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))

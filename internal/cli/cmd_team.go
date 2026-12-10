@@ -9,6 +9,43 @@ import (
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
+// The *Row types are the typed views of list nodes: only the fields the text
+// and quiet output read, so each stored record stays small. The full node is
+// kept in passNode.Raw for machine output.
+type teamRow struct {
+	Key               string `json:"key"`
+	Name              string `json:"name"`
+	TriageEnabled     bool   `json:"triageEnabled"`
+	DefaultIssueState struct {
+		Name string `json:"name"`
+	} `json:"defaultIssueState"`
+}
+
+type workflowStateRow struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type userRow struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	DisplayName   string `json:"displayName"`
+	Email         string `json:"email"`
+	DisableReason string `json:"disableReason"`
+	LastSeen      string `json:"lastSeen"`
+}
+
+type labelRow struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+	Team        struct {
+		Key string `json:"key"`
+	} `json:"team"`
+}
+
 type TeamCmd struct {
 	List   TeamListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List teams."`
 	States TeamStatesCmd `cmd:"" outputs:"text,json,jsonl,quiet" help:"List workflow states for a team."`
@@ -41,17 +78,17 @@ func (c *TeamListCmd) Run(rt *Runtime) error {
 		return err
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[teamRow]], error) {
 		raw, err := queryExec(ctx, client, teamListQuery, map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived})
 		if err != nil {
-			return Connection[passNode[linearNode]]{}, err
+			return Connection[passNode[teamRow]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                          `json:"organization"`
-			Teams        Connection[passNode[linearNode]] `json:"teams"`
+			Organization orgMeta                       `json:"organization"`
+			Teams        Connection[passNode[teamRow]] `json:"teams"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid teams response.", "", err)
+			return Connection[passNode[teamRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid teams response.", "", err)
 		}
 		org = d.Organization
 		return d.Teams, nil
@@ -59,7 +96,7 @@ func (c *TeamListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[linearNode]) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[teamRow]) string {
 		return n.View.Key
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
@@ -116,20 +153,20 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 	}
 	var org orgMeta
 	var team *teamMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[workflowStateRow]], error) {
 		raw, err := queryExec(ctx, client, teamStatesQuery, map[string]any{"id": tid, "first": first, "after": after})
 		if err != nil {
-			return Connection[passNode[linearNode]]{}, err
+			return Connection[passNode[workflowStateRow]]{}, err
 		}
 		var d struct {
 			Organization orgMeta `json:"organization"`
 			Team         *struct {
 				teamMeta
-				States Connection[passNode[linearNode]] `json:"states"`
+				States Connection[passNode[workflowStateRow]] `json:"states"`
 			} `json:"team"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Team == nil {
-			return Connection[passNode[linearNode]]{}, clierr.NotFound(fmt.Sprintf("Team %q not found.", c.Team), "")
+			return Connection[passNode[workflowStateRow]]{}, clierr.NotFound(fmt.Sprintf("Team %q not found.", c.Team), "")
 		}
 		org = d.Organization
 		team = &d.Team.teamMeta
@@ -138,7 +175,7 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org, Team: team}, func(n passNode[linearNode]) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org, Team: team}, func(n passNode[workflowStateRow]) string {
 		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
@@ -183,17 +220,17 @@ func (c *UserListCmd) Run(rt *Runtime) error {
   }
 }`, extra)
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[userRow]], error) {
 		raw, err := queryExec(ctx, client, q, map[string]any{"first": first, "after": after, "includeDisabled": c.IncludeDisabled})
 		if err != nil {
-			return Connection[passNode[linearNode]]{}, err
+			return Connection[passNode[userRow]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                          `json:"organization"`
-			Users        Connection[passNode[linearNode]] `json:"users"`
+			Organization orgMeta                       `json:"organization"`
+			Users        Connection[passNode[userRow]] `json:"users"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
+			return Connection[passNode[userRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
 		}
 		org = d.Organization
 		return d.Users, nil
@@ -201,7 +238,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[linearNode]) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[userRow]) string {
 		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
@@ -260,21 +297,21 @@ func (c *LabelListCmd) Run(rt *Runtime) error {
 		filter["team"] = map[string]any{"id": map[string]any{"eq": tid}}
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[labelRow]], error) {
 		vars := map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived}
 		if len(filter) > 0 {
 			vars["filter"] = filter
 		}
 		raw, err := queryExec(ctx, client, labelListQuery, vars)
 		if err != nil {
-			return Connection[passNode[linearNode]]{}, err
+			return Connection[passNode[labelRow]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                          `json:"organization"`
-			IssueLabels  Connection[passNode[linearNode]] `json:"issueLabels"`
+			Organization orgMeta                        `json:"organization"`
+			IssueLabels  Connection[passNode[labelRow]] `json:"issueLabels"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabels response.", "", err)
+			return Connection[passNode[labelRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabels response.", "", err)
 		}
 		org = d.Organization
 		return d.IssueLabels, nil
@@ -282,7 +319,7 @@ func (c *LabelListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[linearNode]) string {
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[labelRow]) string {
 		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))

@@ -819,8 +819,20 @@ type relationEdge struct {
 	issueID, relatedIssueID string
 }
 
+// relationRow is the typed view of a relation node (see teamRow).
+type relationRow struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Issue struct {
+		ID string `json:"id"`
+	} `json:"issue"`
+	RelatedIssue struct {
+		ID string `json:"id"`
+	} `json:"relatedIssue"`
+}
+
 func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID string) ([]relationEdge, error) {
-	out, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
+	out, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[relationRow]], error) {
 		raw, err := queryExec(ctx, client, `query OutRelations($id: String!, $first: Int, $after: String) {
   issue(id: $id) {
     relations(first: $first, after: $after) {
@@ -830,25 +842,25 @@ func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID
   }
 }`, map[string]any{"id": issueID, "first": first, "after": after})
 		if err != nil {
-			return Connection[passNode[linearNode]]{}, err
+			return Connection[passNode[relationRow]]{}, err
 		}
 		var d struct {
 			Issue *struct {
-				Relations Connection[passNode[linearNode]] `json:"relations"`
+				Relations Connection[passNode[relationRow]] `json:"relations"`
 			} `json:"issue"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
+			return Connection[passNode[relationRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
 		}
 		if d.Issue == nil {
-			return Connection[passNode[linearNode]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
+			return Connection[passNode[relationRow]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
 		}
 		return d.Issue.Relations, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	inc, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
+	inc, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[relationRow]], error) {
 		raw, err := queryExec(ctx, client, `query InRelations($id: String!, $first: Int, $after: String) {
   issue(id: $id) {
     inverseRelations(first: $first, after: $after) {
@@ -858,18 +870,18 @@ func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID
   }
 }`, map[string]any{"id": issueID, "first": first, "after": after})
 		if err != nil {
-			return Connection[passNode[linearNode]]{}, err
+			return Connection[passNode[relationRow]]{}, err
 		}
 		var d struct {
 			Issue *struct {
-				InverseRelations Connection[passNode[linearNode]] `json:"inverseRelations"`
+				InverseRelations Connection[passNode[relationRow]] `json:"inverseRelations"`
 			} `json:"issue"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
+			return Connection[passNode[relationRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
 		}
 		if d.Issue == nil {
-			return Connection[passNode[linearNode]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
+			return Connection[passNode[relationRow]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
 		}
 		return d.Issue.InverseRelations, nil
 	})
@@ -877,7 +889,7 @@ func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID
 		return nil, err
 	}
 	edges := make([]relationEdge, 0, len(out)+len(inc))
-	edge := func(n passNode[linearNode], direction string) relationEdge {
+	edge := func(n passNode[relationRow], direction string) relationEdge {
 		im, _ := n.Raw["issue"].(map[string]any)
 		rm, _ := n.Raw["relatedIssue"].(map[string]any)
 		return relationEdge{ID: n.View.ID, Type: n.View.Type, Direction: direction, Issue: im, RelatedIssue: rm,
