@@ -591,8 +591,8 @@ func TestSearchFilterBatchRejectComplexityFirstAndCursors(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
 		case strings.Contains(body.Query, "GetIssue"):
 			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"issue":{"id":"i1","identifier":"ENG-1","title":"T","priority":0,"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"comments":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`))
-		case strings.Contains(body.Query, "conn: comments"):
-			_, _ = w.Write([]byte(`{"data":{"issue":{"conn":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`))
+		case strings.Contains(body.Query, "comments(first: 100, after: $after"):
+			_, _ = w.Write([]byte(`{"data":{"issue":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`))
 		default:
 			_, _ = w.Write([]byte(`{"data":{"issue":null}}`))
 		}

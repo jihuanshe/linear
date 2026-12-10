@@ -66,12 +66,9 @@ func (c *RateLimitCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{Query: rateLimitQuery})
+	raw, err := queryExec(rt.InflightCtx, client, rateLimitQuery, nil)
 	if err != nil {
 		return err
-	}
-	if len(raw.Errors) > 0 {
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 	}
 	var data struct {
 		RateLimitStatus struct {
@@ -140,12 +137,9 @@ func (c *AuthWhoamiCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	raw, err := client.Do(rt.InflightCtx, graphql.Request{Query: whoamiQuery})
+	raw, err := queryExec(rt.InflightCtx, client, whoamiQuery, nil)
 	if err != nil {
 		return err
-	}
-	if len(raw.Errors) > 0 {
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 	}
 	var data struct {
 		Organization map[string]any `json:"organization"`
@@ -386,12 +380,9 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 
 	probePrincipal := &auth.Principal{Source: auth.SourceEnv, Authorization: secret}
 	probeClient := graphql.NewClient(cfg.Endpoint, probePrincipal, rt.Timeout, "jihuanshe-linear/"+rt.Build.Version, rt.DispatchCtx, rt.InflightCtx)
-	raw, err := probeClient.Do(rt.InflightCtx, graphql.Request{Query: whoamiQuery})
+	raw, err := queryExec(rt.InflightCtx, probeClient, whoamiQuery, nil)
 	if err != nil {
 		return err
-	}
-	if len(raw.Errors) > 0 {
-		return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 	}
 	var data struct {
 		Organization orgMeta `json:"organization"`

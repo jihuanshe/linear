@@ -102,7 +102,7 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 		return err
 	}
 	for _, n := range nodes {
-		if err := paginateSubConnection(rt.InflightCtx, client, "project", strField(n, "id"), "teams", "id key name", n); err != nil {
+		if err := paginateSubConnection(rt.InflightCtx, client, "project", strField(n, "id"), "teams", subConnectionQuery("project", "teams", "id key name"), n); err != nil {
 			return err
 		}
 	}
@@ -237,7 +237,7 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 		{"documents", "documents", "id slugId title url updatedAt"},
 	} {
 		if inc[sub.key] {
-			if err := paginateSubConnection(rt.InflightCtx, client, "project", pid, sub.field, sub.sel, proj); err != nil {
+			if err := paginateSubConnection(rt.InflightCtx, client, "project", pid, sub.field, subConnectionQuery("project", sub.field, sub.sel), proj); err != nil {
 				return err
 			}
 		}
@@ -423,13 +423,13 @@ func fetchProjectSnapshot(ctx context.Context, client *graphql.Client, id string
 	}
 	m := decodeRawMap(d.Project)
 	if withTeams {
-		if err := paginateSubConnection(ctx, client, "project", rec.ID, "teams", "id", m); err != nil {
+		if err := paginateSubConnection(ctx, client, "project", rec.ID, "teams", subConnectionQuery("project", "teams", "id"), m); err != nil {
 			return nil, err
 		}
 		snap.TeamIDs = extractConnIDs(m, "teams")
 	}
 	if withLabels {
-		if err := paginateSubConnection(ctx, client, "project", rec.ID, "labels", "id", m); err != nil {
+		if err := paginateSubConnection(ctx, client, "project", rec.ID, "labels", subConnectionQuery("project", "labels", "id"), m); err != nil {
 			return nil, err
 		}
 		snap.LabelIDs = extractConnIDs(m, "labels")

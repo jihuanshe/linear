@@ -187,7 +187,7 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 	did := strField(docObj, "id")
 	if inc["comments"] {
 		sel := "id body quotedText archivedAt resolvedAt createdAt updatedAt user { id name displayName } parent { id }"
-		if err := paginateSubConnection(rt.InflightCtx, client, "document", did, "comments", sel, docObj); err != nil {
+		if err := paginateSubConnection(rt.InflightCtx, client, "document", did, "comments", subConnectionQuery("document", "comments", sel), docObj); err != nil {
 			return err
 		}
 	}

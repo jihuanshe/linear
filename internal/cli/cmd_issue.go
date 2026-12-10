@@ -277,15 +277,9 @@ func fetchIssueSnapshot(ctx context.Context, client *graphql.Client, idOrKey str
 			return nil, err
 		}
 	}
-	raw, err := client.Do(ctx, graphql.Request{
-		Query:     issueGetQuery,
-		Variables: map[string]any{"id": normID},
-	})
+	raw, err := queryExec(ctx, client, issueGetQuery, map[string]any{"id": normID})
 	if err != nil {
 		return nil, err
-	}
-	if len(raw.Errors) > 0 {
-		return nil, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 	}
 	var env struct {
 		Organization orgMeta         `json:"organization"`
@@ -1788,15 +1782,9 @@ func parsePriority(raw string) (int, error) {
 // Reference resolvers (all scoped to the active target team where applicable)
 
 func resolveTeamID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
-	raw, err := client.Do(ctx, graphql.Request{
-		Query:     `query LookupTeam($id: String!) { team(id: $id) { id key } }`,
-		Variables: map[string]any{"id": ref},
-	})
+	raw, err := queryExec(ctx, client, `query LookupTeam($id: String!) { team(id: $id) { id key } }`, map[string]any{"id": ref})
 	if err != nil {
 		return "", err
-	}
-	if len(raw.Errors) > 0 {
-		return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 	}
 	var data struct {
 		Team *struct {
@@ -1813,22 +1801,16 @@ func resolveStateID(ctx context.Context, client *graphql.Client, teamID, ref str
 	var cursor *string
 	seenStateCursors := map[string]struct{}{}
 	for {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query: `query TeamStates($id: String!, $after: String) {
+		raw, err := queryExec(ctx, client, `query TeamStates($id: String!, $after: String) {
   team(id: $id) {
     states(first: 100, after: $after) {
       nodes { id name }
       pageInfo { hasNextPage endCursor }
     }
   }
-}`,
-			Variables: map[string]any{"id": teamID, "after": cursor},
-		})
+}`, map[string]any{"id": teamID, "after": cursor})
 		if err != nil {
 			return "", err
-		}
-		if len(raw.Errors) > 0 {
-			return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			Team *struct {
@@ -1866,12 +1848,9 @@ func resolveStateID(ctx context.Context, client *graphql.Client, teamID, ref str
 
 func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
 	if strings.EqualFold(ref, "self") || strings.EqualFold(ref, "me") {
-		raw, err := client.Do(ctx, graphql.Request{Query: `query { viewer { id } }`})
+		raw, err := queryExec(ctx, client, `query { viewer { id } }`, nil)
 		if err != nil {
 			return "", err
-		}
-		if len(raw.Errors) > 0 {
-			return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			Viewer struct {
@@ -1884,15 +1863,9 @@ func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (str
 		return data.Viewer.ID, nil
 	}
 	if uuidRe.MatchString(ref) {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query:     `query LookupUser($id: String!) { user(id: $id) { id } }`,
-			Variables: map[string]any{"id": ref},
-		})
+		raw, err := queryExec(ctx, client, `query LookupUser($id: String!) { user(id: $id) { id } }`, map[string]any{"id": ref})
 		if err != nil {
 			return "", err
-		}
-		if len(raw.Errors) > 0 {
-			return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			User *struct {
@@ -1908,20 +1881,14 @@ func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (str
 	seenCursors := map[string]struct{}{}
 	var emailMatches, displayMatches, nameMatches []string
 	for {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query: `query UsersPage($after: String) {
+		raw, err := queryExec(ctx, client, `query UsersPage($after: String) {
   users(first: 100, after: $after) {
     nodes { id name displayName email }
     pageInfo { hasNextPage endCursor }
   }
-}`,
-			Variables: map[string]any{"after": cursor},
-		})
+}`, map[string]any{"after": cursor})
 		if err != nil {
 			return "", err
-		}
-		if len(raw.Errors) > 0 {
-			return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			Users struct {
@@ -1987,15 +1954,9 @@ func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (
 	}
 	ref = norm
 	if uuidRe.MatchString(ref) {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query:     `query LookupProject($id: String!) { project(id: $id) { id } }`,
-			Variables: map[string]any{"id": ref},
-		})
+		raw, err := queryExec(ctx, client, `query LookupProject($id: String!) { project(id: $id) { id } }`, map[string]any{"id": ref})
 		if err != nil {
 			return "", err
-		}
-		if len(raw.Errors) > 0 {
-			return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			Project *struct {
@@ -2011,20 +1972,14 @@ func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (
 	seenCursors := map[string]struct{}{}
 	var matches []string
 	for {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query: `query ProjectsPage($after: String) {
+		raw, err := queryExec(ctx, client, `query ProjectsPage($after: String) {
   projects(first: 100, after: $after) {
     nodes { id slugId name }
     pageInfo { hasNextPage endCursor }
   }
-}`,
-			Variables: map[string]any{"after": cursor},
-		})
+}`, map[string]any{"after": cursor})
 		if err != nil {
 			return "", err
-		}
-		if len(raw.Errors) > 0 {
-			return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			Projects struct {
@@ -2072,8 +2027,7 @@ func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, pr
 	var cursor *string
 	seenCursors := map[string]struct{}{}
 	for {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query: `query ProjectTeamsCheck($id: String!, $after: String) {
+		raw, err := queryExec(ctx, client, `query ProjectTeamsCheck($id: String!, $after: String) {
   project(id: $id) {
     id
     teams(first: 100, after: $after) {
@@ -2081,14 +2035,9 @@ func verifyProjectTeamMembership(ctx context.Context, client *graphql.Client, pr
       pageInfo { hasNextPage endCursor }
     }
   }
-}`,
-			Variables: map[string]any{"id": projectID, "after": cursor},
-		})
+}`, map[string]any{"id": projectID, "after": cursor})
 		if err != nil {
 			return err
-		}
-		if len(raw.Errors) > 0 {
-			return clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			Project *struct {
@@ -2134,22 +2083,16 @@ func resolveMilestoneID(ctx context.Context, client *graphql.Client, projectID, 
 	var cursor *string
 	seenCursors := map[string]struct{}{}
 	for {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query: `query ProjectMilestones($id: String!, $after: String) {
+		raw, err := queryExec(ctx, client, `query ProjectMilestones($id: String!, $after: String) {
   project(id: $id) {
     projectMilestones(first: 100, after: $after) {
       nodes { id name }
       pageInfo { hasNextPage endCursor }
     }
   }
-}`,
-			Variables: map[string]any{"id": projectID, "after": cursor},
-		})
+}`, map[string]any{"id": projectID, "after": cursor})
 		if err != nil {
 			return "", err
-		}
-		if len(raw.Errors) > 0 {
-			return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			Project *struct {
@@ -2189,22 +2132,16 @@ func resolveCycleID(ctx context.Context, client *graphql.Client, teamID, ref str
 	var cursor *string
 	seenCursors := map[string]struct{}{}
 	for {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query: `query TeamCycles($id: String!, $after: String) {
+		raw, err := queryExec(ctx, client, `query TeamCycles($id: String!, $after: String) {
   team(id: $id) {
     cycles(first: 100, after: $after) {
       nodes { id number name isActive }
       pageInfo { hasNextPage endCursor }
     }
   }
-}`,
-			Variables: map[string]any{"id": teamID, "after": cursor},
-		})
+}`, map[string]any{"id": teamID, "after": cursor})
 		if err != nil {
 			return "", err
-		}
-		if len(raw.Errors) > 0 {
-			return "", clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			Team *struct {
@@ -2294,20 +2231,14 @@ func resolveLabelIDs(ctx context.Context, client *graphql.Client, teamID string,
 	var cursor *string
 	seenCursors := map[string]struct{}{}
 	for {
-		raw, err := client.Do(ctx, graphql.Request{
-			Query: `query LabelsPage($after: String) {
+		raw, err := queryExec(ctx, client, `query LabelsPage($after: String) {
   issueLabels(first: 100, after: $after) {
     nodes { id name isGroup archivedAt team { id } }
     pageInfo { hasNextPage endCursor }
   }
-}`,
-			Variables: map[string]any{"after": cursor},
-		})
+}`, map[string]any{"after": cursor})
 		if err != nil {
 			return nil, err
-		}
-		if len(raw.Errors) > 0 {
-			return nil, clierr.New(graphql.ClassifyErrors(raw), raw.Errors[0].Message, "")
 		}
 		var data struct {
 			IssueLabels struct {

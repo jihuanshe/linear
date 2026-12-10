@@ -198,7 +198,7 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 		{"documents", "documents", "id slugId title url updatedAt"},
 	} {
 		if inc[sub.key] {
-			if err := paginateSubConnection(rt.InflightCtx, client, "initiative", iid, sub.field, sub.sel, initObj); err != nil {
+			if err := paginateSubConnection(rt.InflightCtx, client, "initiative", iid, sub.field, subConnectionQuery("initiative", sub.field, sub.sel), initObj); err != nil {
 				return err
 			}
 		}

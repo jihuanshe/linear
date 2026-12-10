@@ -113,7 +113,7 @@ func (c issueConnection) selection(first int, after string) string {
 
 // continuationQuery reads one later page of the connection for the issue in `$id`.
 func (c issueConnection) continuationQuery() string {
-	return fmt.Sprintf(`query ($id: String!, $after: String) { issue(id: $id) { conn: %s } }`, strings.TrimSpace(c.selection(100, "$after")))
+	return fmt.Sprintf(`query ($id: String!, $after: String) { issue(id: $id) { %s } }`, strings.TrimSpace(c.selection(100, "$after")))
 }
 
 func buildIssueSelection(inc map[string]bool) string {
@@ -138,55 +138,9 @@ func hydrateIssueConnections(ctx context.Context, client *graphql.Client, node m
 		if !c.wanted(inc) {
 			continue
 		}
-		sp := struct{ key, query string }{c.field, c.continuationQuery()}
-		conn, _ := node[sp.key].(map[string]any)
-		if conn == nil {
-			continue
+		if err := paginateSubConnection(ctx, client, "issue", issueID, c.field, c.continuationQuery(), node); err != nil {
+			return err
 		}
-		pi, _ := conn["pageInfo"].(map[string]any)
-		if hasNext, _ := pi["hasNextPage"].(bool); !hasNext {
-			continue
-		}
-		cursorStr, _ := pi["endCursor"].(string)
-		if cursorStr == "" {
-			return clierr.New(clierr.GraphQLError, fmt.Sprintf("issue.%s reported hasNextPage=true with empty endCursor.", sp.key), "")
-		}
-		existing, _ := conn["nodes"].([]any)
-		seen := map[string]struct{}{cursorStr: {}}
-		cursor := cursorStr
-		for {
-			raw, err := queryExec(ctx, client, sp.query, map[string]any{"id": issueID, "after": cursor})
-			if err != nil {
-				return err
-			}
-			var data struct {
-				Issue *struct {
-					Conn struct {
-						Nodes    []any          `json:"nodes"`
-						PageInfo map[string]any `json:"pageInfo"`
-					} `json:"conn"`
-				} `json:"issue"`
-			}
-			if err := raw.DecodeData(&data); err != nil || data.Issue == nil {
-				return clierr.New(clierr.GraphQLError, fmt.Sprintf("Invalid issue.%s continuation page.", sp.key), "")
-			}
-			existing = append(existing, data.Issue.Conn.Nodes...)
-			pi = data.Issue.Conn.PageInfo
-			if more, _ := pi["hasNextPage"].(bool); !more {
-				break
-			}
-			next, _ := pi["endCursor"].(string)
-			if next == "" {
-				return clierr.New(clierr.GraphQLError, fmt.Sprintf("issue.%s reported hasNextPage=true with empty endCursor.", sp.key), "")
-			}
-			if _, dup := seen[next]; dup {
-				return clierr.New(clierr.GraphQLError, fmt.Sprintf("issue.%s pagination repeated cursor %q.", sp.key, next), "")
-			}
-			seen[next] = struct{}{}
-			cursor = next
-		}
-		conn["nodes"] = existing
-		conn["pageInfo"] = pi
 	}
 	return nil
 }

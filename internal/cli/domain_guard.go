@@ -473,10 +473,27 @@ func omitUnselected(allowed []string, inc map[string]bool) []string {
 	return omitted
 }
 
+// subConnectionQuery reads one later page of `<rootField>(id).<connField>`,
+// selecting nodeFields.
+func subConnectionQuery(rootField, connField, nodeFields string) string {
+	return fmt.Sprintf(`query Cont($id: String!, $after: String) {
+  %s(id: $id) {
+    %s(first: 50, after: $after) {
+      nodes { %s }
+      pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+    }
+  }
+}`, rootField, connField, nodeFields)
+}
+
+// paginateSubConnection appends every remaining page of initial[connField]
+// using query (which selects `<rootField>.<connField>`), keeping the
+// `{nodes, pageInfo}` shape. Empty or repeated cursors and a continuation
+// page without the connection fail instead of truncating.
 func paginateSubConnection(
 	ctx context.Context,
 	client *graphql.Client,
-	rootField, id, connField, nodeFields string,
+	rootField, id, connField, query string,
 	initial map[string]any,
 ) error {
 	rawConn, ok := initial[connField].(map[string]any)
@@ -485,20 +502,9 @@ func paginateSubConnection(
 	}
 	piMap, _ := rawConn["pageInfo"].(map[string]any)
 	hasNext, _ := piMap["hasNextPage"].(bool)
-	if !hasNext {
-		return nil
-	}
 	nodes, _ := rawConn["nodes"].([]any)
 	endCursor, _ := piMap["endCursor"].(string)
 	seen := map[string]struct{}{}
-	q := fmt.Sprintf(`query Cont($id: String!, $after: String) {
-  %s(id: $id) {
-    %s(first: 50, after: $after) {
-      nodes { %s }
-      pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
-    }
-  }
-}`, rootField, connField, nodeFields)
 	for hasNext {
 		if endCursor == "" {
 			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s.%s reported hasNextPage=true with empty endCursor.", rootField, connField), "")
@@ -507,22 +513,23 @@ func paginateSubConnection(
 			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s.%s pagination repeated cursor %q.", rootField, connField, endCursor), "")
 		}
 		seen[endCursor] = struct{}{}
-		raw, err := queryExec(ctx, client, q, map[string]any{"id": id, "after": endCursor})
+		raw, err := queryExec(ctx, client, query, map[string]any{"id": id, "after": endCursor})
 		if err != nil {
 			return err
 		}
-		var top map[string]map[string]map[string]any
+		var top map[string]map[string]*struct {
+			Nodes    []any          `json:"nodes"`
+			PageInfo map[string]any `json:"pageInfo"`
+		}
 		if err := raw.DecodeData(&top); err != nil {
 			return clierr.Wrap(clierr.GraphQLError, "Invalid continuation page.", "", err)
 		}
-		nextConn := top[rootField][connField]
-		if nextConn == nil {
+		conn := top[rootField][connField]
+		if conn == nil {
 			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s.%s continuation page returned no connection.", rootField, connField), "Re-run the read; the object may have been deleted or become inaccessible.")
 		}
-		if more, ok := nextConn["nodes"].([]any); ok {
-			nodes = append(nodes, more...)
-		}
-		piMap, _ = nextConn["pageInfo"].(map[string]any)
+		nodes = append(nodes, conn.Nodes...)
+		piMap = conn.PageInfo
 		hasNext, _ = piMap["hasNextPage"].(bool)
 		endCursor, _ = piMap["endCursor"].(string)
 	}
