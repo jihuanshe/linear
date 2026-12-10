@@ -383,13 +383,23 @@ var readBackWaits = []time.Duration{
 	2000 * time.Millisecond,
 }
 
+var readBackBudget = 10 * time.Second
+
 // readBackWithBackoff runs checkOnce until it reports a status other than
 // "different" ("verified", "unavailable", ...), waiting readBackWaits between
-// attempts within a 10s budget. It returns the last status and result.
+// attempts within readBackBudget. If a later attempt fails or exhausts the
+// budget after an earlier read-back observed "different", it returns
+// "different" with that last differing result; "unavailable" is returned only
+// when no read-back succeeded.
 func readBackWithBackoff[R any](parentCtx context.Context, checkOnce func(ctx context.Context) (string, R)) (string, R) {
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, readBackBudget)
 	defer cancel()
 	status, res := checkOnce(ctx)
+	var lastDiff R
+	hasDiff := status == "different"
+	if hasDiff {
+		lastDiff = res
+	}
 	for _, wait := range readBackWaits {
 		if status != "different" || ctx.Err() != nil {
 			break
@@ -399,9 +409,16 @@ func readBackWithBackoff[R any](parentCtx context.Context, checkOnce func(ctx co
 		case <-t.C:
 		case <-ctx.Done():
 			t.Stop()
-			return status, res
+			return "different", lastDiff
 		}
 		status, res = checkOnce(ctx)
+		if status == "different" {
+			lastDiff = res
+			hasDiff = true
+		}
+	}
+	if status != "verified" && hasDiff {
+		return "different", lastDiff
 	}
 	return status, res
 }

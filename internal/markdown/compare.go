@@ -42,6 +42,9 @@ var (
 	bareHTTPRe   = regexp.MustCompile(`(?i)^https?://\S+$`)
 	// Linear rewrites a bare Issue URL to [ENG-123](url).
 	linearIssueURLRe = regexp.MustCompile(`^https://linear\.app/[A-Za-z0-9_-]+/issue/([A-Z][A-Z0-9]*-[0-9]+)(?:/[A-Za-z0-9_-]*)?$`)
+	// Linear rewrites bare project, document, and initiative URLs (including
+	// sub-pages such as /overview or /updates) to [<object title>](url).
+	linearResourceURLRe = regexp.MustCompile(`^https://linear\.app/[A-Za-z0-9_-]+/(?:project|document|initiative)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*(?:[?#]\S*)?$`)
 	// Linear rewrites a profile URL, bare or as a link, to @handle. Compare
 	// does not know the workspace, so any slug is accepted; the handle must
 	// match. A trailing "." is sentence punctuation, not part of the handle.
@@ -231,7 +234,7 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 		}
 		return []*mdNode{{kind: "code", lang: lang, value: readLines(node, src)}}
 	case *ast.HTMLBlock:
-		return []*mdNode{{kind: "html", value: readLines(node, src)}}
+		return []*mdNode{{kind: "htmlBlock", value: readLines(node, src)}}
 	case *ast.List:
 		// Tight and loose lists compare alike: Linear inserts a blank line
 		// before a blockquote nested in an item, loosening the whole list.
@@ -325,7 +328,7 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 			seg := node.Segments.At(i)
 			b.Write(seg.Value(src))
 		}
-		return []*mdNode{{kind: "html", value: b.String()}}
+		return []*mdNode{{kind: "rawHTML", value: b.String()}}
 	case *ast.Text:
 		var out []*mdNode
 		if v := string(node.Segment.Value(src)); v != "" {
@@ -335,7 +338,11 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 			out = append(out, &mdNode{kind: "text", value: v})
 		}
 		if node.HardLineBreak() {
-			out = append(out, &mdNode{kind: "break"})
+			if node.Segment.Stop < len(src) && src[node.Segment.Stop] == '\\' {
+				out = append(out, &mdNode{kind: "backslashBreak"})
+			} else {
+				out = append(out, &mdNode{kind: "break"})
+			}
 		} else if node.SoftLineBreak() {
 			out = append(out, &mdNode{kind: "text", value: "\n"})
 		}
@@ -496,10 +503,29 @@ func tokenize(children []*mdNode) []token {
 	return out
 }
 
+func hasLinkLabel(children []*mdNode) bool {
+	for _, c := range children {
+		switch c.kind {
+		case "text", "inlineCode":
+			if strings.TrimSpace(c.value) != "" {
+				return true
+			}
+		default:
+			if hasLinkLabel(c.children) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // autoLinkText returns the bare text a server-generated link replaced.
 func autoLinkText(node *mdNode) (string, bool) {
 	if node.kind != "link" || node.title != "" {
 		return "", false
+	}
+	if linearResourceURLRe.MatchString(node.url) && hasLinkLabel(node.children) {
+		return node.url, true
 	}
 	if len(node.children) != 1 || node.children[0].kind != "text" {
 		return "", false
@@ -606,7 +632,36 @@ func mentionAt(a []token, j int, handle string) bool {
 	return !isASCIIWord(next) && next != '-'
 }
 
+func matchWrittenText(w []token, start int, want string) (int, bool) {
+	chars := []rune(want)
+	if start+len(chars) > len(w) {
+		return 0, false
+	}
+	for offset, ch := range chars {
+		tok := w[start+offset]
+		if tok.isChar {
+			if tok.ch != ch {
+				return 0, false
+			}
+		} else if ch == '\n' && tok.node.kind == "backslashBreak" {
+			continue
+		} else {
+			return 0, false
+		}
+	}
+	return len(chars), true
+}
+
+func paragraphMatchesHTMLBlock(p *mdNode, htmlText string) bool {
+	w := tokenize(p.children)
+	n, ok := matchWrittenText(w, 0, htmlText)
+	return ok && n == len(w)
+}
+
 func sameNode(written, actual *mdNode) bool {
+	if written.kind == "paragraph" && actual.kind == "htmlBlock" {
+		return paragraphMatchesHTMLBlock(written, actual.value)
+	}
 	if !written.propsEqual(actual) {
 		return false
 	}
@@ -623,6 +678,11 @@ func sameNode(written, actual *mdNode) bool {
 			}
 		}
 		if right.isChar {
+			if !left.isChar && left.node.kind == "backslashBreak" && right.ch == '\n' {
+				i++
+				j++
+				continue
+			}
 			if !left.isChar || left.ch != right.ch {
 				return false
 			}
@@ -635,33 +695,36 @@ func sameNode(written, actual *mdNode) bool {
 			j++
 			continue
 		}
+		if right.node.kind == "rawHTML" {
+			if n, ok := matchWrittenText(w, i, right.node.value); ok {
+				i += n
+				j++
+				continue
+			}
+			return false
+		}
 		label, ok := autoLinkText(right.node)
 		if !ok {
 			return false
 		}
-		chars := []rune(label)
-		if i+len(chars) > len(w) {
+		n, ok := matchWrittenText(w, i, label)
+		if !ok || !bareTextBoundary(w, i, n) {
 			return false
 		}
-		for offset, ch := range chars {
-			if !w[i+offset].isChar || w[i+offset].ch != ch {
-				return false
-			}
-		}
-		if !bareTextBoundary(w, i, len(chars)) {
-			return false
-		}
-		i += len(chars)
+		i += n
 		j++
 	}
 	return i == len(w) && j == len(a)
 }
 
 // Compare checks how read-back actual Markdown matches the written Markdown.
-// The comparison is directional: bare domains auto-linked by Linear in actual
-// may match bare text in written, and profile URLs (bare or linked) in written
-// may match an @handle mention in actual, while explicit links dropped in
-// actual and mentions turned into links are always reported as Different.
+// The comparison is directional: bare domains and Linear resource URLs
+// auto-linked by Linear in actual may match bare text in written, profile URLs
+// (bare or linked) in written may match an @handle mention in actual,
+// backslash hard line breaks in written may match plain newlines in actual,
+// and decoded HTML entities in written may match raw HTML in actual, while
+// reverse rewrites and explicit links dropped in actual are reported as
+// Different.
 func Compare(written, actual string) Result {
 	if written == actual {
 		return Exact
