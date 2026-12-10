@@ -967,6 +967,132 @@
       "actual": "Use ``foo\n**bar**`` here.",
       "expected": "exact",
       "source": "edge"
+    },
+    {
+      "name": "tight list item gains a blank line before its nested blockquote",
+      "category": "list",
+      "criticalFalsePositiveGuard": false,
+      "written": "- [A](https://x.com/a) b\n  > AI 巡查\n- c\n",
+      "actual": "* [A](https://x.com/a) b\n\n  > AI 巡查\n* c\n",
+      "expected": "normalized",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "loose list read back without one of its items",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "- [A](https://x.com/a) b\n  > AI 巡查\n- c\n",
+      "actual": "* [A](https://x.com/a) b\n\n  > AI 巡查\n",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "loose list read back with changed nested blockquote text",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "- [A](https://x.com/a) b\n  > AI 巡查\n- c\n",
+      "actual": "* [A](https://x.com/a) b\n\n  > 人工巡查\n* c\n",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "loose list read back with the blockquote moved out of the item",
+      "category": "list",
+      "criticalFalsePositiveGuard": true,
+      "written": "- [A](https://x.com/a) b\n  > AI 巡查\n- c\n",
+      "actual": "* [A](https://x.com/a) b\n\n> AI 巡查\n\n* c\n",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "bare workspace profile URL rewritten to a mention",
+      "category": "mention",
+      "criticalFalsePositiveGuard": false,
+      "written": "见 https://linear.app/jihuanshe/profiles/alex 处理",
+      "actual": "见 @alex 处理",
+      "expected": "normalized",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "profile link with any label rewritten to a mention",
+      "category": "mention",
+      "criticalFalsePositiveGuard": false,
+      "written": "请[朱思远](https://linear.app/jihuanshe/profiles/zhusiyuan)看",
+      "actual": "请@zhusiyuan看",
+      "expected": "normalized",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "profile URL rewritten to a mention of another handle",
+      "category": "mention",
+      "criticalFalsePositiveGuard": true,
+      "written": "见 https://linear.app/jihuanshe/profiles/alex 处理",
+      "actual": "见 @bob 处理",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "profile link rewritten to a mention of a longer handle",
+      "category": "mention",
+      "criticalFalsePositiveGuard": true,
+      "written": "请[朱思远](https://linear.app/jihuanshe/profiles/zhu)看",
+      "actual": "请@zhusiyuan看",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "written mention read back as a profile link",
+      "category": "mention",
+      "criticalFalsePositiveGuard": true,
+      "written": "请@zhusiyuan看",
+      "actual": "请[zhusiyuan](<https://linear.app/jihuanshe/profiles/zhusiyuan>)看",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "non-profile Linear URL rewritten to a mention",
+      "category": "mention",
+      "criticalFalsePositiveGuard": true,
+      "written": "见 https://linear.app/jihuanshe/team/alex 处理",
+      "actual": "见 @alex 处理",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "profile URL inside inline code rewritten to a mention",
+      "category": "mention",
+      "criticalFalsePositiveGuard": true,
+      "written": "见 `https://linear.app/jihuanshe/profiles/alex` 处理",
+      "actual": "见 @alex 处理",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "titled profile link rewritten to a mention",
+      "category": "mention",
+      "criticalFalsePositiveGuard": true,
+      "written": "请[朱思远](https://linear.app/jihuanshe/profiles/zhusiyuan \"负责人\")看",
+      "actual": "请@zhusiyuan看",
+      "expected": "different",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "profile mention inside a list item that gains a blank line before its blockquote",
+      "category": "mention",
+      "criticalFalsePositiveGuard": false,
+      "written": "- 负责人 [朱思远](https://linear.app/jihuanshe/profiles/zhusiyuan)\n  > 已确认\n- 抄送 https://linear.app/jihuanshe/profiles/alex\n",
+      "actual": "* 负责人 @zhusiyuan\n\n  > 已确认\n* 抄送 @alex",
+      "expected": "normalized",
+      "source": "downstream production document readback"
+    },
+    {
+      "name": "bare profile URL before sentence punctuation rewritten to a mention",
+      "category": "mention",
+      "criticalFalsePositiveGuard": false,
+      "written": "交给 https://linear.app/jihuanshe/profiles/alex.",
+      "actual": "交给 @alex.",
+      "expected": "normalized",
+      "source": "downstream production document readback"
     }
   ]
 }

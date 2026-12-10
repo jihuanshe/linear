@@ -147,12 +147,48 @@ function linkBareDomains(lines: string[]): string[] {
   return lines.map((line, i) => code[i] ? line : linked[i])
 }
 
+const PROFILE_URL =
+  "https://linear\\.app/[A-Za-z0-9_-]+/profiles/([A-Za-z0-9_.-]*[A-Za-z0-9_-])"
+const PROFILE_LINK = new RegExp(`^\\[[^\\]]*\\]\\(${PROFILE_URL}\\)$`)
+const BARE_PROFILE = new RegExp(
+  `(^|\\s)${PROFILE_URL}(?=$|[\\s,;!)]|[.?:](?:$|\\s))`,
+  "g",
+)
+
+/**
+ * Observed (jihuanshe workspace, `document update`): a profile URL, bare or as
+ * a link with any label, is stored as a mention: "见
+ * https://linear.app/jihuanshe/profiles/alex 处理" becomes "见 @alex 处理" and
+ * "请[朱思远](https://linear.app/jihuanshe/profiles/zhusiyuan)看" becomes
+ * "请@zhusiyuan看". Modeled for whitespace-delimited bare URLs and titleless
+ * links in prose; indented code lines and code spans stay unchanged.
+ */
+function mentionProfiles(lines: string[]): string[] {
+  const code = lines.map((line) => /^(?: {4}|\t)/.test(line))
+  const text = lines.map((line, i) => code[i] ? "" : line).join("\n")
+  const mentioned = proseRanges(text).map((part) => {
+    if (part.prose) {
+      return part.text.replace(
+        BARE_PROFILE,
+        (_, before: string, handle: string) => `${before}@${handle}`,
+      )
+    }
+    const link = PROFILE_LINK.exec(part.text)
+    return link == null ? part.text : `@${link[1]}`
+  }).join("").split("\n")
+  return lines.map((line, i) => code[i] ? line : mentioned[i])
+}
+
 const BULLET = /^(\s*)([-+*]) (.*)$/
 
 /**
  * Observed: "- a\n\n+ b" (two lists, since the marker changes) is stored as
  * "* a\n\n\n* b": bullets become "*", and adjacent lists stay apart by an
  * extra blank line.
+ *
+ * Observed (jihuanshe workspace, `document update`): "- a\n  > q\n- c" is
+ * stored as "* a\n\n  > q\n* c": a blank line goes before a blockquote nested
+ * right under a bullet line. Modeled only for that directly following line.
  */
 function rewriteLists(lines: string[]): string[] {
   const out: string[] = []
@@ -160,6 +196,7 @@ function rewriteLists(lines: string[]): string[] {
   for (const line of lines) {
     const bullet = BULLET.exec(line)
     if (bullet == null) {
+      if (/^\s+>/.test(line) && BULLET.test(out.at(-1) ?? "")) out.push("")
       if (line.trim() !== "") lastMarker = undefined
       out.push(line)
       continue
@@ -183,7 +220,9 @@ export function normalizeLinearMarkdown(text: string): string {
   const flush = () => {
     out.push(
       ...linkBareDomains(
-        splitBoldAroundCode(rewriteLists(block)).map(rewriteLinks),
+        splitBoldAroundCode(mentionProfiles(rewriteLists(block))).map(
+          rewriteLinks,
+        ),
       ),
     )
     block = []

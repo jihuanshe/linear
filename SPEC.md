@@ -440,7 +440,7 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 - 四态输入编码：区分「未传（省略键）」「显式 `null`（清空）」「`""` / `0`」「`[]`」，使用类型化 `Optional[T]` / `Nullable[T]` 序列化。
 - 存在性与语义相等分离：使用 `map[string]json.RawMessage` 判定字段 presence；值比较在解码后按字段类型做语义相等（`"<"` 与 `"\u003c"` 相等、对象键序无关、数字精度保留，仅显式 ID 集合忽略顺序）。
 - 写后读回：
-  - Markdown 长文本（Issue `description`、Document／Project／Initiative `content`、Comment `body`）使用有方向 Markdown 比较器（`internal/markdown`，黄金语料见 [conformance/fixtures/markdown-equivalence.json](conformance/fixtures/markdown-equivalence.json)），Linear 等价改写（如列表标记 `-` 改为 `*`、链接 URL 非 ASCII 字符百分号编码）记为 `verification.normalizedFields`；写前原值保护始终字节精确比较。
+  - Markdown 长文本（Issue `description`、Document／Project／Initiative `content`、Comment `body`）使用有方向 Markdown 比较器（`internal/markdown`，黄金语料见 [conformance/fixtures/markdown-equivalence.json](conformance/fixtures/markdown-equivalence.json)），Linear 等价改写（如列表标记 `-` 改为 `*`、链接 URL 非 ASCII 字符百分号编码、列表紧凑／松散切换、成员资料 URL 改写为 `@handle` 提及）记为 `verification.normalizedFields`；写前原值保护始终字节精确比较。
   - 其余字段（含 Project／Initiative 的纯文本 `description`）做标量／引用精确读回，ID 集合按集合语义比较。
   - 读回遇到 `different` 时按 `[250ms, 500ms, 1000ms, 2000ms]` 退避重试（总上限 10s，尊重调用方更短取消期限）。
 - 保留的领域守卫：归档／回收站对象拒写、工作区一致性校验、按目标团队解析 `state`/`label`/`cycle`、Project 与团队归属预检、解析期间漂移检测、关系唯一性与非自指、评论线程根校验、附件可见性检查。

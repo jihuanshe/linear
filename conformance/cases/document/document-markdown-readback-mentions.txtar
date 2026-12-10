@@ -1,0 +1,41 @@
+Document update read-back accepts the rewrites Linear applied to production documents: a profile URL, bare or as a link with any label, becomes an @handle mention, and a blockquote nested in a list item gets a blank line before it (the list turns loose). The write verifies with `content` reported as normalized instead of failing with exit 8.
+-- seed.json --
+{
+  "Document": [
+    {
+      "id": "50000000-0000-4000-8000-000000000003",
+      "slugId": "doc333333333",
+      "title": "Patrol notes",
+      "content": "旧正文"
+    }
+  ]
+}
+-- run --
+linear document get doc333333333 --json > base.json
+-- file last.md --
+- [A](https://x.com/a) b
+  > AI 巡查
+- c
+
+见 https://linear.app/jihuanshe/profiles/alex 处理，请[朱思远](https://linear.app/jihuanshe/profiles/zhusiyuan)看
+-- run --
+linear document update doc333333333 --body-file last.md --base-file base.json --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "50000000-0000-4000-8000-000000000003", "...": true},
+  "changes": [{"field": "content", "verdict": "write"}],
+  "verification": {"status": "verified", "normalizedFields": ["content"]}
+}
+-- mutations.json --
+{"documentUpdate": 1}
+-- state.json --
+{
+  "Document": [
+    {
+      "id": "50000000-0000-4000-8000-000000000003",
+      "content": "* [A](<https://x.com/a>) b\n\n  > AI 巡查\n* c\n\n见 @alex 处理，请@zhusiyuan看"
+    }
+  ]
+}
