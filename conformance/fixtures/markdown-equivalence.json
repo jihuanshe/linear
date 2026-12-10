@@ -1093,6 +1093,303 @@
       "actual": "交给 @alex.",
       "expected": "normalized",
       "source": "downstream production document readback"
+    },
+    {
+      "name": "bare Linear Project URL rewritten to titled link",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "Proj: https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6 here.",
+      "actual": "Proj: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6) here.",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare Linear Project overview URL rewritten to titled link",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "ProjOverview: https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6/overview here.",
+      "actual": "ProjOverview: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6/overview) here.",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare Linear Document URL rewritten to titled link",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "Doc: https://linear.app/kadoraba/document/e2e-fix-md-doc-a3919540434a here.",
+      "actual": "Doc: [e2e-fix-md-doc](https://linear.app/kadoraba/document/e2e-fix-md-doc-a3919540434a) here.",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare Linear Initiative URL rewritten to titled link",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "Init: https://linear.app/kadoraba/initiative/e2e-fix-md-init-dc24864cc47c here.",
+      "actual": "Init: [e2e-fix-md-init](https://linear.app/kadoraba/initiative/e2e-fix-md-init-dc24864cc47c) here.",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare Linear Project URL before sentence punctuation rewritten to titled link",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "ProjDot: https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6.",
+      "actual": "ProjDot: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6).",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare Linear Issue URL with title slug rewritten to identifier link",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "IssueSlug: https://linear.app/kadoraba/issue/ENG-500/e2e-fix-md-issue here.",
+      "actual": "IssueSlug: [ENG-500](https://linear.app/kadoraba/issue/ENG-500/e2e-fix-md-issue) here.",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "Linear resource URL rewrite changed the link destination",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Proj: https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6 here.",
+      "actual": "Proj: [E2E R4 Field Probe](https://linear.app/kadoraba/project/other-project-000000000000) here.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "explicit Linear resource link dropped to bare URL",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Proj: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6) here.",
+      "actual": "Proj: https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6 here.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "explicit Linear resource link label changed",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Proj: [custom proj](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6) here.",
+      "actual": "Proj: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6) here.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare Linear resource URL rewritten to link with empty label",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Proj: https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6 here.",
+      "actual": "Proj: [](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6) here.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare Linear resource URL rewritten to titled link with title attribute",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Proj: https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6 here.",
+      "actual": "Proj: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6 \"tip\") here.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare Linear resource URL inside inline code rewritten to link",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Proj: `https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6` here.",
+      "actual": "Proj: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6) here.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bare non-Linear URL rewritten to link with arbitrary title",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Ref: https://example.com/project/alpha here.",
+      "actual": "Ref: [Alpha](https://example.com/project/alpha) here.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "CommonMark backslash hard line break normalized to plain newline",
+      "category": "structure",
+      "criticalFalsePositiveGuard": false,
+      "written": "Backslash line 1\\\nBackslash line 2",
+      "actual": "Backslash line 1\nBackslash line 2",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "CommonMark backslash hard line break inside list item normalized to plain newline",
+      "category": "structure",
+      "criticalFalsePositiveGuard": false,
+      "written": "- item 1\\\n  cont 1\n- item 2",
+      "actual": "* item 1\n  cont 1\n* item 2",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "plain newline turned into backslash hard line break",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Line 1\nLine 2",
+      "actual": "Line 1\\\nLine 2",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "backslash hard line break collapsed without newline",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Line 1\\\nLine 2",
+      "actual": "Line 1Line 2",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "backslash hard line break split into separate paragraphs",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Line 1\\\nLine 2",
+      "actual": "Line 1\n\nLine 2",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "backslash at line end inside fenced code block dropped",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "```sh\necho a \\\n  b\n```",
+      "actual": "```sh\necho a \n  b\n```",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "inline HTML tag entities decoded to raw HTML tags",
+      "category": "structure",
+      "criticalFalsePositiveGuard": false,
+      "written": "Entity tag: &lt;tag&gt; and &lt;div class=\"x\"&gt;hi&lt;/div&gt; end",
+      "actual": "Entity tag: <tag> and <div class=\"x\">hi</div> end",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "standalone HTML tag entity decoded to HTML block",
+      "category": "structure",
+      "criticalFalsePositiveGuard": false,
+      "written": "Standalone:\n\n&lt;tag&gt;",
+      "actual": "Standalone:\n\n<tag>",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "multiline HTML tag entities decoded to HTML block",
+      "category": "structure",
+      "criticalFalsePositiveGuard": false,
+      "written": "Multiline:\n\n&lt;div&gt;\nhello\n&lt;/div&gt;",
+      "actual": "Multiline:\n\n<div>\nhello\n</div>",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "named and numeric HTML entities decoded with apostrophe escape",
+      "category": "structure",
+      "criticalFalsePositiveGuard": false,
+      "written": "Entity misc: &quot;q&quot; &apos;a&apos; &#60;n&#62; &#x3C;h&#x3E; &copy; &nbsp;end",
+      "actual": "Entity misc: \"q\" \\'a\\' <n> <h> © \u00a0end",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "raw HTML tag encoded into entities",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Entity tag: <tag> end",
+      "actual": "Entity tag: &lt;tag&gt; end",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "standalone raw HTML block encoded into entities",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "<tag>",
+      "actual": "&lt;tag&gt;",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "HTML tag entity decoded to a different tag",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Entity tag: &lt;tag&gt; end",
+      "actual": "Entity tag: <other> end",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "HTML tag entity dropped on read-back",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Entity tag: &lt;tag&gt; end",
+      "actual": "Entity tag: tag end",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "double-encoded HTML tag entity decoded to raw tag",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Entity tag: &amp;lt;tag&amp;gt; end",
+      "actual": "Entity tag: <tag> end",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "backslash-escaped HTML tag entity decoded to raw tag",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Entity tag: \\&lt;tag\\&gt; end",
+      "actual": "Entity tag: <tag> end",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "HTML tag entity inside inline code decoded",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "Entity code: `&lt;tag&gt;`",
+      "actual": "Entity code: `<tag>`",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "numeric entity for asterisk decoded into Markdown emphasis",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "foo &#42;em&#42; bar",
+      "actual": "foo *em* bar",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "multiline HTML block entity decoding swallowing emphasis",
+      "category": "structure",
+      "criticalFalsePositiveGuard": true,
+      "written": "&lt;div&gt;\n*bold*\n&lt;/div&gt;",
+      "actual": "<div>\n*bold*\n</div>",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "task list lowercase x normalized to uppercase X",
+      "category": "list",
+      "criticalFalsePositiveGuard": false,
+      "written": "- [x] lower x\n- [X] upper X\n- [ ] unchecked",
+      "actual": "- [X] lower x\n- [X] upper X\n- [ ] unchecked",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
     }
   ]
 }

@@ -46,5 +46,11 @@ Issue 描述、评论和文档正文使用 `+++` 折叠块，结论、阻塞与�
 
 - 行内参数 `--body`／`--description`／`--content` 一律按字面文本处理，不解析 `@file` 或 `-`；多行正文请走 `*-file <path|->`（UTF-8）或 `--edit`。
 - `--edit` 按 `git config --global core.editor` → `$EDITOR` → `$VISUAL` 解析并按 POSIX 引号拆分为 argv（支持 `code --wait`）；编辑前冻结当前令牌，编辑后经最终窄读检测并发修改。
-- 原始值保护始终字节精确比较。写后读回时，Issue `description`、Document／Project／Initiative `content` 与 Comment `body` 使用有方向 Markdown 等价比较，接受 Linear 已知改写：列表符号转 `*`、链接 URL 百分号编码、空行规范化与列表紧凑／松散切换，以及把写入的成员资料 URL（裸 URL 或任意文字的链接）改为 `@handle` 提及（反向或 handle 不同仍判为不一致）。
+- 原始值保护始终字节精确比较。写后读回时，Issue `description`、Document／Project／Initiative `content` 与 Comment `body` 使用有方向 Markdown 等价比较，接受以下 Linear 已知改写（反方向改写、目标 URL 或文本语义变化仍判为不一致）：
+  - **列表与任务列表**：无序列表符号统一为 `*`、列表紧凑／松散切换（如嵌套引用块前插空行）、GFM 任务列表 `[x]` 转为 `[X]`。
+  - **GFM 表格**：分隔行归一并去掉列对齐标记（如 `| :--- | ---: |` 改为 `| -- | -- |`）。
+  - **链接与自动链接**：链接／图片 URL 非 ASCII 字符百分号编码及加尖括号（`(<url>)`）；裸域名与裸 `http(s)://` URL 自动转为链接。
+  - **Linear 站内资源链接与提及**：裸 Issue URL 改为 `[<ID>](<url>)`；裸 Project／Document／Initiative URL（含 `/overview` 等子路径）改为 `[<对象标题>](<url>)`（要求 URL 一致）；成员资料 URL（裸 URL 或任意文字的链接）改为 `@handle` 提及（要求 handle 一致）。
+  - **加粗与行内代码**：加粗块内的行内代码被拆出加粗（如 ``**对 `2015` 生效**`` 改为 ``**对** `2015` **生效**``）。
+  - **换行、空白与 HTML 实体**：BOM、CRLF／CR 与首尾空行规范化；CommonMark 反斜杠硬换行（行尾 `\`）转为普通换行（双空格硬换行由 Linear 原样保留）；普通正文中的 HTML 实体（如 `&amp;`、`&lt;tag&gt;` → `<tag>`、数字实体）有方向解码（代码块内、反斜杠转义或二次编码实体以及改变 Markdown 语义的解码仍判为不一致）。
 - 导出的 Markdown 不是富文本无损备份；涉及成员提及或行内评论锚点时，下一次受保护编辑必须使用 `get --json` 最新读回的服务端值，详细保护规则见 `linear guide automation`。

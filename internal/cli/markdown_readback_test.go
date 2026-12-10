@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 var (
@@ -158,4 +160,235 @@ func TestMarkdownReadBackRejectsRealChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMarkdownReadBackAcceptsObservedLinearRewrites verifies end-to-end that
+// document and issue updates accept Linear's real-world rewrites observed on
+// Kadoraba: bare project/document/initiative/issue URLs turned into titled
+// links, backslash hard line breaks turned into plain newlines, HTML entities
+// decoded to tags, GFM table delimiters normalized, and task list [x] -> [X].
+func TestMarkdownReadBackAcceptsObservedLinearRewrites(t *testing.T) {
+	writtenBody := strings.Join([]string{
+		"Proj: https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6 here.",
+		"",
+		"Doc: https://linear.app/kadoraba/document/e2e-fix-md-doc-a3919540434a here.",
+		"",
+		"Init: https://linear.app/kadoraba/initiative/e2e-fix-md-init-dc24864cc47c here.",
+		"",
+		"Issue: https://linear.app/kadoraba/issue/ENG-500/e2e-fix-md-issue here.",
+		"",
+		"Backslash line 1\\",
+		"Backslash line 2",
+		"",
+		"Entity tag: &lt;tag&gt; and &lt;div class=\"x\"&gt;hi&lt;/div&gt; end",
+		"",
+		"&lt;tag&gt;",
+		"",
+		"| Col A | Col B |",
+		"| --- | ---: |",
+		"| 1 | 2 |",
+		"",
+		"- [x] lower x",
+		"- [ ] unchecked",
+	}, "\n")
+	actualBody := strings.Join([]string{
+		"Proj: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6) here.",
+		"",
+		"Doc: [e2e-fix-md-doc](https://linear.app/kadoraba/document/e2e-fix-md-doc-a3919540434a) here.",
+		"",
+		"Init: [e2e-fix-md-init](https://linear.app/kadoraba/initiative/e2e-fix-md-init-dc24864cc47c) here.",
+		"",
+		"Issue: [ENG-500](https://linear.app/kadoraba/issue/ENG-500/e2e-fix-md-issue) here.",
+		"",
+		"Backslash line 1",
+		"Backslash line 2",
+		"",
+		"Entity tag: <tag> and <div class=\"x\">hi</div> end",
+		"",
+		"<tag>",
+		"",
+		"| Col A | Col B |",
+		"| -- | -- |",
+		"| 1 | 2 |",
+		"",
+		"- [X] lower x",
+		"- [ ] unchecked",
+	}, "\n")
+	bodyFile := writeTemp(t, "probe.md", writtenBody)
+
+	t.Run("document update", func(t *testing.T) {
+		serveMarkdownObject(t, "旧正文", func(string) string { return actualBody })
+		rc, stdout, stderr := runCLI("", "document", "update", "obj-1", "--body-file", bodyFile, "--unprotected", "--json")
+		if rc != 0 {
+			t.Fatalf("rc=%d, want 0\nstdout=%s\nstderr=%s", rc, stdout, stderr)
+		}
+		if !strings.Contains(stdout, `"normalizedFields":["content"]`) {
+			t.Fatalf("expected normalizedFields=[content], got %s", stdout)
+		}
+	})
+
+	t.Run("issue update", func(t *testing.T) {
+		var mutated atomic.Bool
+		actualJSON, _ := json.Marshal(actualBody)
+		serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+			if strings.Contains(req.Query, "mutation ") {
+				mutated.Store(true)
+				_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"T","priority":0,"updatedAt":"2026-01-01T00:00:01Z"}}}}`))
+				return
+			}
+			desc := `"old"`
+			if mutated.Load() {
+				desc = string(actualJSON)
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"T","description":` + desc + `,"priority":0,"updatedAt":"2026-01-01T00:00:00Z","team":{"id":"0c000000-0000-4000-8000-000000000001","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		})
+		rc, stdout, stderr := runCLI("", "issue", "update", "ENG-1", "--body-file", bodyFile, "--unprotected", "--json")
+		if rc != 0 {
+			t.Fatalf("rc=%d, want 0\nstdout=%s\nstderr=%s", rc, stdout, stderr)
+		}
+		if !strings.Contains(stdout, `"normalizedFields":["description"]`) {
+			t.Fatalf("expected normalizedFields=[description], got %s", stdout)
+		}
+	})
+}
+
+// TestReadBackBudgetExhaustionPreservesDifferentStatus verifies that when an
+// earlier read-back observed a real field difference and a later retry fails or
+// exhausts the read-back budget, VerificationError still reports status
+// "different" with the differing fields rather than degrading to "unavailable"
+// with null fields. "unavailable" is reported only when no read-back succeeded.
+func TestReadBackBudgetExhaustionPreservesDifferentStatus(t *testing.T) {
+	origBudget := readBackBudget
+	origWaits := readBackWaits
+	t.Cleanup(func() {
+		readBackBudget = origBudget
+		readBackWaits = origWaits
+	})
+	readBackBudget = 120 * time.Millisecond
+	readBackWaits = []time.Duration{20 * time.Millisecond, 20 * time.Millisecond}
+
+	t.Run("document update budget expires mid-retry after observing difference", func(t *testing.T) {
+		var mutated atomic.Bool
+		var postReads atomic.Int32
+		serveLinear(t, func(w http.ResponseWriter, r *http.Request, req gqlRequest) {
+			if strings.Contains(req.Query, "mutation ") {
+				mutated.Store(true)
+				_, _ = w.Write([]byte(`{"data":{"documentUpdate":{"success":true,"document":{"id":"obj-1","title":"Doc"}}}}`))
+				return
+			}
+			if strings.Contains(req.Query, "DocumentCommentAnchors") {
+				_, _ = w.Write([]byte(`{"data":{"document":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+				return
+			}
+			if mutated.Load() {
+				if postReads.Add(1) >= 2 {
+					<-r.Context().Done()
+					return
+				}
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"document":{"id":"obj-1","slugId":"d1","title":"Doc","content":"旧正文"}}}`))
+		})
+		rc, stdout, stderr := runCLI("", "document", "update", "obj-1", "--body", "新正文", "--unprotected", "--json")
+		if rc != 8 {
+			t.Fatalf("rc=%d, want 8\nstdout=%s\nstderr=%s", rc, stdout, stderr)
+		}
+		var env struct {
+			Effect string `json:"effect"`
+			Error  struct {
+				Code    string `json:"code"`
+				Details struct {
+					Verification string   `json:"verification"`
+					Fields       []string `json:"fields"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &env); err != nil {
+			t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+		}
+		if env.Effect != "applied" || env.Error.Code != "VerificationError" ||
+			env.Error.Details.Verification != "different" || !slices.Equal(env.Error.Details.Fields, []string{"content"}) {
+			t.Fatalf("want applied VerificationError verification=different fields=[content], got %s", stdout)
+		}
+	})
+
+	t.Run("issue update retry fails after observing difference", func(t *testing.T) {
+		var mutated atomic.Bool
+		var postReads atomic.Int32
+		serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+			if strings.Contains(req.Query, "mutation ") {
+				mutated.Store(true)
+				_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"T","priority":0,"updatedAt":"2026-01-01T00:00:01Z"}}}}`))
+				return
+			}
+			if mutated.Load() && postReads.Add(1) >= 2 {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"errors":[{"message":"boom"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(issueSnapJSON(testIssueUUID, "ENG-1", "旧描述", 0)))
+		})
+		rc, stdout, stderr := runCLI("", "issue", "update", "ENG-1", "--body", "新描述", "--unprotected", "--json")
+		if rc != 8 {
+			t.Fatalf("rc=%d, want 8\nstdout=%s\nstderr=%s", rc, stdout, stderr)
+		}
+		var env struct {
+			Effect string `json:"effect"`
+			Error  struct {
+				Code    string `json:"code"`
+				Details struct {
+					Status          string   `json:"status"`
+					DifferentFields []string `json:"differentFields"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &env); err != nil {
+			t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+		}
+		if env.Effect != "applied" || env.Error.Code != "VerificationError" ||
+			env.Error.Details.Status != "different" || !slices.Equal(env.Error.Details.DifferentFields, []string{"description"}) {
+			t.Fatalf("want applied VerificationError status=different differentFields=[description], got %s", stdout)
+		}
+	})
+
+	t.Run("document update reports unavailable when no read-back succeeded", func(t *testing.T) {
+		var mutated atomic.Bool
+		serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+			if strings.Contains(req.Query, "mutation ") {
+				mutated.Store(true)
+				_, _ = w.Write([]byte(`{"data":{"documentUpdate":{"success":true,"document":{"id":"obj-1","title":"Doc"}}}}`))
+				return
+			}
+			if strings.Contains(req.Query, "DocumentCommentAnchors") {
+				_, _ = w.Write([]byte(`{"data":{"document":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+				return
+			}
+			if mutated.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"errors":[{"message":"unavailable"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"document":{"id":"obj-1","slugId":"d1","title":"Doc","content":"旧正文"}}}`))
+		})
+		rc, stdout, stderr := runCLI("", "document", "update", "obj-1", "--body", "新正文", "--unprotected", "--json")
+		if rc != 8 {
+			t.Fatalf("rc=%d, want 8\nstdout=%s\nstderr=%s", rc, stdout, stderr)
+		}
+		var env struct {
+			Effect string `json:"effect"`
+			Error  struct {
+				Code    string `json:"code"`
+				Details struct {
+					Verification string   `json:"verification"`
+					Fields       []string `json:"fields"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &env); err != nil {
+			t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+		}
+		if env.Effect != "applied" || env.Error.Code != "VerificationError" ||
+			env.Error.Details.Verification != "unavailable" || env.Error.Details.Fields != nil {
+			t.Fatalf("want applied VerificationError verification=unavailable fields=null, got %s", stdout)
+		}
+	})
 }
