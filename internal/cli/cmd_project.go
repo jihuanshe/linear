@@ -1047,7 +1047,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	// Exact read-back (no Issue Markdown normalization). For incremental labels,
 	// verify target label membership so concurrent collaborators' labels stay intact.
 	checkLabelsAfter := input["labelIds"] != nil || len(labelsToAdd) > 0 || len(labelsToRemove) > 0
-	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
 		after, err := fetchProjectSnapshot(ctx, client, snap.ID, input["teamIds"] != nil, checkLabelsAfter)
 		if err != nil {
 			return "unavailable", nil

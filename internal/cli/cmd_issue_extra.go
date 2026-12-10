@@ -356,7 +356,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	if err := checkIssueWritable(snap); err != nil {
+	if err := checkArchivedWritable("issue", snap.Record.ArchivedAt, snap.Record.Trashed); err != nil {
 		return err
 	}
 	uploaded, err := performFileUpload(rt, client, filename, contentType, fileBytes, c.Public)
@@ -426,7 +426,7 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	if err := checkIssueWritable(snap); err != nil {
+	if err := checkArchivedWritable("issue", snap.Record.ArchivedAt, snap.Record.Trashed); err != nil {
 		return err
 	}
 	query := `mutation LinkURL($issueId: String!, $url: String!, $title: String) { attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType createdAt updatedAt } } }`
@@ -681,14 +681,8 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 	hasRepNew := rt.flagSet("replace-new")
 	hasBase := rt.flagSet("base-file")
 
-	if hasRepOld != hasRepNew {
-		return clierr.Validation("`--replace-old` and `--replace-new` must be specified together.", "")
-	}
-	if hasRepOld && c.ReplaceOld == "" {
-		return clierr.Validation("`--replace-old` must not be empty.", "")
-	}
-	if hasRepOld && (hasBody || hasBodyFile || c.Edit) {
-		return clierr.Validation("Cannot combine `--replace-old`/`--replace-new` with `--body`, `--body-file`, or `--edit`.", "")
+	if err := checkReplacePair(hasRepOld, hasRepNew, c.ReplaceOld, hasBody, hasBodyFile, c.Edit); err != nil {
+		return err
 	}
 	if !hasBody && !hasBodyFile && !c.Edit && !hasRepOld {
 		return clierr.Validation("Specify `--body`, `--body-file`, `--edit`, or `--replace-old`/`--replace-new`.", "")
@@ -697,13 +691,14 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	for field := range ifMatch {
-		if field != "body" {
-			return clierr.Validation(fmt.Sprintf("Unsupported `--if-match` field %q for Comment.", field), "Use `--if-match body=<token>`.")
-		}
+	if err := validateAllowedIfMatch(ifMatch, "body"); err != nil {
+		return err
 	}
-	if c.Unprotected && (len(ifMatch) > 0 || hasBase) {
-		return clierr.Validation("`--unprotected` cannot be combined with `--if-match` or `--base-file`.", "")
+	if hasBase && c.BaseFile == "" {
+		return clierr.Validation("`--base-file` cannot be empty.", "")
+	}
+	if err := checkGuardMutex(c.Unprotected, c.IfMatch, c.BaseFile, nil); err != nil {
+		return err
 	}
 	if hasBase && ifMatch["body"] != "" {
 		return clierr.Validation("Cannot combine `--if-match body=...` with `--base-file`.", "")
@@ -721,21 +716,9 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
-	var baseDoc *basis.BaseDocument
-	if hasBase {
-		var rawBase []byte
-		if c.BaseFile == "-" {
-			rawBase, err = rt.StdinGuard.Read("`--base-file -`")
-		} else {
-			rawBase, err = os.ReadFile(c.BaseFile)
-		}
-		if err != nil {
-			return clierr.Validation(fmt.Sprintf("Failed to read `--base-file`: %v", err), "")
-		}
-		baseDoc, err = basis.ParseBaseDocument(rawBase)
-		if err != nil {
-			return err
-		}
+	baseDoc, err := loadBaseFile(rt, c.BaseFile)
+	if err != nil {
+		return err
 	}
 	var desired string
 	if hasBody || hasBodyFile {
@@ -774,20 +757,13 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		if err := baseDoc.ValidateBinding(cs.Org.ID, cs.ID); err != nil {
 			return err
 		}
-		bv, ok, _ := baseDoc.Data.Decode("body")
-		if !ok {
-			return clierr.Validation("`--base-file` is missing `data.body`.", "")
-		}
-		cv, _, _ := cs.Fields.Decode("body")
-		if !types.SemanticEqual(bv, cv) {
-			return clierr.Conflict("Field \"body\" changed since `--base-file`.", "").WithDetails(map[string]any{"fields": []string{"body"}})
-		}
 	}
-	if tok := ifMatch["body"]; tok != "" {
-		curTok := basis.TextToken(cs.Org.ID, "Comment", cs.ID, "body", cs.Fields.Has("body"), cs.Body)
-		if tok != curTok {
-			return clierr.Conflict("Field \"body\" changed since `--if-match` token.", "").WithDetails(map[string]any{"fields": []string{"body"}})
-		}
+	bodyChange := textReplaced
+	if c.Edit || hasRepOld {
+		bodyChange = textDerived
+	}
+	if err := guardTextField(cs.Org.ID, "Comment", cs.ID, "body", cs.Fields.Has("body"), cs.Body, ifMatch, baseDoc, c.Unprotected, bodyChange); err != nil {
+		return err
 	}
 	if hasRepOld {
 		rep, _, err := applyReplaceOldNew(cs.Body, c.ReplaceOld, c.ReplaceNew, "body")
@@ -812,34 +788,17 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		return err
 	}
 	// Exact read-back with bounded backoff (Comments are stored verbatim).
-	vCtx, vCancel := context.WithTimeout(rt.InflightCtx, 10*time.Second)
-	defer vCancel()
-	verified := false
-	var lastReadErr error
-	for attempt := 0; ; attempt++ {
-		after, rErr := fetchCommentSnap(vCtx, client, cs.ID)
-		if rErr != nil {
-			lastReadErr = rErr
-			break
+	verStatus, lastReadErr := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, error) {
+		after, err := fetchCommentSnap(ctx, client, cs.ID)
+		if err != nil {
+			return "unavailable", err
 		}
 		if after.Body != nil && *after.Body == desired {
-			verified = true
-			break
+			return "verified", nil
 		}
-		if attempt >= len(readBackWaits) || vCtx.Err() != nil {
-			break
-		}
-		tm := time.NewTimer(readBackWaits[attempt])
-		select {
-		case <-tm.C:
-		case <-vCtx.Done():
-			tm.Stop()
-		}
-		if vCtx.Err() != nil {
-			break
-		}
-	}
-	if !verified {
+		return "different", nil
+	})
+	if verStatus != "verified" {
 		msg := "Comment updated, but exact read-back verification failed."
 		if lastReadErr != nil {
 			msg = fmt.Sprintf("Comment updated, but exact read-back verification failed: %v", lastReadErr)
@@ -1038,35 +997,23 @@ func reopenComment(rt *Runtime, id string) error {
 }
 
 func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, commentID string, wantResolved bool, wantResolvingID string) error {
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	defer cancel()
-	var lastErr error
-	for attempt := 0; ; attempt++ {
+	status, lastErr := readBackWithBackoff(parentCtx, func(ctx context.Context) (string, error) {
 		after, err := fetchCommentSnap(ctx, client, commentID)
 		if err != nil {
-			lastErr = err
-			break
+			return "unavailable", err
 		}
 		isResolved := after.ResolvedAt != nil && *after.ResolvedAt != ""
 		if wantResolved {
 			if isResolved && (wantResolvingID == "" || (after.ResolvingComment != nil && strings.EqualFold(*after.ResolvingComment, wantResolvingID))) {
-				return nil
+				return "verified", nil
 			}
 		} else if !isResolved {
-			return nil
+			return "verified", nil
 		}
-		if attempt >= len(readBackWaits) || ctx.Err() != nil {
-			break
-		}
-		tm := time.NewTimer(readBackWaits[attempt])
-		select {
-		case <-tm.C:
-		case <-ctx.Done():
-			tm.Stop()
-		}
-		if ctx.Err() != nil {
-			break
-		}
+		return "different", nil
+	})
+	if status == "verified" {
+		return nil
 	}
 	action := "resolve"
 	if !wantResolved {

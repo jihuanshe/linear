@@ -591,7 +591,7 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if strField(rcpt.Initiative, "id") == "" {
 		return receiptMismatch("Initiative update")
 	}
-	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
 		after, err := fetchInitiativeSnapshot(ctx, client, snap.ID)
 		if err != nil {
 			return "unavailable", nil

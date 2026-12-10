@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jihuanshe/linear/internal/basis"
 	"github.com/jihuanshe/linear/internal/clierr"
@@ -22,14 +20,8 @@ import (
 )
 
 var (
-	issueURLRe    = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/issue/([A-Z0-9]+-\d+)(?:[/?#].*)?$`)
-	uuidRe        = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	readBackWaits = []time.Duration{
-		250 * time.Millisecond,
-		500 * time.Millisecond,
-		1000 * time.Millisecond,
-		2000 * time.Millisecond,
-	}
+	issueURLRe = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/issue/([A-Z0-9]+-\d+)(?:[/?#].*)?$`)
+	uuidRe     = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 var allIssueOmitted = []string{
@@ -738,14 +730,8 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	if c.Edit && (rt.Root.JSON || rt.Root.JSONL) {
 		return nil, clierr.Validation("`--edit` cannot be used with `--json` or `--jsonl`.", "Provide `--body` or `--body-file` instead.")
 	}
-	if hasReplaceOld != hasReplaceNew {
-		return nil, clierr.Validation("`--replace-old` and `--replace-new` must be specified together.", "")
-	}
-	if hasReplaceOld && c.ReplaceOld == "" {
-		return nil, clierr.Validation("`--replace-old` must not be empty.", "")
-	}
-	if hasReplaceOld && bodyModes > 0 {
-		return nil, clierr.Validation("Cannot combine `--replace-old`/`--replace-new` with `--body`, `--body-file`, or `--edit`.", "")
+	if err := checkReplacePair(hasReplaceOld, hasReplaceNew, c.ReplaceOld, bodyModes > 0); err != nil {
+		return nil, err
 	}
 	if hasLabel && (hasAddLabel || hasRemoveLabel) {
 		return nil, clierr.Validation("Cannot combine `--label` (full replacement) with `--add-label` or `--remove-label`.", "")
@@ -793,6 +779,9 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		return nil, clierr.Validation("Cannot combine `--cycle` and `--clear-cycle`.", "")
 	}
 
+	if hasBaseFile && c.BaseFile == "" {
+		return nil, clierr.Validation("`--base-file` cannot be empty.", "")
+	}
 	ifMatchMap, err := basis.ParseFieldPairs("--if-match", c.IfMatch)
 	if err != nil {
 		return nil, err
@@ -801,21 +790,15 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	if err != nil {
 		return nil, err
 	}
-	if c.Unprotected && (len(ifMatchMap) > 0 || hasBaseFile || len(expectMap) > 0 || len(c.ExpectField) > 0) {
-		return nil, clierr.Validation(
-			"`--unprotected` cannot be combined with `--if-match`, `--base-file`, `--expect`, or `--expect-field`.",
-			"Remove `--unprotected` to enforce observed-value checks.",
-		)
+	if err := checkGuardMutex(c.Unprotected, c.IfMatch, c.BaseFile, append(append([]string(nil), c.Expect...), c.ExpectField...)); err != nil {
+		return nil, err
 	}
-	if hasBaseFile && len(ifMatchMap) > 0 {
-		for field := range ifMatchMap {
-			if field == "description" {
-				return nil, clierr.Validation(
-					"Cannot specify both `--if-match description=...` and `--base-file`.",
-					"Choose either `--if-match` or `--base-file`.",
-				)
-			}
-		}
+	// guardTextField rejects this too, but only after the first read.
+	if _, ok := ifMatchMap["description"]; ok && hasBaseFile {
+		return nil, clierr.Validation(
+			"Cannot combine `--if-match description=...` and `--base-file` for the same field.",
+			"Specify only one basis source.",
+		)
 	}
 
 	// Single stdin `-` consumer check BEFORE reading or authenticating.
@@ -877,41 +860,14 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	}
 
 	// Read local files before auth/network.
-	var baseDoc *basis.BaseDocument
-	if hasBaseFile {
-		var rawBase []byte
-		if c.BaseFile == "-" {
-			rawBase, err = rt.StdinGuard.Read("`--base-file -`")
-		} else {
-			rawBase, err = os.ReadFile(c.BaseFile)
-		}
-		if err != nil {
-			return nil, clierr.Validation(fmt.Sprintf("Failed to read `--base-file` %q: %v", c.BaseFile, err), "")
-		}
-		baseDoc, err = basis.ParseBaseDocument(rawBase)
-		if err != nil {
-			return nil, err
-		}
+	baseDoc, err := loadBaseFile(rt, c.BaseFile)
+	if err != nil {
+		return nil, err
 	}
 
-	var desiredBody string
-	if hasBody {
-		// Verbatim: NEVER interpret `@file` or `-`.
-		desiredBody = c.Body
-	} else if hasBodyFile {
-		var rawBody []byte
-		if c.BodyFile == "-" {
-			rawBody, err = rt.StdinGuard.Read("`--body-file -`")
-		} else {
-			rawBody, err = os.ReadFile(c.BodyFile)
-		}
-		if err != nil {
-			return nil, clierr.Validation(fmt.Sprintf("Failed to read `--body-file` %q: %v", c.BodyFile, err), "")
-		}
-		if !utf8.Valid(rawBody) {
-			return nil, clierr.Validation(fmt.Sprintf("Invalid UTF-8 bytes in `--body-file` %q.", c.BodyFile), "Encode text files as valid UTF-8.")
-		}
-		desiredBody = string(rawBody)
+	desiredBody, _, err := readTextInput(rt, "body", hasBody, c.Body, hasBodyFile, c.BodyFile, false, "")
+	if err != nil {
+		return nil, err
 	}
 
 	client, err := rt.graphqlClient()
@@ -924,7 +880,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	if err != nil {
 		return nil, err
 	}
-	if err := checkIssueWritable(snap); err != nil {
+	if err := checkArchivedWritable("issue", snap.Record.ArchivedAt, snap.Record.Trashed); err != nil {
 		return nil, err
 	}
 
@@ -1073,7 +1029,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		if err != nil {
 			return nil, err
 		}
-		if err := checkIssueWritable(snap); err != nil {
+		if err := checkArchivedWritable("issue", snap.Record.ArchivedAt, snap.Record.Trashed); err != nil {
 			return nil, err
 		}
 		if hasMilestone && !hasProject {
@@ -1116,22 +1072,18 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 			return nil, err
 		}
 	}
-	if tok, ok := ifMatchMap["description"]; ok {
-		currentTok := snap.descriptionToken()
-		if tok != currentTok {
-			return nil, clierr.Conflict(
-				"Field \"description\" changed since the provided `--if-match` token.",
-				"Re-read the issue with `linear issue get <id> --json` and retry with the latest `meta.hashes.description`.",
-			).WithDetails(map[string]any{"fields": []string{"description"}})
-		}
+	if err := validateAllowedIfMatch(ifMatchMap, "description"); err != nil {
+		return nil, err
 	}
-	for field := range ifMatchMap {
-		if field != "description" {
-			return nil, clierr.Validation(
-				fmt.Sprintf("Unsupported `--if-match` field %q for Issue.", field),
-				"Use `--if-match description=<token>` for long text, or `--expect <field>=<value>` for discrete fields.",
-			)
-		}
+	descChange := textUntouched
+	switch {
+	case c.Edit || hasReplaceOld:
+		descChange = textDerived
+	case hasBody || hasBodyFile:
+		descChange = textReplaced
+	}
+	if err := guardTextField(snap.Org.ID, "Issue", snap.Record.ID, "description", snap.Fields.Has("description"), snap.Record.Description, ifMatchMap, baseDoc, c.Unprotected, descChange); err != nil {
+		return nil, err
 	}
 	issueLookup := func(f string) (string, bool) { return discreteIssueFieldString(&snap.Record, f) }
 	if p, ok := expectMap["priority"]; ok {
@@ -1150,18 +1102,14 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	if err := checkBaseExpectFields(baseDoc, expectFields, issueLookup); err != nil {
 		return nil, err
 	}
-	if baseDoc != nil {
-		var checkFields []string
-		if fullBodyChange || hasReplaceOld {
-			checkFields = append(checkFields, "description")
+	if hasLabel {
+		if err := checkBaseIDSet(baseDoc, "labels", snap.Record.labelIDs(), c.Unprotected); err != nil {
+			return nil, err
 		}
-		if hasLabel {
-			checkFields = append(checkFields, "labels")
-		}
-		if hasMilestone && !hasProject {
-			checkFields = append(checkFields, "project")
-		}
-		if err := verifyBaseFields(snap, baseDoc, checkFields); err != nil {
+	}
+	if hasMilestone && !hasProject {
+		// The milestone was resolved within the base snapshot's project.
+		if err := checkBaseExpectFields(baseDoc, []string{"project"}, issueLookup); err != nil {
 			return nil, err
 		}
 	}
@@ -1171,7 +1119,6 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	var changes []changeEntry
 	expectedScalars := map[string]any{}
 	var expectedDescription *string
-	hasExpectedDesc := false
 	recordChange := func(field string, write bool, val any) {
 		v := "unchanged"
 		if write {
@@ -1205,34 +1152,17 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 			input.Description = types.ValueOf(desiredBody)
 			cp := desiredBody
 			expectedDescription = &cp
-			hasExpectedDesc = true
 		}
 	} else if hasReplaceOld {
-		cur := ""
-		if snap.Record.Description != nil {
-			cur = *snap.Record.Description
+		replaced, changed, err := applyReplaceOldNew(snap.Record.Description, c.ReplaceOld, c.ReplaceNew, "description")
+		if err != nil {
+			return nil, err
 		}
-		count := strings.Count(cur, c.ReplaceOld)
-		if count == 0 {
-			return nil, clierr.Conflict(
-				"`--replace-old` did not match any text in `description`.",
-				"Re-read the issue with `--json` and provide an exact unique substring.",
-			).WithDetails(map[string]any{"fields": []string{"description"}, "matches": 0})
-		}
-		if count > 1 {
-			return nil, clierr.Conflict(
-				fmt.Sprintf("`--replace-old` matched %d places in `description`; expected exactly 1.", count),
-				"Include more surrounding context in `--replace-old` so the match is unique.",
-			).WithDetails(map[string]any{"fields": []string{"description"}, "matches": count})
-		}
-		replaced := strings.Replace(cur, c.ReplaceOld, c.ReplaceNew, 1)
-		same := replaced == cur
-		recordChange("description", !same, replaced)
-		if !same {
+		recordChange("description", changed, replaced)
+		if changed {
 			input.Description = types.ValueOf(replaced)
 			cp := replaced
 			expectedDescription = &cp
-			hasExpectedDesc = true
 		}
 	}
 	if hasPriority {
@@ -1460,16 +1390,18 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	}
 
 	// 7. Read-back verification with directional Markdown comparator for `description`.
-	verStatus, normFields, diffFields, verifySnap, verErr := verifyIssueWrite(rt.InflightCtx, client, snap.Record.ID, expectedScalars, hasExpectedDesc, expectedDescription)
+	verStatus, rb := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, issueReadBack) {
+		return checkIssueWrite(ctx, client, snap.Record.ID, expectedScalars, expectedDescription)
+	})
 	if verStatus != "verified" {
 		msg := fmt.Sprintf("Issue update applied, but read-back verification returned %q.", verStatus)
 		details := map[string]any{
 			"status":          verStatus,
-			"differentFields": diffFields,
+			"differentFields": rb.different,
 		}
-		if verErr != nil {
-			msg = fmt.Sprintf("Issue update applied, but read-back verification returned %q: %v", verStatus, verErr)
-			details["cause"] = verErr.Error()
+		if rb.err != nil {
+			msg = fmt.Sprintf("Issue update applied, but read-back verification returned %q: %v", verStatus, rb.err)
+			details["cause"] = rb.err.Error()
 		}
 		return nil, clierr.New(
 			clierr.VerificationError,
@@ -1485,10 +1417,10 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		"priority":   updated.Issue.Priority,
 		"updatedAt":  updated.Issue.UpdatedAt,
 	}
-	if verifySnap != nil {
-		summary = issueSummary(&verifySnap.Record)
+	if rb.snap != nil {
+		summary = issueSummary(&rb.snap.Record)
 	}
-	return &writeReceipt{Effect: clierr.EffectApplied, Data: summary, Changes: changes, Verification: &verification{Status: "verified", NormalizedFields: normFields}}, nil
+	return &writeReceipt{Effect: clierr.EffectApplied, Data: summary, Changes: changes, Verification: &verification{Status: "verified", NormalizedFields: rb.normalized}}, nil
 }
 
 func issueSummary(r *issueRecord) map[string]any {
@@ -1501,78 +1433,43 @@ func issueSummary(r *issueRecord) map[string]any {
 	}
 }
 
-func checkIssueWritable(snap *issueSnapshot) error {
-	if snap.Record.Trashed != nil && *snap.Record.Trashed {
-		return clierr.Conflict(
-			fmt.Sprintf("Issue %s is in the trash and cannot be updated.", snap.Record.Identifier),
-			"Restore the issue in Linear before updating it.",
-		)
-	}
-	if snap.Record.ArchivedAt != nil && *snap.Record.ArchivedAt != "" {
-		return clierr.Conflict(
-			fmt.Sprintf("Issue %s is archived and cannot be updated.", snap.Record.Identifier),
-			"Unarchive the issue before updating it.",
-		)
-	}
-	return nil
+// issueReadBack is one read-back attempt of an issue update.
+type issueReadBack struct {
+	normalized, different []string
+	snap                  *issueSnapshot
+	err                   error
 }
 
-func verifyIssueWrite(
-	parentCtx context.Context,
-	client *graphql.Client,
-	issueID string,
-	expectedScalars map[string]any,
-	hasExpectedDesc bool,
-	expectedDesc *string,
-) (status string, normalized []string, different []string, lastSnap *issueSnapshot, lastErr error) {
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	defer cancel()
-
-	checkOnce := func() (string, []string, []string, *issueSnapshot, error) {
-		s, err := fetchIssueSnapshot(ctx, client, issueID)
-		if err != nil {
-			return "unavailable", nil, nil, nil, err
-		}
-		var norm, diff []string
-		if hasExpectedDesc && expectedDesc != nil {
-			if s.Record.Description == nil {
-				diff = append(diff, "description")
-			} else {
-				switch markdown.Compare(*expectedDesc, *s.Record.Description) {
-				case markdown.Exact:
-				case markdown.Normalized:
-					norm = append(norm, "description")
-				default:
-					diff = append(diff, "description")
-				}
+// checkIssueWrite compares one read-back against the written values; the
+// description uses the directional Markdown round-trip comparator.
+func checkIssueWrite(ctx context.Context, client *graphql.Client, issueID string, expectedScalars map[string]any, expectedDesc *string) (string, issueReadBack) {
+	s, err := fetchIssueSnapshot(ctx, client, issueID)
+	if err != nil {
+		return "unavailable", issueReadBack{err: err}
+	}
+	r := issueReadBack{snap: s}
+	if expectedDesc != nil {
+		if s.Record.Description == nil {
+			r.different = append(r.different, "description")
+		} else {
+			switch markdown.Compare(*expectedDesc, *s.Record.Description) {
+			case markdown.Exact:
+			case markdown.Normalized:
+				r.normalized = append(r.normalized, "description")
+			default:
+				r.different = append(r.different, "description")
 			}
 		}
-		for k, want := range expectedScalars {
-			if !matchesExpectedIssueField(&s.Record, k, want) {
-				diff = append(diff, k)
-			}
-		}
-		if len(diff) > 0 {
-			return "different", norm, diff, s, nil
-		}
-		return "verified", norm, nil, s, nil
 	}
-
-	status, normalized, different, lastSnap, lastErr = checkOnce()
-	for _, wait := range readBackWaits {
-		if status != "different" || ctx.Err() != nil {
-			break
+	for k, want := range expectedScalars {
+		if !matchesExpectedIssueField(&s.Record, k, want) {
+			r.different = append(r.different, k)
 		}
-		t := time.NewTimer(wait)
-		select {
-		case <-t.C:
-		case <-ctx.Done():
-			t.Stop()
-			return status, normalized, different, lastSnap, ctx.Err()
-		}
-		status, normalized, different, lastSnap, lastErr = checkOnce()
 	}
-	return status, normalized, different, lastSnap, lastErr
+	if len(r.different) > 0 {
+		return "different", r
+	}
+	return "verified", r
 }
 
 func matchesExpectedIssueField(r *issueRecord, key string, want any) bool {
@@ -1690,72 +1587,6 @@ func discreteIssueFieldString(r *issueRecord, field string) (string, bool) {
 		return "", false
 	}
 	return "", true
-}
-
-func verifyBaseFields(snap *issueSnapshot, baseDoc *basis.BaseDocument, fields []string) error {
-	var conflicts []string
-	for _, field := range types.UniqueSorted(fields) {
-		switch field {
-		case "description":
-			baseVal, present, err := baseDoc.Data.Decode("description")
-			if err != nil || !present {
-				return clierr.Validation("`--base-file` is missing `data.description`.", "")
-			}
-			curVal, curPresent, _ := snap.Fields.Decode("description")
-			if !curPresent || !types.SemanticEqual(baseVal, curVal) {
-				conflicts = append(conflicts, "description")
-			}
-		case "labels":
-			rawBase, ok := baseDoc.Data["labels"]
-			if !ok {
-				return clierr.Validation("`--base-file` is missing `data.labels`.", "")
-			}
-			var baseLabels struct {
-				Nodes []struct {
-					ID string `json:"id"`
-				} `json:"nodes"`
-			}
-			if err := json.Unmarshal(rawBase, &baseLabels); err != nil {
-				return clierr.Validation("Invalid `data.labels` in `--base-file`.", "")
-			}
-			ids := make([]string, 0, len(baseLabels.Nodes))
-			for _, n := range baseLabels.Nodes {
-				ids = append(ids, n.ID)
-			}
-			if !types.SetEqual(ids, snap.Record.labelIDs()) {
-				conflicts = append(conflicts, "labels")
-			}
-		default:
-			key := field
-			if key == "milestone" {
-				key = "projectMilestone"
-			}
-			baseVal, present, err := baseDoc.Data.Decode(key)
-			if err != nil || !present {
-				return clierr.Validation(fmt.Sprintf("`--base-file` is missing `data.%s`.", key), "")
-			}
-			curVal, curPresent, _ := snap.Fields.Decode(key)
-			if !curPresent || !types.SemanticEqual(extractIDOrScalar(baseVal), extractIDOrScalar(curVal)) {
-				conflicts = append(conflicts, field)
-			}
-		}
-	}
-	if len(conflicts) > 0 {
-		return clierr.Conflict(
-			fmt.Sprintf("Field(s) changed since `--base-file`: %s.", strings.Join(conflicts, ", ")),
-			"Re-read the issue with `linear issue get <id> --json` and retry with the updated snapshot.",
-		).WithDetails(map[string]any{"fields": conflicts})
-	}
-	return nil
-}
-
-func extractIDOrScalar(v any) any {
-	if m, ok := v.(map[string]any); ok {
-		if id, hasID := m["id"]; hasID {
-			return id
-		}
-	}
-	return v
 }
 
 func parsePriority(raw string) (int, error) {

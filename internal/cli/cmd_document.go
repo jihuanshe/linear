@@ -707,7 +707,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if strField(rcpt.Document, "id") == "" {
 		return receiptMismatch("Document update")
 	}
-	verStatus, diffFields := verifyExactWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
+	verStatus, diffFields := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, []string) {
 		after, err := fetchDocumentSnapshot(ctx, client, snap.ID)
 		if err != nil {
 			return "unavailable", nil

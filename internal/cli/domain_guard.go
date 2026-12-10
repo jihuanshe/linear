@@ -333,10 +333,20 @@ func checkExpectValues(expects map[string]string, lookup func(string) (string, b
 	return nil
 }
 
-func verifyExactWithBackoff(parentCtx context.Context, checkOnce func(ctx context.Context) (string, []string)) (string, []string) {
+var readBackWaits = []time.Duration{
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	1000 * time.Millisecond,
+	2000 * time.Millisecond,
+}
+
+// readBackWithBackoff runs checkOnce until it reports a status other than
+// "different" ("verified", "unavailable", ...), waiting readBackWaits between
+// attempts within a 10s budget. It returns the last status and result.
+func readBackWithBackoff[R any](parentCtx context.Context, checkOnce func(ctx context.Context) (string, R)) (string, R) {
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	defer cancel()
-	status, diff := checkOnce(ctx)
+	status, res := checkOnce(ctx)
 	for _, wait := range readBackWaits {
 		if status != "different" || ctx.Err() != nil {
 			break
@@ -346,11 +356,11 @@ func verifyExactWithBackoff(parentCtx context.Context, checkOnce func(ctx contex
 		case <-t.C:
 		case <-ctx.Done():
 			t.Stop()
-			return status, diff
+			return status, res
 		}
-		status, diff = checkOnce(ctx)
+		status, res = checkOnce(ctx)
 	}
-	return status, diff
+	return status, res
 }
 
 func emitSingleEntity(rt *Runtime, data map[string]any, meta entityMeta, quietVal string, render func(ui.Style, io.Writer)) error {
