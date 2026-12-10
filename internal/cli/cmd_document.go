@@ -76,21 +76,21 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 		filter["initiative"] = map[string]any{"id": map[string]any{"eq": snap.ID}}
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
 		vars := map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived}
 		if len(filter) > 0 {
 			vars["filter"] = filter
 		}
 		raw, err := queryExec(ctx, client, documentListQuery, vars)
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearNode]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                    `json:"organization"`
-			Documents    Connection[map[string]any] `json:"documents"`
+			Organization orgMeta                          `json:"organization"`
+			Documents    Connection[passNode[linearNode]] `json:"documents"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid documents response.", "", err)
+			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid documents response.", "", err)
 		}
 		org = d.Organization
 		return d.Documents, nil
@@ -98,19 +98,20 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
-		return strField(n, "id")
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[linearNode]) string {
+		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
-		for _, n := range nodes {
-			parent := nestedStr(n, "project", "name")
+		for _, node := range nodes {
+			n := &node.View
+			parent := n.Project.Name
 			if parent == "" {
-				parent = nestedStr(n, "issue", "identifier")
+				parent = n.Issue.Identifier
 			}
 			if parent == "" {
-				parent = nestedStr(n, "initiative", "name")
+				parent = n.Initiative.Name
 			}
-			rows = append(rows, []string{strField(n, "slugId"), strField(n, "title"), parent, strField(n, "updatedAt")})
+			rows = append(rows, []string{n.SlugID, n.Title, parent, n.UpdatedAt})
 		}
 		s.RenderTable(w, []string{"SLUG", "TITLE", "PARENT", "UPDATED"}, rows, []int{14, 40, 22, 24})
 	})
@@ -142,12 +143,12 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 			return err
 		}
 		var d struct {
-			Document map[string]any `json:"document"`
+			Document *passNode[linearNode] `json:"document"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Document == nil {
 			return clierr.NotFound(fmt.Sprintf("Document %q not found.", c.ID), "")
 		}
-		u := strField(d.Document, "url")
+		u := d.Document.View.URL
 		if err := openBrowser(u); err != nil {
 			return err
 		}
@@ -184,7 +185,9 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 		return clierr.Wrap(clierr.GraphQLError, "Invalid document payload.", "", err)
 	}
 	docObj := decodeRawMap(d.Document)
-	did := strField(docObj, "id")
+	var view linearNode
+	_ = json.Unmarshal(d.Document, &view)
+	did := view.ID
 	if inc["comments"] {
 		sel := "id body quotedText archivedAt resolvedAt createdAt updatedAt user { id name displayName } parent { id }"
 		if err := paginateSubConnection(rt.InflightCtx, client, "document", did, "comments", subConnectionQuery("document", "comments", sel), docObj); err != nil {
@@ -200,34 +203,36 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 		Omitted: omitUnselected(documentIncludeAllowed, inc),
 	}
 	return emitSingleEntity(rt, docObj, meta, did, func(s ui.Style, w io.Writer) {
-		parent := nestedStr(docObj, "project", "name")
+		parent := view.Project.Name
 		if parent == "" {
-			parent = nestedStr(docObj, "issue", "identifier")
+			parent = view.Issue.Identifier
 		}
 		if parent == "" {
-			parent = nestedStr(docObj, "initiative", "name")
+			parent = view.Initiative.Name
 		}
 		fields := [][2]string{
 			{"ID", did},
-			{"Slug", strField(docObj, "slugId")},
+			{"Slug", view.SlugID},
 			{"Parent", parent},
-			{"Updated", strField(docObj, "updatedAt")},
+			{"Updated", view.UpdatedAt},
 		}
-		s.RenderCard(w, strField(docObj, "title"), strField(docObj, "url"), fields, strField(docObj, "content"))
+		s.RenderCard(w, view.Title, view.URL, fields, view.Content)
 		renderIncludedSections(s, w, docObj, inc, []includedSection{
 			{
 				key: "comments", connField: "comments", title: "Comments",
 				headers: []string{"ID", "AUTHOR", "STATE", "CREATED", "BODY"}, maxWidths: []int{36, 16, 10, 24, 60},
-				row: func(_ ui.Style, n map[string]any) []string {
-					author := nestedStr(n, "user", "displayName")
+				row: func(_ ui.Style, m map[string]any) []string {
+					n := viewOf[linearNode](m)
+					author := n.User.DisplayName
 					if author == "" {
-						author = nestedStr(n, "user", "name")
+						author = n.User.Name
 					}
+					// Any non-null resolvedAt counts, so this stays a raw read.
 					state := "open"
-					if n["resolvedAt"] != nil {
+					if m["resolvedAt"] != nil {
 						state = "resolved"
 					}
-					return []string{strField(n, "id"), author, state, strField(n, "createdAt"), strField(n, "body")}
+					return []string{n.ID, author, state, n.CreatedAt, n.Body}
 				},
 			},
 		})
@@ -309,22 +314,22 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 		input["initiativeId"] = snap.ID
 	}
 	var created struct {
-		Document map[string]any `json:"document"`
+		Document passNode[linearNode] `json:"document"`
 	}
 	if err := mutate(rt, client, documentCreateMutation, map[string]any{"input": input}, "documentCreate", "Document creation", &created); err != nil {
 		return err
 	}
-	if strField(created.Document, "id") == "" {
+	if created.Document.View.ID == "" {
 		return receiptMismatch("Document creation")
 	}
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: created.Document})
 	}
 	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(created.Document, "id"))
+		_, err = fmt.Fprintln(rt.Stdout, created.Document.View.ID)
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Created document %s (%s)\n", strField(created.Document, "title"), strField(created.Document, "id"))
+	_, err = fmt.Fprintf(rt.Stdout, "Created document %s (%s)\n", created.Document.View.Title, created.Document.View.ID)
 	return err
 }
 
@@ -699,12 +704,12 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "title": snap.Title}, changes, "", readBackDiff{}, snap.ID, fmt.Sprintf("No changes for document %s.", snap.Title))
 	}
 	var rcpt struct {
-		Document map[string]any `json:"document"`
+		Document passNode[linearNode] `json:"document"`
 	}
 	if err := mutate(rt, client, documentUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "documentUpdate", "Document update", &rcpt); err != nil {
 		return err
 	}
-	if strField(rcpt.Document, "id") == "" {
+	if rcpt.Document.View.ID == "" {
 		return receiptMismatch("Document update")
 	}
 	verStatus, rb := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, readBackDiff) {
@@ -740,5 +745,5 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		}
 		return d.status(), d
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Document, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated document %s.", strField(rcpt.Document, "title")))
+	return emitUpdateResult(rt, clierr.EffectApplied, rcpt.Document, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated document %s.", rcpt.Document.View.Title))
 }
