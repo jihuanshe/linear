@@ -247,7 +247,7 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 		return parentFolderID, true, nil
 	}
 
-	doOne := func(rawTarget string) (map[string]any, clierr.Effect, error) {
+	doOne := func(rawTarget string) (any, clierr.Effect, error) {
 		target, err := resolveFavoriteTarget(rt.InflightCtx, client, rawTarget, ft)
 		if err != nil {
 			return nil, clierr.EffectNone, err
@@ -324,7 +324,7 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 		return err
 	}
 
-	doOne := func(rawTarget string) (map[string]any, clierr.Effect, error) {
+	doOne := func(rawTarget string) (any, clierr.Effect, error) {
 		target, err := resolveFavoriteTarget(rt.InflightCtx, client, rawTarget, ft)
 		if err != nil {
 			return nil, clierr.EffectNone, err
@@ -355,78 +355,23 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 	return runFavoriteTargets(rt, c.Targets, "Removed favorite", doOne)
 }
 
-func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(string) (map[string]any, clierr.Effect, error)) error {
-	if len(targets) == 1 && !rt.Root.JSONL {
-		data, eff, err := doOne(targets[0])
-		rt.recordEffect(eff)
-		if err != nil {
-			return err
-		}
-		if rt.Root.JSON {
-			return emitReceipt(rt, writeReceipt{Effect: eff, Data: data})
-		}
-		if !rt.Root.Quiet {
-			_, _ = fmt.Fprintf(rt.Stdout, "%s: %s (%s)\n", verb, targets[0], eff)
-		}
-		return nil
+// runFavoriteTargets prints a single target's receipt directly and streams
+// several targets (or any --jsonl run) through runTargets.
+func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(string) (any, clierr.Effect, error)) error {
+	textLine := func(t string, eff clierr.Effect) string { return fmt.Sprintf("%s: %s (%s)", verb, t, eff) }
+	if len(targets) > 1 || rt.Root.JSONL {
+		return runTargets(rt, targets, doOne, textLine)
 	}
-	machine := rt.Root.JSON || rt.Root.JSONL
-	var anyOK, anyFail bool
-	var firstErr *clierr.Error
-	for i, t := range targets {
-		if rt.DispatchCtx.Err() != nil {
-			for _, rem := range targets[i:] {
-				if machine {
-					_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
-				}
-			}
-			break
-		}
-		data, eff, err := doOne(t)
-		rt.recordEffect(eff)
-		if err != nil {
-			ce := clierr.As(err)
-			ce.Effect = clierr.MergeEffect(ce.Effect, eff)
-			if firstErr == nil {
-				firstErr = ce
-			}
-			ep := ce.Envelope().Error
-			if ce.Effect == clierr.EffectUnknown {
-				if machine {
-					_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "unknown", Effect: clierr.EffectUnknown, Error: &ep})
-					for _, rem := range targets[i+1:] {
-						_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
-					}
-				} else {
-					_, _ = fmt.Fprintf(rt.Stderr, "%s: unknown (%s); stopping remaining %d item(s)\n", t, ce.Message, len(targets)-i-1)
-				}
-				return &rawExitError{code: 7}
-			}
-			anyFail = true
-			if machine {
-				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "failed", Effect: ce.Effect, Error: &ep})
-			} else {
-				_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, ce.Message)
-			}
-			continue
-		}
-		anyOK = true
-		if machine {
-			if wErr := emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "completed", Effect: eff, Data: data}); wErr != nil {
-				return wErr
-			}
-		} else if !rt.Root.Quiet {
-			_, _ = fmt.Fprintf(rt.Stdout, "%s: %s (%s)\n", verb, t, eff)
-		}
+	data, eff, err := doOne(targets[0])
+	rt.recordEffect(eff)
+	if err != nil {
+		return err
 	}
-	if anyFail {
-		if anyOK || rt.effect == clierr.EffectApplied {
-			return &rawExitError{code: 8}
-		}
-		if machine {
-			return &rawExitError{code: firstErr.ExitCode()}
-		}
-		return firstErr
+	if rt.Root.JSON {
+		return emitReceipt(rt, writeReceipt{Effect: eff, Data: data})
+	}
+	if !rt.Root.Quiet {
+		_, _ = fmt.Fprintln(rt.Stdout, textLine(targets[0], eff))
 	}
 	return nil
 }

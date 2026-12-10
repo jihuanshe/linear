@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -676,133 +675,44 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 		}
 	}
 	if len(c.IDs) > 1 {
-		return c.runBatch(rt)
-	}
-	return c.runSingle(rt, c.IDs[0], rt.Root.JSONL)
-}
-
-func (c *IssueUpdateCmd) runBatch(rt *Runtime) error {
-	hasBody := rt.flagSet("body")
-	hasBodyFile := rt.flagSet("body-file")
-	hasReplaceOld := rt.flagSet("replace-old")
-	hasReplaceNew := rt.flagSet("replace-new")
-	hasLabel := rt.flagSet("label")
-	hasBaseFile := rt.flagSet("base-file")
-	if hasBody || hasBodyFile || c.Edit || hasReplaceOld || hasReplaceNew || hasLabel || hasBaseFile || len(c.IfMatch) > 0 || len(c.Expect) > 0 || len(c.ExpectField) > 0 {
-		return clierr.Validation(
-			"Multi-ID `issue update` only supports idempotent discrete assignments and incremental `--add-label`/`--remove-label`.",
-			"Update descriptions, full label sets, or guarded edits one issue at a time.",
-		)
-	}
-	var anyCompleted, anyFailed, anyUnknown bool
-	var firstErr *clierr.Error
-	machine := rt.Root.JSON || rt.Root.JSONL
-
-	for i, id := range c.IDs {
-		if rt.DispatchCtx.Err() != nil {
-			for _, rem := range c.IDs[i:] {
-				if machine {
-					_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
-				}
-			}
-			break
-		}
-		resData, eff, err := c.executeOne(rt, id)
-		rt.recordEffect(eff)
-		if err != nil {
-			ce := clierr.As(err)
-			ce.Effect = clierr.MergeEffect(ce.Effect, eff)
-			if firstErr == nil {
-				firstErr = ce
-			}
-			ep := ce.Envelope().Error
-			if ce.Effect == clierr.EffectUnknown {
-				anyUnknown = true
-				if machine {
-					_ = emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: "unknown", Effect: clierr.EffectUnknown, Error: &ep})
-					for _, rem := range c.IDs[i+1:] {
-						_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
-					}
-				} else {
-					_, _ = fmt.Fprintf(rt.Stderr, "%s: unknown (%s); stopping remaining %d item(s)\n", id, ce.Message, len(c.IDs)-i-1)
-				}
-				return &rawExitError{code: 7}
-			}
-			anyFailed = true
-			if machine {
-				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: "failed", Effect: ce.Effect, Error: &ep})
-			} else {
-				_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", id, ce.Message)
-			}
-			continue
-		}
-		anyCompleted = true
-		if machine {
-			// Flush receipt BEFORE dispatching the next issue's mutation.
-			if wErr := emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: "completed", Effect: eff, Data: resData}); wErr != nil {
-				return wErr
-			}
-		} else if !rt.Root.Quiet {
-			_, _ = fmt.Fprintf(rt.Stdout, "%s: %s\n", id, eff)
+		if rt.flagSet("body") || rt.flagSet("body-file") || c.Edit || rt.flagSet("replace-old") || rt.flagSet("replace-new") ||
+			rt.flagSet("label") || rt.flagSet("base-file") || len(c.IfMatch) > 0 || len(c.Expect) > 0 || len(c.ExpectField) > 0 {
+			return clierr.Validation(
+				"Multi-ID `issue update` only supports idempotent discrete assignments and incremental `--add-label`/`--remove-label`.",
+				"Update descriptions, full label sets, or guarded edits one issue at a time.",
+			)
 		}
 	}
-	if anyUnknown {
-		return &rawExitError{code: 7}
-	}
-	if anyFailed {
-		if anyCompleted || rt.effect == clierr.EffectApplied {
-			return &rawExitError{code: 8}
-		}
-		if machine {
-			return &rawExitError{code: firstErr.ExitCode()}
-		}
-		return firstErr
-	}
-	return nil
-}
-
-func (c *IssueUpdateCmd) runSingle(rt *Runtime, id string, asJSONL bool) error {
-	if asJSONL {
-		data, eff, err := c.executeOne(rt, id)
-		rt.recordEffect(eff)
-		if err != nil {
-			ce := clierr.As(err)
-			ce.Effect = clierr.MergeEffect(ce.Effect, eff)
-			ep := ce.Envelope().Error
-			status := "failed"
-			if ce.Effect == clierr.EffectUnknown {
-				status = "unknown"
+	if len(c.IDs) > 1 || rt.Root.JSONL {
+		return runTargets(rt, c.IDs, func(id string) (any, clierr.Effect, error) {
+			r, err := c.update(rt, id)
+			if err != nil {
+				return nil, clierr.As(err).Effect, err
 			}
-			_ = emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: status, Effect: ce.Effect, Error: &ep})
-			return &rawExitError{code: ce.ExitCode()}
-		}
-		return emitBatchLine(rt.Stdout, batchReceipt{ID: id, Status: "completed", Effect: eff, Data: data})
+			return r.Data, r.Effect, nil
+		}, func(id string, eff clierr.Effect) string { return fmt.Sprintf("%s: %s", id, eff) })
 	}
-	return c.runSingleStandard(rt, id)
-}
-
-func (c *IssueUpdateCmd) executeOne(rt *Runtime, id string) (map[string]any, clierr.Effect, error) {
-	var capture bytes.Buffer
-	subRT := *rt
-	subRT.Stdout = &capture
-	subRT.Root = &Root{JSON: true, Workspace: rt.Root.Workspace, Timeout: rt.Root.Timeout}
-	subRT.effect = clierr.EffectNone
-	subRT.Fields = nil
-	err := c.runSingleStandard(&subRT, id)
-	// Share the resolved credential and client with later IDs and with Run's revocation.
-	rt.principal, rt.client = subRT.principal, subRT.client
+	r, err := c.update(rt, c.IDs[0])
 	if err != nil {
-		return nil, subRT.effect, err
+		return err
 	}
-	var env struct {
-		Effect clierr.Effect  `json:"effect"`
-		Data   map[string]any `json:"data"`
+	if rt.Root.JSON {
+		return emitReceipt(rt, *r)
 	}
-	_ = json.Unmarshal(capture.Bytes(), &env)
-	return env.Data, env.Effect, nil
+	data := r.Data.(map[string]any)
+	switch {
+	case rt.Root.Quiet:
+		_, err = fmt.Fprintln(rt.Stdout, data["identifier"])
+	case r.Effect == clierr.EffectNone:
+		_, err = fmt.Fprintf(rt.Stdout, "No changes for %s\n", data["identifier"])
+	default:
+		_, err = fmt.Fprintf(rt.Stdout, "Updated %s: %s\n", data["identifier"], data["title"])
+	}
+	return err
 }
 
-func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
+// update applies the update to one issue and returns its receipt without printing it.
+func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, error) {
 	hasTitle := rt.flagSet("title")
 	hasBody := rt.flagSet("body")
 	hasBodyFile := rt.flagSet("body-file")
@@ -835,37 +745,37 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		bodyModes++
 	}
 	if bodyModes > 1 {
-		return clierr.Validation("Use only one of `--body`, `--body-file`, or `--edit`.", "")
+		return nil, clierr.Validation("Use only one of `--body`, `--body-file`, or `--edit`.", "")
 	}
 	if c.Edit && (rt.Root.JSON || rt.Root.JSONL) {
-		return clierr.Validation("`--edit` cannot be used with `--json` or `--jsonl`.", "Provide `--body` or `--body-file` instead.")
+		return nil, clierr.Validation("`--edit` cannot be used with `--json` or `--jsonl`.", "Provide `--body` or `--body-file` instead.")
 	}
 	if hasReplaceOld != hasReplaceNew {
-		return clierr.Validation("`--replace-old` and `--replace-new` must be specified together.", "")
+		return nil, clierr.Validation("`--replace-old` and `--replace-new` must be specified together.", "")
 	}
 	if hasReplaceOld && c.ReplaceOld == "" {
-		return clierr.Validation("`--replace-old` must not be empty.", "")
+		return nil, clierr.Validation("`--replace-old` must not be empty.", "")
 	}
 	if hasReplaceOld && bodyModes > 0 {
-		return clierr.Validation("Cannot combine `--replace-old`/`--replace-new` with `--body`, `--body-file`, or `--edit`.", "")
+		return nil, clierr.Validation("Cannot combine `--replace-old`/`--replace-new` with `--body`, `--body-file`, or `--edit`.", "")
 	}
 	if hasLabel && (hasAddLabel || hasRemoveLabel) {
-		return clierr.Validation("Cannot combine `--label` (full replacement) with `--add-label` or `--remove-label`.", "")
+		return nil, clierr.Validation("Cannot combine `--label` (full replacement) with `--add-label` or `--remove-label`.", "")
 	}
 	if hasAssignee && c.Unassign {
-		return clierr.Validation("Cannot combine `--assignee` and `--unassign`.", "")
+		return nil, clierr.Validation("Cannot combine `--assignee` and `--unassign`.", "")
 	}
 	if hasEstimate && c.ClearEstimate {
-		return clierr.Validation("Cannot combine `--estimate` and `--clear-estimate`.", "")
+		return nil, clierr.Validation("Cannot combine `--estimate` and `--clear-estimate`.", "")
 	}
 	if hasDueDate && c.ClearDueDate {
-		return clierr.Validation("Cannot combine `--due-date` and `--clear-due-date`.", "")
+		return nil, clierr.Validation("Cannot combine `--due-date` and `--clear-due-date`.", "")
 	}
 	if hasProject && c.ClearProject {
-		return clierr.Validation("Cannot combine `--project` and `--clear-project`.", "")
+		return nil, clierr.Validation("Cannot combine `--project` and `--clear-project`.", "")
 	}
 	if hasMilestone && c.ClearProject {
-		return clierr.Validation("Cannot combine `--milestone` and `--clear-project`.", "Clear the project without setting a milestone, or pass `--project`.")
+		return nil, clierr.Validation("Cannot combine `--milestone` and `--clear-project`.", "Clear the project without setting a milestone, or pass `--project`.")
 	}
 	for _, pair := range []struct {
 		set  bool
@@ -882,29 +792,29 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		{hasCycle, "--cycle", c.Cycle},
 	} {
 		if pair.set && strings.TrimSpace(pair.val) == "" {
-			return clierr.Validation(fmt.Sprintf("`%s` cannot be empty.", pair.flag), "Provide a non-empty value or use the corresponding `--clear-*` / `--unassign` flag.")
+			return nil, clierr.Validation(fmt.Sprintf("`%s` cannot be empty.", pair.flag), "Provide a non-empty value or use the corresponding `--clear-*` / `--unassign` flag.")
 		}
 	}
 	if hasParent && c.ClearParent {
-		return clierr.Validation("Cannot combine `--parent` and `--clear-parent`.", "")
+		return nil, clierr.Validation("Cannot combine `--parent` and `--clear-parent`.", "")
 	}
 	if hasMilestone && c.ClearMilestone {
-		return clierr.Validation("Cannot combine `--milestone` and `--clear-milestone`.", "")
+		return nil, clierr.Validation("Cannot combine `--milestone` and `--clear-milestone`.", "")
 	}
 	if hasCycle && c.ClearCycle {
-		return clierr.Validation("Cannot combine `--cycle` and `--clear-cycle`.", "")
+		return nil, clierr.Validation("Cannot combine `--cycle` and `--clear-cycle`.", "")
 	}
 
 	ifMatchMap, err := basis.ParseFieldPairs("--if-match", c.IfMatch)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	expectMap, expectFields, err := parseExpectFlags(c.Expect, c.ExpectField, hasBaseFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if c.Unprotected && (len(ifMatchMap) > 0 || hasBaseFile || len(expectMap) > 0 || len(c.ExpectField) > 0) {
-		return clierr.Validation(
+		return nil, clierr.Validation(
 			"`--unprotected` cannot be combined with `--if-match`, `--base-file`, `--expect`, or `--expect-field`.",
 			"Remove `--unprotected` to enforce observed-value checks.",
 		)
@@ -912,7 +822,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasBaseFile && len(ifMatchMap) > 0 {
 		for field := range ifMatchMap {
 			if field == "description" {
-				return clierr.Validation(
+				return nil, clierr.Validation(
 					"Cannot specify both `--if-match description=...` and `--base-file`.",
 					"Choose either `--if-match` or `--base-file`.",
 				)
@@ -923,12 +833,12 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	// Single stdin `-` consumer check BEFORE reading or authenticating.
 	if hasBodyFile && c.BodyFile == "-" {
 		if err := rt.StdinGuard.Claim("`--body-file -`"); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if hasBaseFile && c.BaseFile == "-" {
 		if err := rt.StdinGuard.Claim("`--base-file -`"); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -937,7 +847,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasPriority {
 		p, pErr := parsePriority(c.Priority)
 		if pErr != nil {
-			return pErr
+			return nil, pErr
 		}
 		parsedPriority = p
 	}
@@ -945,26 +855,26 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasEstimate {
 		est, eErr := strconv.Atoi(strings.TrimSpace(c.Estimate))
 		if eErr != nil {
-			return clierr.Validation(fmt.Sprintf("Invalid `--estimate` value %q: expected integer.", c.Estimate), "")
+			return nil, clierr.Validation(fmt.Sprintf("Invalid `--estimate` value %q: expected integer.", c.Estimate), "")
 		}
 		parsedEstimate = est
 	}
 	if hasDueDate {
 		if _, dErr := time.Parse("2006-01-02", c.DueDate); dErr != nil {
-			return clierr.Validation(fmt.Sprintf("Invalid `--due-date` %q: expected YYYY-MM-DD.", c.DueDate), "")
+			return nil, clierr.Validation(fmt.Sprintf("Invalid `--due-date` %q: expected YYYY-MM-DD.", c.DueDate), "")
 		}
 	}
 
 	// Full long-text or full collection replacement requires an explicit guard (unless --edit captures the pre-edit snapshot).
 	fullBodyChange := hasBody || hasBodyFile || c.Edit
 	if (hasBody || hasBodyFile) && !c.Unprotected && !hasBaseFile && ifMatchMap["description"] == "" {
-		return clierr.Validation(
+		return nil, clierr.Validation(
 			"Updating `description` requires `--if-match description=<token>`, `--base-file <path|->`, or `--unprotected`.",
 			"Read the issue first with `linear issue get <id> --json` and pass `meta.hashes.description` to `--if-match`.",
 		)
 	}
 	if hasLabel && !c.Unprotected && !hasBaseFile {
-		return clierr.Validation(
+		return nil, clierr.Validation(
 			"Full label replacement (`--label`) requires `--base-file <path|->` or `--unprotected`.",
 			"Use incremental `--add-label`/`--remove-label` to update labels without a basis file.",
 		)
@@ -975,7 +885,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		hasProject || c.ClearProject || hasParent || c.ClearParent || hasMilestone || c.ClearMilestone ||
 		hasCycle || c.ClearCycle || hasLabel || hasAddLabel || hasRemoveLabel
 	if !anyChange {
-		return clierr.Validation("No fields specified to update.", "Pass at least one field flag such as `--title`, `--priority`, or `--body`.")
+		return nil, clierr.Validation("No fields specified to update.", "Pass at least one field flag such as `--title`, `--priority`, or `--body`.")
 	}
 
 	// Read local files before auth/network.
@@ -988,11 +898,11 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			rawBase, err = os.ReadFile(c.BaseFile)
 		}
 		if err != nil {
-			return clierr.Validation(fmt.Sprintf("Failed to read `--base-file` %q: %v", c.BaseFile, err), "")
+			return nil, clierr.Validation(fmt.Sprintf("Failed to read `--base-file` %q: %v", c.BaseFile, err), "")
 		}
 		baseDoc, err = basis.ParseBaseDocument(rawBase)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -1008,26 +918,26 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			rawBody, err = os.ReadFile(c.BodyFile)
 		}
 		if err != nil {
-			return clierr.Validation(fmt.Sprintf("Failed to read `--body-file` %q: %v", c.BodyFile, err), "")
+			return nil, clierr.Validation(fmt.Sprintf("Failed to read `--body-file` %q: %v", c.BodyFile, err), "")
 		}
 		if !utf8.Valid(rawBody) {
-			return clierr.Validation(fmt.Sprintf("Invalid UTF-8 bytes in `--body-file` %q.", c.BodyFile), "Encode text files as valid UTF-8.")
+			return nil, clierr.Validation(fmt.Sprintf("Invalid UTF-8 bytes in `--body-file` %q.", c.BodyFile), "Encode text files as valid UTF-8.")
 		}
 		desiredBody = string(rawBody)
 	}
 
 	client, err := rt.graphqlClient()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// 2. Initial narrow read.
 	snap, err := fetchIssueSnapshot(rt.InflightCtx, client, targetID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkIssueWritable(snap); err != nil {
-		return err
+		return nil, err
 	}
 
 	// 3. Resolve named references or editor session (triggers mandatory final narrow read afterwards).
@@ -1042,7 +952,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 		edited, _, eErr := readTextInput(rt, "body", false, "", false, "", true, initial)
 		if eErr != nil {
-			return eErr
+			return nil, eErr
 		}
 		desiredBody = edited
 		didLookup = true
@@ -1057,7 +967,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasTeam {
 		id, err := resolveTeamID(rt.InflightCtx, client, c.Team)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedTeamID = id
 		targetTeamID = id
@@ -1066,7 +976,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasState {
 		id, err := resolveStateID(rt.InflightCtx, client, targetTeamID, c.State)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedStateID = id
 		didLookup = true
@@ -1074,7 +984,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasAssignee {
 		id, err := resolveUserID(rt.InflightCtx, client, c.Assignee)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedAssigneeID = id
 		didLookup = true
@@ -1083,10 +993,10 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasProject {
 		id, err := resolveProjectID(rt.InflightCtx, client, c.Project)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := verifyProjectTeamMembership(rt.InflightCtx, client, id, targetTeamID); err != nil {
-			return err
+			return nil, err
 		}
 		resolvedProjectID = id
 		checkedProjectID = id
@@ -1094,7 +1004,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		didLookup = true
 	} else if hasTeam && !c.ClearProject && snap.Record.Project != nil {
 		if err := verifyProjectTeamMembership(rt.InflightCtx, client, snap.Record.Project.ID, targetTeamID); err != nil {
-			return err
+			return nil, err
 		}
 		checkedProjectID = snap.Record.Project.ID
 		checkedTeamID = targetTeamID
@@ -1103,7 +1013,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasParent {
 		parentSnap, err := fetchIssueSnapshot(rt.InflightCtx, client, c.Parent)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedParentID = parentSnap.Record.ID
 		didLookup = true
@@ -1115,12 +1025,12 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			projID = snap.Record.Project.ID
 		}
 		if projID == "" {
-			return clierr.Validation("Cannot set `--milestone` on an issue with no project.", "Pass `--project` or assign the issue to a project first.")
+			return nil, clierr.Validation("Cannot set `--milestone` on an issue with no project.", "Pass `--project` or assign the issue to a project first.")
 		}
 		milestoneSourceProjectID = projID
 		id, err := resolveMilestoneID(rt.InflightCtx, client, projID, c.Milestone)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedMilestoneID = id
 		didLookup = true
@@ -1128,7 +1038,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasCycle {
 		id, err := resolveCycleID(rt.InflightCtx, client, targetTeamID, c.Cycle)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedCycleID = id
 		didLookup = true
@@ -1136,7 +1046,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasLabel {
 		ids, err := resolveLabelIDs(rt.InflightCtx, client, targetTeamID, c.Label)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedLabels = ids
 		didLookup = true
@@ -1144,7 +1054,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasAddLabel {
 		ids, err := resolveLabelIDs(rt.InflightCtx, client, targetTeamID, c.AddLabel)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedAddLabels = ids
 		didLookup = true
@@ -1152,7 +1062,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if hasRemoveLabel {
 		ids, err := resolveLabelIDs(rt.InflightCtx, client, targetTeamID, c.RemoveLabel)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolvedRemoveLabels = ids
 		didLookup = true
@@ -1164,7 +1074,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 		for _, id := range resolvedAddLabels {
 			if _, overlap := rmSet[strings.ToLower(id)]; overlap {
-				return clierr.Validation(fmt.Sprintf("Label %q cannot be both added and removed in the same update.", id), "Remove the overlapping label from `--add-label` or `--remove-label`.")
+				return nil, clierr.Validation(fmt.Sprintf("Label %q cannot be both added and removed in the same update.", id), "Remove the overlapping label from `--add-label` or `--remove-label`.")
 			}
 		}
 	}
@@ -1173,10 +1083,10 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if didLookup {
 		snap, err = fetchIssueSnapshot(rt.InflightCtx, client, snap.Record.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := checkIssueWritable(snap); err != nil {
-			return err
+			return nil, err
 		}
 		if hasMilestone && !hasProject {
 			curProjID := ""
@@ -1184,7 +1094,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 				curProjID = snap.Record.Project.ID
 			}
 			if curProjID != milestoneSourceProjectID {
-				return clierr.Conflict(
+				return nil, clierr.Conflict(
 					"Issue moved to a different project while resolving `--milestone`.",
 					"Re-run the update against the issue's current project.",
 				).WithDetails(map[string]any{"fields": []string{"project", "milestone"}})
@@ -1192,7 +1102,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 		if !hasTeam && (hasState || hasCycle || hasLabel || hasAddLabel || hasRemoveLabel || checkedTeamID != "") {
 			if snap.Record.Team != nil && !strings.EqualFold(snap.Record.Team.ID, targetTeamID) {
-				return clierr.Conflict(
+				return nil, clierr.Conflict(
 					"Issue moved to a different team while resolving team-scoped references.",
 					"Re-run the update against the issue's current team.",
 				).WithDetails(map[string]any{"fields": []string{"team"}})
@@ -1204,7 +1114,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 				curProjID = snap.Record.Project.ID
 			}
 			if curProjID != "" && !strings.EqualFold(curProjID, checkedProjectID) {
-				return clierr.Conflict(
+				return nil, clierr.Conflict(
 					"Issue project changed while checking target team membership.",
 					"Re-run the update against the issue's current project, or pass `--clear-project`.",
 				).WithDetails(map[string]any{"fields": []string{"project", "team"}})
@@ -1215,13 +1125,13 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	// 4. Verify observed-value guards against the final observed snapshot.
 	if baseDoc != nil {
 		if err := baseDoc.ValidateBinding(snap.Org.ID, snap.Record.ID); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if tok, ok := ifMatchMap["description"]; ok {
 		currentTok := snap.descriptionToken()
 		if tok != currentTok {
-			return clierr.Conflict(
+			return nil, clierr.Conflict(
 				"Field \"description\" changed since the provided `--if-match` token.",
 				"Re-read the issue with `linear issue get <id> --json` and retry with the latest `meta.hashes.description`.",
 			).WithDetails(map[string]any{"fields": []string{"description"}})
@@ -1229,7 +1139,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	}
 	for field := range ifMatchMap {
 		if field != "description" {
-			return clierr.Validation(
+			return nil, clierr.Validation(
 				fmt.Sprintf("Unsupported `--if-match` field %q for Issue.", field),
 				"Use `--if-match description=<token>` for long text, or `--expect <field>=<value>` for discrete fields.",
 			)
@@ -1242,7 +1152,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 	}
 	if err := checkExpectValues(expectMap, issueLookup); err != nil {
-		return err
+		return nil, err
 	}
 	for i, f := range expectFields {
 		if f == "milestone" {
@@ -1250,7 +1160,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 	}
 	if err := checkBaseExpectFields(baseDoc, expectFields, issueLookup); err != nil {
-		return err
+		return nil, err
 	}
 	if baseDoc != nil {
 		var checkFields []string
@@ -1264,7 +1174,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			checkFields = append(checkFields, "project")
 		}
 		if err := verifyBaseFields(snap, baseDoc, checkFields); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -1316,13 +1226,13 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		}
 		count := strings.Count(cur, c.ReplaceOld)
 		if count == 0 {
-			return clierr.Conflict(
+			return nil, clierr.Conflict(
 				"`--replace-old` did not match any text in `description`.",
 				"Re-read the issue with `--json` and provide an exact unique substring.",
 			).WithDetails(map[string]any{"fields": []string{"description"}, "matches": 0})
 		}
 		if count > 1 {
-			return clierr.Conflict(
+			return nil, clierr.Conflict(
 				fmt.Sprintf("`--replace-old` matched %d places in `description`; expected exactly 1.", count),
 				"Include more surrounding context in `--replace-old` so the match is unique.",
 			).WithDetails(map[string]any{"fields": []string{"description"}, "matches": count})
@@ -1538,17 +1448,10 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 
 	inputMap, err := types.InputToMap(input)
 	if err != nil {
-		return clierr.Wrap(clierr.InternalError, "Failed to serialize IssueUpdateInput.", "", err)
+		return nil, clierr.Wrap(clierr.InternalError, "Failed to serialize IssueUpdateInput.", "", err)
 	}
 	if len(inputMap) == 0 {
-		summary := issueSummary(&snap.Record)
-		if rt.Root.JSON {
-			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: summary, Changes: changes})
-		}
-		if !rt.Root.Quiet {
-			_, _ = fmt.Fprintf(rt.Stdout, "No changes for %s\n", snap.Record.Identifier)
-		}
-		return nil
+		return &writeReceipt{Effect: clierr.EffectNone, Data: issueSummary(&snap.Record), Changes: changes}, nil
 	}
 
 	// 6. Dispatch mutation using the resolved UUID.
@@ -1562,10 +1465,10 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 		} `json:"issue"`
 	}
 	if err := mutate(rt, client, issueUpdateMutation, map[string]any{"id": snap.Record.ID, "input": inputMap}, "issueUpdate", "Issue update", &updated); err != nil {
-		return err
+		return nil, err
 	}
 	if updated.Issue == nil || !strings.EqualFold(updated.Issue.ID, snap.Record.ID) {
-		return receiptMismatch("Issue update")
+		return nil, receiptMismatch("Issue update")
 	}
 
 	// 7. Read-back verification with directional Markdown comparator for `description`.
@@ -1580,7 +1483,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 			msg = fmt.Sprintf("Issue update applied, but read-back verification returned %q: %v", verStatus, verErr)
 			details["cause"] = verErr.Error()
 		}
-		return clierr.New(
+		return nil, clierr.New(
 			clierr.VerificationError,
 			msg,
 			"Re-read the issue to inspect the stored fields before retrying.",
@@ -1597,15 +1500,7 @@ func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
 	if verifySnap != nil {
 		summary = issueSummary(&verifySnap.Record)
 	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: summary, Changes: changes, Verification: &verification{Status: "verified", NormalizedFields: normFields}})
-	}
-	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, summary["identifier"])
-		return err
-	}
-	_, err = fmt.Fprintf(rt.Stdout, "Updated %s: %s\n", summary["identifier"], summary["title"])
-	return err
+	return &writeReceipt{Effect: clierr.EffectApplied, Data: summary, Changes: changes, Verification: &verification{Status: "verified", NormalizedFields: normFields}}, nil
 }
 
 func issueSummary(r *issueRecord) map[string]any {

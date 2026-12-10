@@ -196,6 +196,72 @@ type batchReceipt struct {
 	Error  *clierr.ErrorPayload `json:"error,omitempty"`
 }
 
+// runTargets applies doOne to each target in order (SPEC §4.6). Machine modes
+// stream one NDJSON receipt per target, flushed before the next dispatch; text
+// mode prints textLine for each success and a diagnostic for each failure on
+// stderr. A failure continues with the next target; an unknown effect or a
+// signal stops dispatching and reports the rest as unattempted.
+func runTargets(rt *Runtime, targets []string, doOne func(string) (any, clierr.Effect, error), textLine func(string, clierr.Effect) string) error {
+	machine := rt.Root.JSON || rt.Root.JSONL
+	unattempted := func(rest []string) {
+		if machine {
+			for _, t := range rest {
+				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "unattempted", Effect: clierr.EffectNone})
+			}
+		}
+	}
+	var anyOK bool
+	var firstErr *clierr.Error
+	for i, t := range targets {
+		if rt.DispatchCtx.Err() != nil {
+			unattempted(targets[i:])
+			break
+		}
+		data, eff, err := doOne(t)
+		rt.recordEffect(eff)
+		if err == nil {
+			anyOK = true
+			if machine {
+				if wErr := emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "completed", Effect: eff, Data: data}); wErr != nil {
+					return wErr
+				}
+			} else if !rt.Root.Quiet {
+				_, _ = fmt.Fprintln(rt.Stdout, textLine(t, eff))
+			}
+			continue
+		}
+		ce := clierr.As(err)
+		ce.Effect = clierr.MergeEffect(ce.Effect, eff)
+		if firstErr == nil {
+			firstErr = ce
+		}
+		ep := ce.Envelope().Error
+		if ce.Effect == clierr.EffectUnknown {
+			if machine {
+				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "unknown", Effect: clierr.EffectUnknown, Error: &ep})
+			} else {
+				_, _ = fmt.Fprintf(rt.Stderr, "%s: unknown (%s); stopping remaining %d item(s)\n", t, ce.Message, len(targets)-i-1)
+			}
+			unattempted(targets[i+1:])
+			return &rawExitError{code: 7}
+		}
+		if machine {
+			_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "failed", Effect: ce.Effect, Error: &ep})
+		} else {
+			_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, ce.Message)
+		}
+	}
+	switch {
+	case firstErr == nil:
+		return nil
+	case anyOK || rt.effect == clierr.EffectApplied:
+		return &rawExitError{code: 8}
+	case machine:
+		return &rawExitError{code: firstErr.ExitCode()}
+	}
+	return firstErr
+}
+
 // emitBatchLine serializes one compact NDJSON receipt and immediately flushes
 // stdout BEFORE the caller may dispatch the next remote mutation.
 func emitBatchLine(w io.Writer, rec batchReceipt) error {
