@@ -40,18 +40,19 @@ type issueSnapshot struct {
 }
 
 type issueRecord struct {
-	ID          string  `json:"id"`
-	Identifier  string  `json:"identifier"`
-	Title       string  `json:"title"`
-	Description *string `json:"description"`
-	Priority    int     `json:"priority"`
-	Estimate    *int    `json:"estimate"`
-	DueDate     *string `json:"dueDate"`
-	URL         string  `json:"url"`
-	UpdatedAt   string  `json:"updatedAt"`
-	ArchivedAt  *string `json:"archivedAt"`
-	Trashed     *bool   `json:"trashed"`
-	Team        *struct {
+	ID            string  `json:"id"`
+	Identifier    string  `json:"identifier"`
+	Title         string  `json:"title"`
+	Description   *string `json:"description"`
+	Priority      int     `json:"priority"`
+	PriorityLabel string  `json:"priorityLabel"`
+	Estimate      *int    `json:"estimate"`
+	DueDate       *string `json:"dueDate"`
+	URL           string  `json:"url"`
+	UpdatedAt     string  `json:"updatedAt"`
+	ArchivedAt    *string `json:"archivedAt"`
+	Trashed       *bool   `json:"trashed"`
+	Team          *struct {
 		ID   string `json:"id"`
 		Key  string `json:"key"`
 		Name string `json:"name"`
@@ -299,13 +300,15 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 			labelNames = append(labelNames, l.Name)
 		}
 	}
-	milestone := nestedStr(dataObj, "projectMilestone", "name")
-	cycle := nestedStr(dataObj, "cycle", "name")
-	if cycle == "" {
-		if cm, ok := dataObj["cycle"].(map[string]any); ok {
-			if num, ok := cm["number"].(float64); ok && num > 0 {
-				cycle = fmt.Sprintf("#%d", int(num))
-			}
+	milestone := ""
+	if rec.ProjectMilestone != nil {
+		milestone = rec.ProjectMilestone.Name
+	}
+	cycle := ""
+	if rec.Cycle != nil {
+		cycle = strPtrVal(rec.Cycle.Name)
+		if cycle == "" && rec.Cycle.Number > 0 {
+			cycle = fmt.Sprintf("#%d", rec.Cycle.Number)
 		}
 	}
 	var lifecycleFlags []string
@@ -326,7 +329,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	fields := [][2]string{
 		{"State", stateBadge},
 		{"Lifecycle", strings.Join(lifecycleFlags, ", ")},
-		{"Priority", strField(dataObj, "priorityLabel")},
+		{"Priority", rec.PriorityLabel},
 		{"Assignee", assignee},
 		{"Project", project},
 		{"Milestone", milestone},
