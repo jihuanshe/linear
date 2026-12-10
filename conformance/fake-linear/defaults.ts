@@ -161,6 +161,7 @@ const TYPE_DEFAULTS: Record<string, Defaults> = {
     admin: false,
     guest: false,
     app: false,
+    isAssignable: true,
     disableReason: null,
     lastSeen: null,
     teams: [],

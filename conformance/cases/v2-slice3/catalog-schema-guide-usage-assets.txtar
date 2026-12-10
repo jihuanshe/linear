@@ -9,6 +9,7 @@ Catalog domains (team list/states, user list, label list), offline schema/guide/
       "email": "former@example.test",
       "active": false,
       "disableReason": "offboarded",
+      "isAssignable": false,
       "lastSeen": "2025-01-10T00:00:00.000Z",
       "createdAt": "2025-01-02T00:00:00.000Z"
     }
@@ -51,9 +52,9 @@ linear user list --include-disabled --with-teams --json
 -- stdout.json --
 {
   "nodes": [
-    {"id": "0b000000-0000-4000-8000-000000000003", "active": false, "disableReason": "offboarded", "lastSeen": "2025-01-10T00:00:00.000Z", "teams": {"nodes": [], "...": true}, "...": true},
-    {"id": "{{*}}", "...": true},
-    {"id": "{{*}}", "...": true}
+    {"id": "0b000000-0000-4000-8000-000000000003", "active": false, "isAssignable": false, "disableReason": "offboarded", "lastSeen": "2025-01-10T00:00:00.000Z", "teams": {"nodes": [], "...": true}, "...": true},
+    {"id": "{{*}}", "isAssignable": true, "...": true},
+    {"id": "{{*}}", "isAssignable": true, "...": true}
   ],
   "pageInfo": {"hasNextPage": false, "...": true},
   "...": true
