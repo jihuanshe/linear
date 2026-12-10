@@ -29,7 +29,7 @@ linear issue                 # 领域子命令导航
 linear issue comment         # 嵌套命令组导航
 linear issue create --help   # 单命令参考
 linear usage --json          # 实时命令树与能力元数据
-linear usage --summary       # 精简目录与写回执样例
+linear usage --summary -j    # 精简目录与写回执样例
 ```
 
 ## 选择入口
@@ -67,6 +67,6 @@ linear usage --summary       # 精简目录与写回执样例
 
 ## 确定查询范围
 
-- `issue list` 默认 `--limit 50`，完整翻页传 `--all`（不再接受 `--limit 0`）。未传 `--team`、`--all-teams` 与 `--filter` 时，沿用 `LINEAR_TEAM_KEY` 或 `.linear.toml` 中的 `team_key`。
+- `issue list` 默认 `--limit 50`，完整翻页传 `--all`。未传 `--team`、`--all-teams` 与 `--filter` 时，沿用 `LINEAR_TEAM_KEY` 或 `.linear.toml` 中的 `team_key`。
 - 个人未开始待办：`linear issue list --team ENG --assignee self --state-type unstarted`。状态和成员分别用 `team states <team> --json`、`user list --json` 查询。
 - 按已知编号或 URL 精确批量读取用 `issue list --id`／`--id-file` 或 `--url`／`--url-file`（不可与筛选、排序或 `--limit` 混用）；全文搜索用 `issue search <text>`（默认跨团队，`--team` 使用 `filter` 严格限定团队）。

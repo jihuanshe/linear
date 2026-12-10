@@ -77,7 +77,7 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 - 单 ID 专用写入返回 `{ok, effect, data, changes, verification?}`，默认不回显多份长文本全文。
 - 多 ID 幂等批写（`issue update K1 K2 ...`、`favorite add K1 K2 ...`、`favorite remove K1 K2 ...`）在 `--jsonl` 下流式输出 NDJSON，并在派发下一条 mutation 前立即 `flush` stdout。遇 `unknown` 立即停止后续派发，将剩余 ID 记为 `unattempted` 并以退出码 `7` 退出；`completed` 与 `failed` 混合返回退出码 `8`。
 - `--json` 永不自动落盘；需要写盘时显式传 `--output <path>`（stdout 留空）或 `--spill <dir>`（stdout 输出 `{path, bytes, sha256}`，文件权限 `0600`，不改动已有目录权限）。`auth key`、`upload` 与失败回执禁止 `--output`/`--spill`。
-- 正文参数 `--body`／`--description`／`--content` 一律按字面文本处理，不解析 `@file` 或 `-`；文件与 stdin 读取必须走 `*-file <path|->`，单次调用最多允许 1 个 stdin 消费者。
+- 单次调用最多允许 1 个 stdin 消费者；正文参数的字面语义见 `linear guide markdown`。
 
 | 写入效果 `effect` | 退出码优先级 | 下一步动作                                                                             |
 | ----------------- | -----------: | -------------------------------------------------------------------------------------- |
@@ -85,13 +85,15 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 | `applied`（失败） |          `8` | 写入已确认但读回不一致／不可用或后续步骤失败，勿重发                                   |
 | `none`            |   其他错误码 | 无远端写入：`2` 校验、`3` 不存在／歧义、`4` 认证、`5` 网络／限流、`6` 冲突、`124` 超时 |
 
-写后读回对 Markdown 长文本（Issue `description`、Document／Project／Initiative `content`、Comment `body`）使用有方向 Markdown 等价比较，Linear 的等价改写列入 `verification.normalizedFields`，其余字段做精确比较；遇到短暂旧值按 `[250ms, 500ms, 1000ms, 2000ms]` 退避重读（总上限 `10s`）。
+退出码 `5` 看 `error.code` 区分：`RateLimited` 是限流，`NetworkError` 是网络故障。`linear api` 透传的 GraphQL 层错误没有 `error.code`，这时用 `linear rate-limit --json` 判断是否限流。
+
+写后读回对长文本按 Markdown 等价比较（规则见 `linear guide markdown`），Linear 的等价改写列入 `verification.normalizedFields`，其余字段做精确比较；遇到短暂旧值按 `[250ms, 500ms, 1000ms, 2000ms]` 退避重读（总上限 `10s`）。
 
 ## 限流与重试
 
 安排批处理前直接用 `linear rate-limit --json` 查看剩余额度（输出自动省略 `identifier`，避免泄露 API 密钥）。
 
-专用命令与 `linear api` 共用同一传输层：默认单次逻辑请求总预算 `60s`（可用 `--timeout` 调整），仅重试 `query` 的 HTTP 429／502／503／504 与单纯 `RATELIMITED`（最多 3 次，遵守 `Retry-After`），**绝不重试 `mutation`**，并禁止 `307`/`308` 自动重放 POST。
+专用命令与 `linear api` 共用同一传输层：默认单次逻辑请求总预算 `60s`（可用 `--timeout` 调整），`query` 在连接或读取响应失败、HTTP 429／502／503／504 与单纯 `RATELIMITED` 时重试（最多 3 次，遵守 `Retry-After`），**绝不重试 `mutation`**，并禁止 `307`/`308` 自动重放 POST。
 
 ## 分页与批量读取
 
