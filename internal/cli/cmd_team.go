@@ -186,7 +186,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
   organization { id name urlKey }
   users(first: $first, after: $after, includeDisabled: $includeDisabled) {
     nodes {
-      id name displayName email active admin guest isMe disableReason lastSeen url createdAt updatedAt%s
+      id name displayName email active admin guest isMe isAssignable disableReason lastSeen url createdAt updatedAt%s
     }
     pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
   }

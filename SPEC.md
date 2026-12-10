@@ -93,12 +93,12 @@ v1 最终对照发行版锁定为 `0.0.1796669537-gb1ddffa`（提交 `b1ddffa17a
 
 ### 2.8 `team`、`user`、`label`（4）
 
-| 正式路径                    | writes | interactive | outputModes             | 关键参数与语义                                                                       |
-| --------------------------- | ------ | ----------- | ----------------------- | ------------------------------------------------------------------------------------ |
-| `linear team list`          | false  | false       | `text,json,jsonl,quiet` | 列出团队                                                                             |
-| `linear team states <team>` | false  | false       | `text,json,jsonl,quiet` | `{nodes, pageInfo, meta: {team: {id, key, name, triageEnabled, defaultIssueState}}}` |
-| `linear user list`          | false  | false       | `text,json,jsonl,quiet` | 支持 `--include-disabled`、`--with-teams`；节点含 `disableReason`、`lastSeen`        |
-| `linear label list`         | false  | false       | `text,json,jsonl,quiet` | 支持 `--team`、`--include-archived`、`--limit`、`--all`                              |
+| 正式路径                    | writes | interactive | outputModes             | 关键参数与语义                                                                                |
+| --------------------------- | ------ | ----------- | ----------------------- | --------------------------------------------------------------------------------------------- |
+| `linear team list`          | false  | false       | `text,json,jsonl,quiet` | 列出团队                                                                                      |
+| `linear team states <team>` | false  | false       | `text,json,jsonl,quiet` | `{nodes, pageInfo, meta: {team: {id, key, name, triageEnabled, defaultIssueState}}}`          |
+| `linear user list`          | false  | false       | `text,json,jsonl,quiet` | 支持 `--include-disabled`、`--with-teams`；节点含 `isAssignable`、`disableReason`、`lastSeen` |
+| `linear label list`         | false  | false       | `text,json,jsonl,quiet` | 支持 `--team`、`--include-archived`、`--limit`、`--all`                                       |
 
 ### 2.9 `auth`（6）
 
