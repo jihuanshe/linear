@@ -1,4 +1,4 @@
--p means --priority, not --parent.
+-p means --priority, not --parent, including the attached forms -p2 and -p0.
 -- seed.json --
 {"Issue": [{"id": "1a000000-0000-4000-8000-000000000123", "identifier": "ENG-123", "title": "Existing issue", "state": "0d000000-0000-4000-8000-000000000002"}, {"id": "1a000000-0000-4000-8000-000000000220", "identifier": "ENG-220", "title": "Parent"}]}
 -- run --
@@ -7,3 +7,19 @@ linear issue update --unprotected ENG-123 -p 3 --parent ENG-220
 Updated ENG-123: Existing issue
 -- state.json --
 {"Issue": [{"identifier": "ENG-123", "priority": 3, "parent": "1a000000-0000-4000-8000-000000000220"}, {"identifier": "ENG-220"}]}
+-- run --
+linear issue update --unprotected ENG-123 -p2
+-- stdout --
+Updated ENG-123: Existing issue
+-- mutations.json --
+{"issueUpdate": 1}
+-- state.json --
+{"Issue": [{"identifier": "ENG-123", "priority": 2}, {"identifier": "ENG-220"}]}
+-- run --
+linear issue update --unprotected ENG-123 -p0
+-- stdout --
+Updated ENG-123: Existing issue
+-- mutations.json --
+{"issueUpdate": 1}
+-- state.json --
+{"Issue": [{"identifier": "ENG-123", "priority": 0}, {"identifier": "ENG-220"}]}

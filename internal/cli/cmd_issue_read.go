@@ -225,11 +225,11 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	hasIDFile := hasFlag(rt.Args, "--id-file")
-	hasURLFile := hasFlag(rt.Args, "--url-file")
-	hasFilter := hasFlag(rt.Args, "--filter")
-	hasLimit := hasFlag(rt.Args, "--limit")
-	hasPriority := hasFlag(rt.Args, "--priority")
+	hasIDFile := rt.flagSet("id-file")
+	hasURLFile := rt.flagSet("url-file")
+	hasFilter := rt.flagSet("filter")
+	hasLimit := rt.flagSet("limit")
+	hasPriority := rt.flagSet("priority")
 
 	if hasIDFile && c.IDFile == "-" {
 		if err := rt.StdinGuard.Claim("`--id-file -`"); err != nil {
@@ -979,7 +979,7 @@ func (c *IssueSearchCmd) Run(rt *Runtime) error {
 	if strings.TrimSpace(c.Query) == "" {
 		return clierr.Validation("Search query must not be empty.", "")
 	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
 	}

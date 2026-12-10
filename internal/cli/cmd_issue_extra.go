@@ -75,11 +75,11 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 	if strings.TrimSpace(c.Title) == "" {
 		return clierr.Validation("`--title` must not be empty.", "")
 	}
-	hasBody := hasFlag(rt.Args, "--body")
-	hasBodyFile := hasFlag(rt.Args, "--body-file")
-	hasPriority := hasFlag(rt.Args, "--priority") || hasFlag(rt.Args, "-p")
-	hasEstimate := hasFlag(rt.Args, "--estimate")
-	hasDueDate := hasFlag(rt.Args, "--due-date")
+	hasBody := rt.flagSet("body")
+	hasBodyFile := rt.flagSet("body-file")
+	hasPriority := rt.flagSet("priority")
+	hasEstimate := rt.flagSet("estimate")
+	hasDueDate := rt.flagSet("due-date")
 
 	if hasBodyFile && c.BodyFile == "-" {
 		if err := rt.StdinGuard.Claim("`--body-file -`"); err != nil {
@@ -123,16 +123,16 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		flag string
 		val  string
 	}{
-		{"--team", c.Team},
-		{"--assignee", c.Assignee},
-		{"--project", c.Project},
-		{"--state", c.State},
-		{"--parent", c.Parent},
-		{"--milestone", c.Milestone},
-		{"--cycle", c.Cycle},
+		{"team", c.Team},
+		{"assignee", c.Assignee},
+		{"project", c.Project},
+		{"state", c.State},
+		{"parent", c.Parent},
+		{"milestone", c.Milestone},
+		{"cycle", c.Cycle},
 	} {
-		if hasFlag(rt.Args, pair.flag) && strings.TrimSpace(pair.val) == "" {
-			return clierr.Validation(fmt.Sprintf("`%s` cannot be empty.", pair.flag), "Provide a non-empty value or omit the flag.")
+		if rt.flagSet(pair.flag) && strings.TrimSpace(pair.val) == "" {
+			return clierr.Validation(fmt.Sprintf("`--%s` cannot be empty.", pair.flag), "Provide a non-empty value or omit the flag.")
 		}
 	}
 
@@ -369,12 +369,12 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 		if u.Host == "" {
 			return clierr.Validation(fmt.Sprintf("Invalid URL %q: missing host.", c.Target), "")
 		}
-		if hasFlag(rt.Args, "--content-type") || hasFlag(rt.Args, "--public") {
+		if rt.flagSet("content-type") || rt.flagSet("public") {
 			return clierr.Validation("`--content-type` and `--public` apply only to file uploads.", "")
 		}
 		return c.linkURL(rt)
 	}
-	if hasFlag(rt.Args, "--metadata") {
+	if rt.flagSet("metadata") {
 		return clierr.Validation("`--metadata` applies only to URL attachments.", "")
 	}
 	fileBytes, err := os.ReadFile(c.Target)
@@ -456,7 +456,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 }
 
 func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
-	hasMeta := hasFlag(rt.Args, "--metadata")
+	hasMeta := rt.flagSet("metadata")
 	if hasMeta && c.Metadata == "-" {
 		if err := rt.StdinGuard.Claim("`--metadata -`"); err != nil {
 			return err
@@ -682,8 +682,8 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
 	}
-	hasBody := hasFlag(rt.Args, "--body")
-	hasBodyFile := hasFlag(rt.Args, "--body-file")
+	hasBody := rt.flagSet("body")
+	hasBodyFile := rt.flagSet("body-file")
 	if hasBodyFile && c.BodyFile == "-" {
 		if err := rt.StdinGuard.Claim("`--body-file -`"); err != nil {
 			return err
@@ -781,11 +781,11 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
 	}
-	hasBody := hasFlag(rt.Args, "--body")
-	hasBodyFile := hasFlag(rt.Args, "--body-file")
-	hasRepOld := hasFlag(rt.Args, "--replace-old")
-	hasRepNew := hasFlag(rt.Args, "--replace-new")
-	hasBase := hasFlag(rt.Args, "--base-file")
+	hasBody := rt.flagSet("body")
+	hasBodyFile := rt.flagSet("body-file")
+	hasRepOld := rt.flagSet("replace-old")
+	hasRepNew := rt.flagSet("replace-new")
+	hasBase := rt.flagSet("base-file")
 
 	if hasRepOld != hasRepNew {
 		return clierr.Validation("`--replace-old` and `--replace-new` must be specified together.", "")
@@ -1037,7 +1037,7 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
 	}
-	hasResolving := hasFlag(rt.Args, "--resolving-comment")
+	hasResolving := rt.flagSet("resolving-comment")
 	if c.Reopen {
 		if hasResolving {
 			return clierr.Validation("`--reopen` cannot be combined with `--resolving-comment`.", "")

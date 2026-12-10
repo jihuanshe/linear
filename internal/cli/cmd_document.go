@@ -48,7 +48,7 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
 	}
@@ -281,7 +281,7 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 			"A document can belong to at most one parent entity.",
 		)
 	}
-	body, hasBody, err := readTextInput(rt, "body", hasFlag(rt.Args, "--body"), c.Body, hasFlag(rt.Args, "--body-file"), c.BodyFile, c.Edit, "")
+	body, hasBody, err := readTextInput(rt, "body", rt.flagSet("body"), c.Body, rt.flagSet("body-file"), c.BodyFile, c.Edit, "")
 	if err != nil {
 		return err
 	}
@@ -502,13 +502,13 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
 	}
-	hasTitle := hasFlag(rt.Args, "--title")
-	hasBody := hasFlag(rt.Args, "--body")
-	hasBodyFile := hasFlag(rt.Args, "--body-file")
-	hasRepOld := hasFlag(rt.Args, "--replace-old")
-	hasRepNew := hasFlag(rt.Args, "--replace-new")
-	hasIcon := hasFlag(rt.Args, "--icon")
-	hasProject := hasFlag(rt.Args, "--project")
+	hasTitle := rt.flagSet("title")
+	hasBody := rt.flagSet("body")
+	hasBodyFile := rt.flagSet("body-file")
+	hasRepOld := rt.flagSet("replace-old")
+	hasRepNew := rt.flagSet("replace-new")
+	hasIcon := rt.flagSet("icon")
+	hasProject := rt.flagSet("project")
 
 	if (hasIcon && c.ClearIcon) || (hasProject && c.ClearProject) {
 		return clierr.Validation("Cannot combine a field flag with its matching `--clear-*` flag.", "")

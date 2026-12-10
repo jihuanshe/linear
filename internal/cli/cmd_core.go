@@ -486,7 +486,7 @@ func (c *APICmd) Run(rt *Runtime) error {
 	if !hasDoc {
 		return clierr.Validation("Missing GraphQL document argument.", "Pass a GraphQL query string or `-` to read from stdin.")
 	}
-	hasVars := hasFlag(rt.Args, "--vars")
+	hasVars := rt.flagSet("vars")
 
 	// Claim stdin consumers before reading anything or calling auth/network.
 	if c.Document == "-" {
