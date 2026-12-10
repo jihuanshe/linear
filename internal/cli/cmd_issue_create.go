@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -82,11 +81,13 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		}
 		inp.Priority = types.Some(p)
 	}
+	var parsedEstimate int
 	if hasEstimate {
-		est, err := strconv.Atoi(strings.TrimSpace(c.Estimate))
+		est, err := parseEstimate(c.Estimate)
 		if err != nil {
-			return clierr.Validation(fmt.Sprintf("Invalid `--estimate` value %q: expected integer.", c.Estimate), "")
+			return err
 		}
+		parsedEstimate = est
 		inp.Estimate = types.Some(est)
 	}
 	if hasDueDate {
@@ -144,6 +145,11 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		return err
 	}
 	inp.TeamID = types.Some(teamID)
+	if hasEstimate {
+		if err := validateTeamEstimate(rt.InflightCtx, client, teamID, parsedEstimate); err != nil {
+			return err
+		}
+	}
 
 	var projectID string
 	if c.Parent != "" {
@@ -194,7 +200,7 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		assigneeRef = "self"
 	}
 	if assigneeRef != "" {
-		uid, err := resolveUserID(rt.InflightCtx, client, assigneeRef)
+		uid, err := resolveAssigneeID(rt.InflightCtx, client, assigneeRef)
 		if err != nil {
 			return err
 		}

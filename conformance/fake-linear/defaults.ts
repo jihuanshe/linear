@@ -149,6 +149,11 @@ const TYPE_DEFAULTS: Record<string, Defaults> = {
     completedAt: null,
     progress: 0,
   }),
+  Team: () => ({
+    issueEstimationType: "notUsed",
+    issueEstimationAllowZero: false,
+    issueEstimationExtended: false,
+  }),
   User: (_, record) => ({
     displayName: String(record.name ?? "user").toLowerCase().replace(
       /\s+/g,

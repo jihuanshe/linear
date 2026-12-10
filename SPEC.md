@@ -72,7 +72,7 @@
 | ----------------------------- | ------ | ----------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `linear document list`        | false  | false       | `text,json,jsonl,quiet` | 支持 `--project`、`--issue`、`--initiative`、`--include-archived`、`--limit`、`--all`                                                                                          |
 | `linear document get <id>`    | false  | false       | `text,json,quiet`       | 严格 1 个 ID；续页不重拉正文、`--web` 不拉正文；支持 `--include comments`                                                                                                      |
-| `linear document create`      | true   | false       | `text,json,quiet`       | 必填 `--title`；支持 `--body` / `--body-file <path\|->`、`--edit`、`--icon` 及互斥父对象 `--project` / `--issue` / `--initiative`                                              |
+| `linear document create`      | true   | false       | `text,json,quiet`       | 必填 `--title` 与三选一父对象 `--project` / `--issue` / `--initiative`；支持 `--body` / `--body-file <path\|->`、`--edit`、`--icon`                                            |
 | `linear document update <id>` | true   | false       | `text,json,quiet`       | `content` 走 `--body` / `--body-file` 或 `--replace-old` / `--replace-new`；修改 `content` 强制执行行内评论锚点守卫，仅 `--allow-anchor-loss` 可放行（`--unprotected` 不跳过） |
 
 ### 2.8 `team`、`user`、`label`（4）
@@ -152,7 +152,7 @@
 | `--replace-old/--replace-new` 与全量 `--body`/`--content`/`--description`                                       | 互相排斥                                                                                                               |        `2` |
 | `--label`（全量）与 `--add-label` / `--remove-label`                                                            | 互相排斥（Project `teams`/`labels` 同理）                                                                              |        `2` |
 | `--limit` 与 `--all`；`--limit 0` 或负数                                                                        | 互相排斥；`--limit` 必须为正整数                                                                                       |        `2` |
-| `document create` 的 `--project`、`--issue`、`--initiative`                                                     | 最多指定 1 个                                                                                                          |        `2` |
+| `document create` 的 `--project`、`--issue`、`--initiative`                                                     | 必须指定且仅指定 1 个                                                                                                  |        `2` |
 | `LINEAR_API_KEY` 环境变量与 `--workspace`                                                                       | 互相排斥                                                                                                               |        `2` |
 | `api` 的 query 与 `--unprotected`                                                                               | query 禁止 `--unprotected`                                                                                             |        `2` |
 | `api` 的 mutation 与缺失 `--unprotected`                                                                        | mutation 必须显式 `--unprotected`                                                                                      |        `2` |

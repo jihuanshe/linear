@@ -57,6 +57,10 @@ type IssueUpdateCmd struct {
 	IncludeValues bool     `name:"include-values" help:"Include written values in change summary."`
 }
 
+func (c *IssueUpdateCmd) Help() string {
+	return "Multi-ID mode accepts idempotent discrete field assignments (--title, --priority, --estimate, --due-date, --state, --assignee, --team, --project, --parent, --milestone, --cycle), clear flags (--unassign, --clear-*), and incremental label updates (--add-label, --remove-label); description edits, full --label replacement, and observed-value guards require a single ID."
+}
+
 // issueUpdateInput is strictly typed with Optional/Nullable four-state fields
 // so typoed GraphQL keys cannot exist and null vs unset vs "" vs [] stay exact.
 type issueUpdateInput struct {
@@ -282,9 +286,9 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	}
 	var parsedEstimate int
 	if hasEstimate {
-		est, eErr := strconv.Atoi(strings.TrimSpace(c.Estimate))
+		est, eErr := parseEstimate(c.Estimate)
 		if eErr != nil {
-			return nil, clierr.Validation(fmt.Sprintf("Invalid `--estimate` value %q: expected integer.", c.Estimate), "")
+			return nil, eErr
 		}
 		parsedEstimate = est
 	}
@@ -375,6 +379,12 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		targetTeamID = id
 		didLookup = true
 	}
+	if hasEstimate && targetTeamID != "" {
+		if err := validateTeamEstimate(rt.InflightCtx, client, targetTeamID, parsedEstimate); err != nil {
+			return nil, err
+		}
+		didLookup = true
+	}
 	if hasState {
 		id, err := resolveStateID(rt.InflightCtx, client, targetTeamID, c.State)
 		if err != nil {
@@ -384,7 +394,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		didLookup = true
 	}
 	if hasAssignee {
-		id, err := resolveUserID(rt.InflightCtx, client, c.Assignee)
+		id, err := resolveAssigneeID(rt.InflightCtx, client, c.Assignee)
 		if err != nil {
 			return nil, err
 		}
@@ -416,6 +426,9 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 		parentSnap, err := fetchIssueSnapshot(rt.InflightCtx, client, c.Parent)
 		if err != nil {
 			return nil, err
+		}
+		if strings.EqualFold(parentSnap.Record.ID, snap.Record.ID) {
+			return nil, clierr.Validation("An issue cannot be its own parent.", "")
 		}
 		resolvedParentID = parentSnap.Record.ID
 		didLookup = true
@@ -502,7 +515,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 				).WithDetails(map[string]any{"fields": []string{"project", "milestone"}})
 			}
 		}
-		if !hasTeam && (hasState || hasCycle || hasLabel || hasAddLabel || hasRemoveLabel || checkedTeamID != "") {
+		if !hasTeam && (hasEstimate || hasState || hasCycle || hasLabel || hasAddLabel || hasRemoveLabel || checkedTeamID != "") {
 			if snap.Record.Team != nil && !strings.EqualFold(snap.Record.Team.ID, targetTeamID) {
 				return nil, clierr.Conflict(
 					"Issue moved to a different team while resolving team-scoped references.",

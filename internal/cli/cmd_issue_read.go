@@ -6,13 +6,16 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/graphql"
 	"github.com/jihuanshe/linear/internal/output"
 	"github.com/jihuanshe/linear/internal/schemautil"
+	"github.com/jihuanshe/linear/internal/types"
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
@@ -156,18 +159,18 @@ type IssueListCmd struct {
 	Include         string   `name:"include" help:"Comma-separated connections: comments,history,relations,attachments,documents,children,context."`
 	Full            bool     `name:"full" help:"Include all optional nested connections."`
 	Filter          string   `name:"filter" help:"Raw GraphQL IssueFilter as JSON, @file, or '-' (validated offline)."`
-	Team            string   `name:"team" help:"Filter by team key or UUID."`
+	Team            string   `name:"team" help:"Filter by team key, name, or UUID."`
 	AllTeams        bool     `name:"all-teams" help:"Search across all teams (ignore configured team_key)."`
 	Project         string   `name:"project" help:"Filter by project UUID, slugId, or name."`
-	State           []string `name:"state" help:"Filter by workflow state name (repeatable)."`
-	StateType       []string `name:"state-type" help:"Filter by state type: backlog,unstarted,started,completed,canceled,triage."`
+	State           []string `name:"state" help:"Filter by workflow state name or UUID (repeatable)."`
+	StateType       []string `name:"state-type" help:"Filter by state type: triage, backlog, unstarted, started, completed, canceled, duplicate."`
 	Priority        string   `name:"priority" help:"Filter by priority (0-4 or none|urgent|high|medium|low)."`
 	Assignee        string   `name:"assignee" help:"Filter by assignee UUID, email, displayName, name, or 'self'."`
 	Unassigned      bool     `name:"unassigned" help:"Only include unassigned issues."`
-	Label           []string `name:"label" help:"Filter by label name (repeatable, matches any)."`
+	Label           []string `name:"label" help:"Filter by label name or UUID (repeatable, matches any)."`
 	Cycle           string   `name:"cycle" help:"Filter by cycle number, UUID, or 'active'."`
 	Milestone       string   `name:"milestone" help:"Filter by milestone name or UUID."`
-	UpdatedSince    string   `name:"updated-since" help:"Filter issues updated at or after ISO 8601 timestamp."`
+	UpdatedSince    string   `name:"updated-since" help:"Filter issues updated at or after ISO 8601 date or timestamp (YYYY-MM-DD or RFC 3339, e.g. 2026-01-01T00:00:00Z)."`
 	Sort            string   `name:"sort" help:"Sort order: manual, priority, created, updated, state."`
 	IncludeArchived bool     `name:"include-archived" help:"Include archived issues."`
 	Limit           int      `name:"limit" default:"50" help:"Maximum items to return (default 50; pass --all for every page)."`
@@ -180,6 +183,7 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	hasFilter := rt.flagSet("filter")
 	hasLimit := rt.flagSet("limit")
 	hasPriority := rt.flagSet("priority")
+	hasUpdatedSince := rt.flagSet("updated-since")
 
 	if hasIDFile && c.IDFile == "-" {
 		if err := rt.StdinGuard.Claim("`--id-file -`"); err != nil {
@@ -256,7 +260,7 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	if isBatchLookup {
 		if hasFilter || c.Team != "" || c.AllTeams || c.Project != "" || len(c.State) > 0 || len(c.StateType) > 0 ||
 			hasPriority || c.Assignee != "" || c.Unassigned || len(c.Label) > 0 || c.Cycle != "" || c.Milestone != "" ||
-			c.UpdatedSince != "" || c.Sort != "" || c.IncludeArchived || hasLimit || c.All {
+			hasUpdatedSince || c.Sort != "" || c.IncludeArchived || hasLimit || c.All {
 			return clierr.Validation(
 				"Cannot combine `--id`/`--id-file`/`--url`/`--url-file` with list filter, sort, or limit flags.",
 				"Run direct ID/URL lookup on its own (with optional `--include`/`--full`), or query with filter flags instead.",
@@ -277,6 +281,39 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 			if u, err := url.Parse(strings.TrimSpace(raw)); err != nil || u.Scheme == "" || u.Hostname() == "" {
 				return clierr.Validation(fmt.Sprintf("Invalid URL %q.", raw), "Pass an absolute URL including its scheme, for example https://example.com/objects/123.")
 			}
+		}
+	}
+
+	var stateTypes []any
+	if rt.flagSet("state-type") && len(c.StateType) == 0 {
+		return clierr.Validation("`--state-type` cannot be empty.", fmt.Sprintf("Use one of: %s.", strings.Join(validStateTypes, ", ")))
+	}
+	if len(c.StateType) > 0 {
+		parsed, err := parseStateTypes(c.StateType)
+		if err != nil {
+			return err
+		}
+		stateTypes = parsed
+	}
+	if rt.flagSet("state") && len(c.State) == 0 {
+		return clierr.Validation("`--state` cannot be empty.", "Pass a workflow state name or UUID.")
+	}
+	for _, s := range c.State {
+		if strings.TrimSpace(s) == "" {
+			return clierr.Validation("`--state` cannot be empty.", "Pass a workflow state name or UUID.")
+		}
+	}
+	if rt.flagSet("label") && len(c.Label) == 0 {
+		return clierr.Validation("`--label` cannot be empty.", "Pass a label name or UUID.")
+	}
+	for _, l := range c.Label {
+		if strings.TrimSpace(l) == "" {
+			return clierr.Validation("`--label` cannot be empty.", "Pass a label name or UUID.")
+		}
+	}
+	if hasUpdatedSince {
+		if err := validateUpdatedSince(c.UpdatedSince); err != nil {
+			return err
 		}
 	}
 
@@ -305,42 +342,39 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	if teamRef == "" && !c.AllTeams && rawFilter == nil && cfg.TeamKey != "" {
 		teamRef = cfg.TeamKey
 	}
+	var teamID string
 	if teamRef != "" {
-		if uuidRe.MatchString(teamRef) {
-			andClauses = append(andClauses, map[string]any{"team": map[string]any{"id": map[string]any{"eq": teamRef}}})
-		} else {
-			andClauses = append(andClauses, map[string]any{"team": map[string]any{"key": map[string]any{"eqIgnoreCase": teamRef}}})
+		tid, err := resolveTeamID(rt.InflightCtx, client, teamRef)
+		if err != nil {
+			return err
 		}
+		teamID = tid
+		andClauses = append(andClauses, map[string]any{"team": map[string]any{"id": map[string]any{"eq": tid}}})
 	}
 	if c.Project != "" {
-		if uuidRe.MatchString(c.Project) {
-			andClauses = append(andClauses, map[string]any{"project": map[string]any{"id": map[string]any{"eq": c.Project}}})
-		} else {
-			andClauses = append(andClauses, map[string]any{"project": map[string]any{
-				"or": []any{
-					map[string]any{"slugId": map[string]any{"eqIgnoreCase": c.Project}},
-					map[string]any{"name": map[string]any{"eqIgnoreCase": c.Project}},
-				},
-			}})
+		pid, err := resolveProjectID(rt.InflightCtx, client, c.Project)
+		if err != nil {
+			return err
 		}
+		andClauses = append(andClauses, map[string]any{"project": map[string]any{"id": map[string]any{"eq": pid}}})
 	}
 	if len(c.State) > 0 {
-		if len(c.State) == 1 {
-			andClauses = append(andClauses, map[string]any{"state": map[string]any{"name": map[string]any{"eqIgnoreCase": c.State[0]}}})
+		sids, err := resolveStateFilterIDs(rt.InflightCtx, client, teamID, c.State)
+		if err != nil {
+			return err
+		}
+		if len(sids) == 1 {
+			andClauses = append(andClauses, map[string]any{"state": map[string]any{"id": map[string]any{"eq": sids[0]}}})
 		} else {
-			ors := make([]any, 0, len(c.State))
-			for _, s := range c.State {
-				ors = append(ors, map[string]any{"name": map[string]any{"eqIgnoreCase": s}})
+			idsAny := make([]any, len(sids))
+			for i, id := range sids {
+				idsAny[i] = id
 			}
-			andClauses = append(andClauses, map[string]any{"state": map[string]any{"or": ors}})
+			andClauses = append(andClauses, map[string]any{"state": map[string]any{"id": map[string]any{"in": idsAny}}})
 		}
 	}
-	if len(c.StateType) > 0 {
-		typesAny := make([]any, 0, len(c.StateType))
-		for _, st := range c.StateType {
-			typesAny = append(typesAny, strings.ToLower(strings.TrimSpace(st)))
-		}
-		andClauses = append(andClauses, map[string]any{"state": map[string]any{"type": map[string]any{"in": typesAny}}})
+	if len(stateTypes) > 0 {
+		andClauses = append(andClauses, map[string]any{"state": map[string]any{"type": map[string]any{"in": stateTypes}}})
 	}
 	if hasPriority {
 		andClauses = append(andClauses, map[string]any{"priority": map[string]any{"eq": priorityVal}})
@@ -355,15 +389,19 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 		andClauses = append(andClauses, map[string]any{"assignee": map[string]any{"id": map[string]any{"eq": uid}}})
 	}
 	if len(c.Label) > 0 {
-		ors := make([]any, 0, len(c.Label))
-		for _, l := range c.Label {
-			if uuidRe.MatchString(l) {
-				ors = append(ors, map[string]any{"id": map[string]any{"eq": l}})
-			} else {
-				ors = append(ors, map[string]any{"name": map[string]any{"eqIgnoreCase": l}})
-			}
+		lids, err := resolveLabelFilterIDs(rt.InflightCtx, client, teamID, c.Label)
+		if err != nil {
+			return err
 		}
-		andClauses = append(andClauses, map[string]any{"labels": map[string]any{"some": map[string]any{"or": ors}}})
+		if len(lids) == 1 {
+			andClauses = append(andClauses, map[string]any{"labels": map[string]any{"some": map[string]any{"id": map[string]any{"eq": lids[0]}}}})
+		} else {
+			idsAny := make([]any, len(lids))
+			for i, id := range lids {
+				idsAny[i] = id
+			}
+			andClauses = append(andClauses, map[string]any{"labels": map[string]any{"some": map[string]any{"id": map[string]any{"in": idsAny}}}})
+		}
 	}
 	if c.Cycle != "" {
 		if strings.EqualFold(c.Cycle, "active") {
@@ -383,8 +421,8 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 			andClauses = append(andClauses, map[string]any{"projectMilestone": map[string]any{"name": map[string]any{"eqIgnoreCase": c.Milestone}}})
 		}
 	}
-	if c.UpdatedSince != "" {
-		andClauses = append(andClauses, map[string]any{"updatedAt": map[string]any{"gte": c.UpdatedSince}})
+	if hasUpdatedSince {
+		andClauses = append(andClauses, map[string]any{"updatedAt": map[string]any{"gte": strings.TrimSpace(c.UpdatedSince)}})
 	}
 
 	var filterArg map[string]any
@@ -870,10 +908,205 @@ func runIssueBatchByID(rt *Runtime, client *graphql.Client, rawInputs []string, 
 			},
 		}, rt.outputOptions(false))
 	}
-	return emitList(rt, nodes, pi, nil,
+	if err := emitList(rt, nodes, pi, nil,
 		func(n passNode[issueRow]) string { return n.View.Identifier },
 		func(st ui.Style, w io.Writer) { renderIssueTable(st, w, nodes) },
+	); err != nil {
+		return err
+	}
+	if !rt.Root.Quiet {
+		for _, res := range resolutions {
+			switch res.Status {
+			case "not_found":
+				_, _ = fmt.Fprintf(rt.Stderr, "not found: %s\n", res.Input)
+			case "ambiguous":
+				_, _ = fmt.Fprintf(rt.Stderr, "ambiguous: %s\n", res.Input)
+			}
+		}
+	}
+	return nil
+}
+
+var validStateTypes = []string{"triage", "backlog", "unstarted", "started", "completed", "canceled", "duplicate"}
+
+func parseStateTypes(raw []string) ([]any, error) {
+	out := make([]any, 0, len(raw))
+	for _, st := range raw {
+		norm := strings.ToLower(strings.TrimSpace(st))
+		if !slices.Contains(validStateTypes, norm) {
+			return nil, clierr.Validation(
+				fmt.Sprintf("Invalid `--state-type` value %q.", st),
+				fmt.Sprintf("Use one of: %s.", strings.Join(validStateTypes, ", ")),
+			)
+		}
+		out = append(out, norm)
+	}
+	return out, nil
+}
+
+func validateUpdatedSince(raw string) error {
+	s := strings.TrimSpace(raw)
+	if _, err := time.Parse("2006-01-02", s); err == nil {
+		return nil
+	}
+	if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return nil
+	}
+	return clierr.Validation(
+		fmt.Sprintf("Invalid `--updated-since` value %q: expected ISO 8601 date or timestamp.", raw),
+		"Use YYYY-MM-DD or RFC 3339 (for example 2026-01-01 or 2026-01-01T00:00:00Z).",
 	)
+}
+
+func resolveStateFilterIDs(ctx context.Context, client *graphql.Client, teamID string, refs []string) ([]string, error) {
+	type stateNode struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	var states []stateNode
+	var err error
+	if teamID != "" {
+		states, _, err = fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[stateNode], error) {
+			raw, err := queryExec(ctx, client, `query TeamStates($id: String!, $after: String) {
+  team(id: $id) {
+    states(first: 100, after: $after) {
+      nodes { id name }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`, map[string]any{"id": teamID, "after": after})
+			if err != nil {
+				return Connection[stateNode]{}, err
+			}
+			var data struct {
+				Team *struct {
+					States Connection[stateNode] `json:"states"`
+				} `json:"team"`
+			}
+			if err := raw.DecodeData(&data); err != nil || data.Team == nil {
+				return Connection[stateNode]{}, clierr.NotFound(fmt.Sprintf("Team %q not found.", teamID), "")
+			}
+			return data.Team.States, nil
+		})
+	} else {
+		states, _, err = fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[stateNode], error) {
+			raw, err := queryExec(ctx, client, `query AllWorkflowStates($after: String) {
+  workflowStates(first: 100, after: $after) {
+    nodes { id name }
+    pageInfo { hasNextPage endCursor }
+  }
+}`, map[string]any{"after": after})
+			if err != nil {
+				return Connection[stateNode]{}, err
+			}
+			var data struct {
+				WorkflowStates Connection[stateNode] `json:"workflowStates"`
+			}
+			if err := raw.DecodeData(&data); err != nil {
+				return Connection[stateNode]{}, clierr.Wrap(clierr.GraphQLError, "Invalid workflowStates response.", "", err)
+			}
+			return data.WorkflowStates, nil
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, ref := range refs {
+		matched := false
+		for _, s := range states {
+			if strings.EqualFold(s.ID, ref) || strings.EqualFold(s.Name, ref) {
+				out = append(out, s.ID)
+				matched = true
+			}
+		}
+		if !matched {
+			if teamID != "" {
+				return nil, clierr.NotFound(fmt.Sprintf("Workflow state %q not found in team.", ref), "")
+			}
+			return nil, clierr.NotFound(fmt.Sprintf("Workflow state %q not found.", ref), "")
+		}
+	}
+	return types.UniqueSorted(out), nil
+}
+
+func resolveLabelFilterIDs(ctx context.Context, client *graphql.Client, teamID string, refs []string) ([]string, error) {
+	type labelNode struct {
+		ID         string  `json:"id"`
+		Name       string  `json:"name"`
+		ArchivedAt *string `json:"archivedAt"`
+		Team       *struct {
+			ID string `json:"id"`
+		} `json:"team"`
+	}
+	var out []string
+	var names []string
+	for _, ref := range types.UniqueSorted(refs) {
+		if !uuidRe.MatchString(ref) {
+			names = append(names, ref)
+			continue
+		}
+		raw, err := queryExec(ctx, client, `query LabelFilterByID($id: String!) {
+  issueLabel(id: $id) { id archivedAt team { id } }
+}`, map[string]any{"id": ref})
+		if err != nil {
+			return nil, err
+		}
+		var data struct {
+			IssueLabel *labelNode `json:"issueLabel"`
+		}
+		if err := raw.DecodeData(&data); err != nil {
+			return nil, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabel response.", "", err)
+		}
+		label := data.IssueLabel
+		if label == nil || label.ID == "" || (teamID != "" && label.Team != nil && !strings.EqualFold(label.Team.ID, teamID)) {
+			return nil, clierr.NotFound(fmt.Sprintf("Label %q not found.", ref), "")
+		}
+		out = append(out, label.ID)
+	}
+	if len(names) == 0 {
+		return types.UniqueSorted(out), nil
+	}
+	all, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[labelNode], error) {
+		raw, err := queryExec(ctx, client, `query LabelsFilterPage($after: String) {
+  issueLabels(first: 100, after: $after) {
+    nodes { id name archivedAt team { id } }
+    pageInfo { hasNextPage endCursor }
+  }
+}`, map[string]any{"after": after})
+		if err != nil {
+			return Connection[labelNode]{}, err
+		}
+		var data struct {
+			IssueLabels Connection[labelNode] `json:"issueLabels"`
+		}
+		if err := raw.DecodeData(&data); err != nil {
+			return Connection[labelNode]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issueLabels response.", "", err)
+		}
+		return data.IssueLabels, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range names {
+		matched := false
+		for _, l := range all {
+			if l.ArchivedAt != nil {
+				continue
+			}
+			if teamID != "" && l.Team != nil && !strings.EqualFold(l.Team.ID, teamID) {
+				continue
+			}
+			if strings.EqualFold(l.Name, ref) {
+				out = append(out, l.ID)
+				matched = true
+			}
+		}
+		if !matched {
+			return nil, clierr.NotFound(fmt.Sprintf("Label %q not found.", ref), "")
+		}
+	}
+	return types.UniqueSorted(out), nil
 }
 
 // issueRow is the typed view of an issue list, search or batch node: only the

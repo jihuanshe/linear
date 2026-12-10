@@ -224,72 +224,70 @@ func resolveStateID(ctx context.Context, client *graphql.Client, teamID, ref str
 	return "", clierr.NotFound(fmt.Sprintf("Workflow state %q not found in target team.", ref), "")
 }
 
-func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
+type resolvedUser struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	DisplayName  string `json:"displayName"`
+	Email        string `json:"email"`
+	IsAssignable *bool  `json:"isAssignable"`
+}
+
+func resolveUser(ctx context.Context, client *graphql.Client, ref string) (*resolvedUser, error) {
 	if strings.EqualFold(ref, "self") || strings.EqualFold(ref, "me") {
-		raw, err := queryExec(ctx, client, `query { viewer { id } }`, nil)
+		raw, err := queryExec(ctx, client, `query { viewer { id name displayName isAssignable } }`, nil)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		var data struct {
-			Viewer struct {
-				ID string `json:"id"`
-			} `json:"viewer"`
+			Viewer resolvedUser `json:"viewer"`
 		}
 		if err := raw.DecodeData(&data); err != nil || data.Viewer.ID == "" {
-			return "", clierr.NotFound("Could not resolve viewer.", "")
+			return nil, clierr.NotFound("Could not resolve viewer.", "")
 		}
-		return data.Viewer.ID, nil
+		return &data.Viewer, nil
 	}
 	if uuidRe.MatchString(ref) {
-		raw, err := queryExec(ctx, client, `query LookupUser($id: String!) { user(id: $id) { id } }`, map[string]any{"id": ref})
+		raw, err := queryExec(ctx, client, `query LookupUser($id: String!) { user(id: $id) { id name displayName isAssignable } }`, map[string]any{"id": ref})
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		var data struct {
-			User *struct {
-				ID string `json:"id"`
-			} `json:"user"`
+			User *resolvedUser `json:"user"`
 		}
 		if err := raw.DecodeData(&data); err != nil || data.User == nil {
-			return "", clierr.NotFound(fmt.Sprintf("User %q not found.", ref), "")
+			return nil, clierr.NotFound(fmt.Sprintf("User %q not found.", ref), "")
 		}
-		return data.User.ID, nil
+		return data.User, nil
 	}
-	type userNode struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		DisplayName string `json:"displayName"`
-		Email       string `json:"email"`
-	}
-	users, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[userNode], error) {
+	users, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[resolvedUser], error) {
 		raw, err := queryExec(ctx, client, `query UsersPage($after: String) {
   users(first: 100, after: $after) {
-    nodes { id name displayName email }
+    nodes { id name displayName email isAssignable }
     pageInfo { hasNextPage endCursor }
   }
 }`, map[string]any{"after": after})
 		if err != nil {
-			return Connection[userNode]{}, err
+			return Connection[resolvedUser]{}, err
 		}
 		var data struct {
-			Users Connection[userNode] `json:"users"`
+			Users Connection[resolvedUser] `json:"users"`
 		}
 		if err := raw.DecodeData(&data); err != nil {
-			return Connection[userNode]{}, clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
+			return Connection[resolvedUser]{}, clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
 		}
 		return data.Users, nil
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var emailMatches, displayMatches, nameMatches []string
+	var emailMatches, displayMatches, nameMatches []resolvedUser
 	for _, u := range users {
 		if strings.EqualFold(u.Email, ref) {
-			emailMatches = append(emailMatches, u.ID)
+			emailMatches = append(emailMatches, u)
 		} else if strings.EqualFold(u.DisplayName, ref) {
-			displayMatches = append(displayMatches, u.ID)
+			displayMatches = append(displayMatches, u)
 		} else if strings.EqualFold(u.Name, ref) {
-			nameMatches = append(nameMatches, u.ID)
+			nameMatches = append(nameMatches, u)
 		}
 	}
 	matches := emailMatches
@@ -300,12 +298,42 @@ func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (str
 		matches = nameMatches
 	}
 	if len(matches) == 0 {
-		return "", clierr.NotFound(fmt.Sprintf("User %q not found.", ref), "")
+		return nil, clierr.NotFound(fmt.Sprintf("User %q not found.", ref), "")
 	}
 	if len(matches) > 1 {
-		return "", clierr.New(clierr.AmbiguousError, fmt.Sprintf("Multiple users matched %q.", ref), "Pass the user's exact email or UUID.")
+		return nil, clierr.New(clierr.AmbiguousError, fmt.Sprintf("Multiple users matched %q.", ref), "Pass the user's exact email or UUID.")
 	}
-	return matches[0], nil
+	u := matches[0]
+	return &u, nil
+}
+
+func resolveUserID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
+	u, err := resolveUser(ctx, client, ref)
+	if err != nil {
+		return "", err
+	}
+	return u.ID, nil
+}
+
+func resolveAssigneeID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
+	u, err := resolveUser(ctx, client, ref)
+	if err != nil {
+		return "", err
+	}
+	if u.IsAssignable != nil && !*u.IsAssignable {
+		label := u.Name
+		if label == "" {
+			label = u.DisplayName
+		}
+		if label == "" {
+			label = ref
+		}
+		return "", clierr.Validation(
+			fmt.Sprintf("User %q is not assignable.", label),
+			"Choose an assignable user (`isAssignable: true`).",
+		)
+	}
+	return u.ID, nil
 }
 
 func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
@@ -590,4 +618,104 @@ func resolveLabelIDs(ctx context.Context, client *graphql.Client, teamID string,
 		out = append(out, matches[0].ID)
 	}
 	return types.UniqueSorted(out), nil
+}
+
+type teamEstimation struct {
+	ID        string `json:"id"`
+	Key       string `json:"key"`
+	Type      string `json:"issueEstimationType"`
+	AllowZero bool   `json:"issueEstimationAllowZero"`
+	Extended  bool   `json:"issueEstimationExtended"`
+}
+
+func parseEstimate(raw string) (int, error) {
+	est, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, clierr.Validation(fmt.Sprintf("Invalid `--estimate` value %q: expected integer.", raw), "")
+	}
+	if est < 0 {
+		return 0, clierr.Validation(fmt.Sprintf("Invalid `--estimate` value %d: must be non-negative.", est), "")
+	}
+	return est, nil
+}
+
+func allowedEstimates(est teamEstimation) ([]int, bool) {
+	var base []int
+	switch est.Type {
+	case "notUsed":
+		return nil, true
+	case "exponential":
+		base = []int{1, 2, 4, 8, 16}
+		if est.Extended {
+			base = append(base, 32, 64)
+		}
+	case "fibonacci", "tShirt":
+		base = []int{1, 2, 3, 5, 8}
+		if est.Extended {
+			base = append(base, 13, 21)
+		}
+	case "linear":
+		base = []int{1, 2, 3, 4, 5}
+		if est.Extended {
+			base = append(base, 6, 7)
+		}
+	default:
+		return nil, false
+	}
+	if est.AllowZero {
+		base = append([]int{0}, base...)
+	}
+	return base, true
+}
+
+func formatIntList(vals []int) string {
+	parts := make([]string, len(vals))
+	for i, v := range vals {
+		parts[i] = strconv.Itoa(v)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func validateTeamEstimate(ctx context.Context, client *graphql.Client, teamID string, value int) error {
+	raw, err := queryExec(ctx, client, `query TeamEstimation($id: String!) {
+  team(id: $id) {
+    id
+    key
+    issueEstimationType
+    issueEstimationAllowZero
+    issueEstimationExtended
+  }
+}`, map[string]any{"id": teamID})
+	if err != nil {
+		return err
+	}
+	var data struct {
+		Team *teamEstimation `json:"team"`
+	}
+	if err := raw.DecodeData(&data); err != nil || data.Team == nil {
+		return clierr.NotFound(fmt.Sprintf("Team %q not found.", teamID), "")
+	}
+	est := *data.Team
+	teamLabel := est.Key
+	if teamLabel == "" {
+		teamLabel = teamID
+	}
+	allowed, known := allowedEstimates(est)
+	if !known {
+		return nil
+	}
+	if est.Type == "notUsed" {
+		return clierr.Validation(
+			fmt.Sprintf("Team %q has issue estimation disabled.", teamLabel),
+			"Omit `--estimate` or enable issue estimation in the team's settings.",
+		)
+	}
+	if !slices.Contains(allowed, value) {
+		list := formatIntList(allowed)
+		return clierr.Validation(
+			fmt.Sprintf("Estimate %d is not in team %q's %s estimation scale (allowed: %s).", value, teamLabel, est.Type, list),
+			fmt.Sprintf("Use one of: %s.", list),
+		)
+	}
+	return nil
 }
