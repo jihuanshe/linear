@@ -730,3 +730,41 @@ func TestProjectTeamConcurrentDriftBothDirectionsRejected(t *testing.T) {
 	runCase("project-drifted", []string{"issue", "update", "ENG-1", "--team", team2, "--json"})
 	runCase("team-drifted", []string{"issue", "update", "ENG-1", "--project", proj1, "--json"})
 }
+
+// TestIssueExpectFieldComparesPresenceAndJSONType asserts --expect-field keeps
+// the difference between a missing key and an explicit null, and compares
+// scalars by JSON value: number 2 matches 2.0 but not the string "2".
+func TestIssueExpectFieldComparesPresenceAndJSONType(t *testing.T) {
+	var muts atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		if strings.Contains(req.Query, "mutation ") {
+			muts.Add(1)
+			w.WriteHeader(500)
+			return
+		}
+		// The read has priority 2 and no `assignee` key.
+		_, _ = w.Write([]byte(issueSnapJSON(testIssueUUID, "ENG-1", "d", 2)))
+	})
+	base := func(field string) string {
+		return writeTemp(t, "base.json", `{"data":{"id":"`+testIssueUUID+`",`+field+`},"meta":{"organization":{"id":"org1"}}}`)
+	}
+	for _, tc := range []struct {
+		name, field, expect string
+		rc                  int
+	}{
+		{"explicit null vs missing key", `"assignee":null`, "assignee", 6},
+		{"number 2.0 equals 2", `"priority":2.0`, "priority", 0},
+		{"string 2 differs from number 2", `"priority":"2"`, "priority", 6},
+	} {
+		rc, out, _ := runCLI("", "issue", "update", "ENG-1", "--priority", "2", "--expect-field", tc.expect, "--base-file", base(tc.field), "--json")
+		if rc != tc.rc {
+			t.Errorf("%s: rc=%d stdout=%s, want %d", tc.name, rc, out, tc.rc)
+		}
+		if tc.rc == 6 && !strings.Contains(out, `"fields":["`+tc.expect+`"]`) {
+			t.Errorf("%s: conflict must name %q, got %s", tc.name, tc.expect, out)
+		}
+	}
+	if n := muts.Load(); n != 0 {
+		t.Fatalf("mutations = %d, want 0", n)
+	}
+}

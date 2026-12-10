@@ -545,7 +545,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 			expectFields[i] = "projectMilestone"
 		}
 	}
-	if err := checkBaseExpectFields(baseDoc, expectFields, issueLookup); err != nil {
+	if err := checkBaseExpectFields(baseDoc, expectFields, issueLookup, snap.Fields); err != nil {
 		return nil, err
 	}
 	if hasLabel {
@@ -555,7 +555,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, targetID string) (*writeReceipt, er
 	}
 	if hasMilestone && !hasProject {
 		// The milestone was resolved within the base snapshot's project.
-		if err := checkBaseExpectFields(baseDoc, []string{"project"}, issueLookup); err != nil {
+		if err := checkBaseExpectFields(baseDoc, []string{"project"}, issueLookup, snap.Fields); err != nil {
 			return nil, err
 		}
 	}

@@ -611,7 +611,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		if err = checkExpectValues(expectMap, docLookup); err != nil {
 			return err
 		}
-		if err = checkBaseExpectFields(baseDoc, expectBaseFields, docLookup); err != nil {
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, docLookup, snap.Raw); err != nil {
 			return err
 		}
 	}

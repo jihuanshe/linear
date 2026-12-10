@@ -803,7 +803,7 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		if err = checkExpectValues(expectMap, projLookup); err != nil {
 			return err
 		}
-		if err = checkBaseExpectFields(baseDoc, expectBaseFields, projLookup); err != nil {
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, projLookup, snap.Raw); err != nil {
 			return err
 		}
 	}

@@ -476,7 +476,7 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		if err = checkExpectValues(expectMap, initLookup); err != nil {
 			return err
 		}
-		if err = checkBaseExpectFields(baseDoc, expectBaseFields, initLookup); err != nil {
+		if err = checkBaseExpectFields(baseDoc, expectBaseFields, initLookup, snap.Raw); err != nil {
 			return err
 		}
 	}

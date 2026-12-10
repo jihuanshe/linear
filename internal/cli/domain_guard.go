@@ -279,37 +279,37 @@ func parseExpectFlags(expects, expectFields []string, hasBase bool) (map[string]
 	return parsed, fields, nil
 }
 
-func checkBaseExpectFields(baseDoc *basis.BaseDocument, fields []string, lookup func(string) (string, bool)) error {
+// checkBaseExpectFields compares each `--expect-field` against --base-file
+// using the final read's raw fields: a key missing from the read differs from
+// an explicit value (null included), references compare by `id`, and scalars
+// compare by JSON value (2 equals 2.0, not "2"). lookup only validates names.
+func checkBaseExpectFields(baseDoc *basis.BaseDocument, fields []string, lookup func(string) (string, bool), current types.PresenceMap) error {
 	if baseDoc == nil || len(fields) == 0 {
 		return nil
 	}
+	idOrScalar := func(v any) any {
+		if m, ok := v.(map[string]any); ok {
+			return m["id"]
+		}
+		return v
+	}
 	for _, f := range fields {
-		got, ok := lookup(f)
-		if !ok {
+		if _, ok := lookup(f); !ok {
 			return clierr.Validation(fmt.Sprintf("Unknown field %q in `--expect-field`.", f), "")
 		}
-		rawVal, present, err := baseDoc.Data.Decode(f)
+		want, present, err := baseDoc.Data.Decode(f)
 		if err != nil || !present {
 			return clierr.Validation(fmt.Sprintf("`--base-file` is missing field `data.%s` required by `--expect-field`.", f), "")
 		}
-		want := ""
-		switch v := rawVal.(type) {
-		case nil:
-			want = ""
-		case string:
-			want = v
-		case map[string]any:
-			if id, ok := v["id"].(string); ok {
-				want = id
-			} else {
+		if m, ok := want.(map[string]any); ok {
+			if _, ok := m["id"].(string); !ok {
 				return clierr.Validation(fmt.Sprintf("`--base-file` field `data.%s` is missing `id`.", f), "")
 			}
-		default:
-			want = fmt.Sprint(v)
 		}
-		if got != want {
+		got, curPresent, _ := current.Decode(f)
+		if !curPresent || !types.SemanticEqual(idOrScalar(want), idOrScalar(got)) {
 			return clierr.Conflict(
-				fmt.Sprintf("Field %q changed since `--base-file` (expected %q, observed %q).", f, want, got),
+				fmt.Sprintf("Field %q changed since `--base-file` (expected %v, observed %v).", f, idOrScalar(want), idOrScalar(got)),
 				"Re-read the object with `--json` and retry.",
 			).WithDetails(map[string]any{"fields": []string{f}})
 		}
