@@ -39,6 +39,8 @@ var parser = goldmark.New(
 var (
 	bareDomainRe = regexp.MustCompile(`(?i)^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#]\S*)?$`)
 	bareHTTPRe   = regexp.MustCompile(`(?i)^https?://\S+$`)
+	// Linear rewrites a bare Issue URL to [ENG-123](url).
+	linearIssueURLRe = regexp.MustCompile(`^https://linear\.app/[A-Za-z0-9_-]+/issue/([A-Z][A-Z0-9]*-[0-9]+)(?:/[A-Za-z0-9_-]*)?$`)
 )
 
 // unescapeCommonMark decodes CommonMark backslash-escaped ASCII punctuation
@@ -505,6 +507,7 @@ func tokenize(children []*mdNode) []token {
 	return out
 }
 
+// autoLinkText returns the bare text a server-generated link replaced.
 func autoLinkText(node *mdNode) (string, bool) {
 	if node.kind != "link" || node.title != "" {
 		return "", false
@@ -513,6 +516,9 @@ func autoLinkText(node *mdNode) (string, bool) {
 		return "", false
 	}
 	label := node.children[0].value
+	if m := linearIssueURLRe.FindStringSubmatch(node.url); m != nil && m[1] == label {
+		return node.url, true
+	}
 	if bareHTTPRe.MatchString(label) && encodeNonAscii(node.url) == encodeNonAscii(label) {
 		return label, true
 	}

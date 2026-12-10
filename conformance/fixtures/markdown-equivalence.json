@@ -904,6 +904,51 @@
       "actual": "* [x] 完成\n* [ ] 待办",
       "expected": "normalized",
       "source": "adversarial"
+    },
+    {
+      "name": "bare Linear Issue URL shortened to its identifier inside a table and list",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "| 项 | 说明 |\n| --- | --- |\n| 示例 | 见 https://linear.app/acme/issue/ENG-123 |\n\n- 条目\n",
+      "actual": "| 项 | 说明 |\n| -- | -- |\n| 示例 | 见 [ENG-123](https://linear.app/acme/issue/ENG-123) |\n\n* 条目",
+      "expected": "normalized",
+      "source": "jihuanshe/linear#132"
+    },
+    {
+      "name": "bare Linear Issue URL shortened with an angle-bracket destination",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "见 https://linear.app/acme/issue/ENG-123 处理",
+      "actual": "见 [ENG-123](<https://linear.app/acme/issue/ENG-123>) 处理",
+      "expected": "normalized",
+      "source": "jihuanshe/linear#132"
+    },
+    {
+      "name": "Linear Issue shortening changed the link destination",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "见 https://linear.app/acme/issue/ENG-123",
+      "actual": "见 [ENG-123](https://linear.app/acme/issue/ENG-124)",
+      "expected": "different",
+      "source": "jihuanshe/linear#132"
+    },
+    {
+      "name": "Linear Issue link text is not the identifier from the URL",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "见 https://linear.app/acme/issue/ENG-123",
+      "actual": "见 [ENG-124](https://linear.app/acme/issue/ENG-123)",
+      "expected": "different",
+      "source": "jihuanshe/linear#132"
+    },
+    {
+      "name": "bare Linear Issue identifier gained a link",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "见 ENG-123",
+      "actual": "见 [ENG-123](https://linear.app/acme/issue/ENG-123)",
+      "expected": "different",
+      "source": "jihuanshe/linear#132"
     }
   ]
 }

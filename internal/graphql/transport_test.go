@@ -239,3 +239,51 @@ func TestNoRedirectReplayAndDualContextShutdown(t *testing.T) {
 		t.Fatalf("expected SIGTERM exit 143 for new dispatch, got %v", err)
 	}
 }
+
+// A token response that fails validation must never authenticate a later
+// request in the same invocation, but the issued token is still revoked.
+func TestOAuthInvalidTokenResponseIsNeverUsed(t *testing.T) {
+	var graphqlCalls atomic.Int32
+	var revoked sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "issued_tok",
+				"token_type":   "invalid",
+				"scope":        "read",
+			})
+		case "/oauth/revoke":
+			_ = r.ParseForm()
+			revoked.Store(r.Form.Get("token"), true)
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case "/graphql":
+			graphqlCalls.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"viewer":{"id":"u1"}}}`))
+		}
+	}))
+	defer srv.Close()
+
+	session := auth.NewOAuthSession(auth.OAuthConfig{
+		BaseURL: srv.URL, ClientID: "cid", ClientSecret: "csec", Scope: "read",
+	})
+	principal := &auth.Principal{Source: auth.SourceClientCredentials, OAuth: session}
+	client := graphql.NewClient(srv.URL+"/graphql", principal, 5*time.Second, "test", t.Context(), t.Context())
+
+	for i := range 2 {
+		_, err := client.Do(t.Context(), graphql.Request{Query: "query { viewer { id } }"})
+		if ce := clierr.As(err); ce == nil || ce.Code != clierr.AuthError {
+			t.Fatalf("request %d: want AuthError, got %v", i+1, err)
+		}
+	}
+	if n := graphqlCalls.Load(); n != 0 {
+		t.Fatalf("invalid token was sent to GraphQL %d times", n)
+	}
+	if err := principal.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, ok := revoked.Load("issued_tok"); !ok {
+		t.Fatal("issued token was not revoked on Close")
+	}
+}
