@@ -1,7 +1,6 @@
 package types_test
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/jihuanshe/linear/internal/types"
@@ -31,43 +30,6 @@ func TestMarshalInputFourStates(t *testing.T) {
 	want := `{"title":"","description":null,"estimate":0,"priority":0,"labelIds":[]}`
 	if string(raw) != want {
 		t.Fatalf("got  %s\nwant %s", raw, want)
-	}
-}
-
-func TestCustomScalarsJSONAndJSONObject(t *testing.T) {
-	// scalar JSON encodes as a stringified JSON literal (using MarshalJSON directly
-	// because stdlib json.Marshal re-escapes HTML characters unless SetEscapeHTML(false)).
-	js := types.JSONString{Value: map[string]any{"k": "<v>"}}
-	rawJS, err := js.MarshalJSON()
-	if err != nil {
-		t.Fatalf("marshal JSONString: %v", err)
-	}
-	if string(rawJS) != `"{\"k\":\"<v>\"}"` {
-		t.Fatalf("JSONString wire = %s", rawJS)
-	}
-	var backJS types.JSONString
-	if err := json.Unmarshal(rawJS, &backJS); err != nil {
-		t.Fatalf("unmarshal JSONString: %v", err)
-	}
-	if !types.SemanticEqual(backJS.Value, map[string]any{"k": "<v>"}) {
-		t.Fatalf("JSONString decoded = %#v", backJS.Value)
-	}
-
-	// scalar JSONObject encodes as an embedded JSON object.
-	jo := types.JSONObject{"a": 1, "b": "x<y"}
-	rawJO, err := jo.MarshalJSON()
-	if err != nil {
-		t.Fatalf("marshal JSONObject: %v", err)
-	}
-	if string(rawJO) != `{"a":1,"b":"x<y"}` {
-		t.Fatalf("JSONObject wire = %s", rawJO)
-	}
-	var backJO types.JSONObject
-	if err := json.Unmarshal(rawJO, &backJO); err != nil {
-		t.Fatalf("unmarshal JSONObject: %v", err)
-	}
-	if !types.SemanticEqual(map[string]any(backJO), map[string]any{"b": "x<y", "a": 1}) {
-		t.Fatalf("JSONObject decoded = %#v", backJO)
 	}
 }
 

@@ -124,12 +124,11 @@ issue_create_assign_self = "never"
 
 ## 运行时开关
 
-| 变量                      | 作用                                                                                   |
-| ------------------------- | -------------------------------------------------------------------------------------- |
-| `LINEAR_GRAPHQL_ENDPOINT` | 使用受控 GraphQL 代理；仍需核对身份                                                    |
-| `LINEAR_DEBUG=1`          | 在 stderr 输出底层错误与调试信息                                                       |
-| `LINEAR_NOW`              | 用带时区的 ISO 8601 时刻固定相对日期的「当前时间」，用于可复现的输出；无效值使命令失败 |
-| `LINEAR_KEYRING_BACKEND`  | 显式覆盖密钥环后端（如 `disabled` 用于禁止读取系统密钥环）                             |
-| `NO_COLOR=1`              | 禁止颜色与终端样式                                                                     |
+| 变量                      | 作用                                                       |
+| ------------------------- | ---------------------------------------------------------- |
+| `LINEAR_GRAPHQL_ENDPOINT` | 使用受控 GraphQL 代理；仍需核对身份                        |
+| `LINEAR_DEBUG=1`          | 在 stderr 输出底层错误与调试信息                           |
+| `LINEAR_KEYRING_BACKEND`  | 显式覆盖密钥环后端（如 `disabled` 用于禁止读取系统密钥环） |
+| `NO_COLOR=1`              | 禁止颜色与终端样式                                         |
 
 `--json`（`-j`）、`--jsonl`、`--quiet` 是全局输出选项，命令是否支持以 `usage --json` 的 `outputModes` 为准；其他选项查看 `linear <command> --help`。无人值守输出、依据比较和写入效果见 `linear guide automation`。

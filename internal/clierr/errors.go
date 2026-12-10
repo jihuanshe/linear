@@ -142,16 +142,22 @@ func MergeEffect(a, b Effect) Effect {
 //  3. signal -> 130 / 143
 //  4. effect == none -> code-specific status
 func (e *Error) ExitCode() int {
-	switch normalizeEffect(e.Effect) {
+	if e.SignalCode != 0 {
+		return EffectExitCode(e.Effect, e.SignalCode)
+	}
+	return EffectExitCode(e.Effect, CodeExitStatus(e.Code))
+}
+
+// EffectExitCode applies SPEC §5: an unknown write effect exits 7, an applied
+// one 8, and otherwise the caller's code stands.
+func EffectExitCode(effect Effect, code int) int {
+	switch normalizeEffect(effect) {
 	case EffectUnknown:
 		return 7
 	case EffectApplied:
 		return 8
 	}
-	if e.SignalCode != 0 {
-		return e.SignalCode
-	}
-	return CodeExitStatus(e.Code)
+	return code
 }
 
 func CodeExitStatus(code Code) int {

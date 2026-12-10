@@ -295,6 +295,30 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		return 1
 	}
 
+	newRuntime := func(kc *kong.Context, jsonMode bool) *Runtime {
+		return &Runtime{
+			Build:       build,
+			Args:        args,
+			Cwd:         cwd,
+			Stdin:       stdin,
+			Stdout:      stdout,
+			Stderr:      stderr,
+			StdoutTTY:   stdoutTTY,
+			StdinGuard:  output.NewStdinGuard(stdin),
+			BaseEnv:     os.LookupEnv,
+			Root:        root,
+			KongApp:     parser.Model.Node,
+			flags:       givenFlags(kc),
+			Timeout:     graphql.DefaultTimeout,
+			DispatchCtx: dispatchCtx,
+			InflightCtx: inflightCtx,
+			SignalCode:  func() int { return int(sigCode.Load()) },
+			effect:      clierr.EffectNone,
+			jsonMode:    jsonMode,
+			debug:       debug,
+		}
+	}
+
 	normalizedArgs := normalizeLiteralFlagValues(args)
 	var kctx *kong.Context
 	func() {
@@ -321,27 +345,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		var pe *kong.ParseError
 		if errors.As(pErr, &pe) && strings.HasPrefix(pErr.Error(), "expected one of ") {
 			groupPath := selectedGroupPath(pe.Context)
-			rt := &Runtime{
-				Build:       build,
-				Args:        args,
-				Cwd:         cwd,
-				Stdin:       stdin,
-				Stdout:      stdout,
-				Stderr:      stderr,
-				StdoutTTY:   stdoutTTY,
-				StdinGuard:  output.NewStdinGuard(stdin),
-				BaseEnv:     os.LookupEnv,
-				Root:        root,
-				KongApp:     parser.Model.Node,
-				flags:       givenFlags(pe.Context),
-				Timeout:     graphql.DefaultTimeout,
-				DispatchCtx: dispatchCtx,
-				InflightCtx: inflightCtx,
-				SignalCode:  func() int { return int(sigCode.Load()) },
-				effect:      clierr.EffectNone,
-				jsonMode:    root.JSON || root.JSONL,
-				debug:       debug,
-			}
+			rt := newRuntime(pe.Context, root.JSON || root.JSONL)
 			if gErr := rt.validateGlobalFlags(); gErr != nil {
 				return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, debug)
 			}
@@ -362,27 +366,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		return 0
 	}
 
-	rt := &Runtime{
-		Build:       build,
-		Args:        args,
-		Cwd:         cwd,
-		Stdin:       stdin,
-		Stdout:      stdout,
-		Stderr:      stderr,
-		StdoutTTY:   stdoutTTY,
-		StdinGuard:  output.NewStdinGuard(stdin),
-		BaseEnv:     os.LookupEnv,
-		Root:        root,
-		KongApp:     parser.Model.Node,
-		flags:       givenFlags(kctx),
-		Timeout:     graphql.DefaultTimeout,
-		DispatchCtx: dispatchCtx,
-		InflightCtx: inflightCtx,
-		SignalCode:  func() int { return int(sigCode.Load()) },
-		effect:      clierr.EffectNone,
-		jsonMode:    root.JSON || root.JSONL || isRawAPICommand(kctx.Command()),
-		debug:       debug,
-	}
+	rt := newRuntime(kctx, root.JSON || root.JSONL || isRawAPICommand(kctx.Command()))
 
 	if gErr := rt.validateGlobalFlags(); gErr != nil {
 		return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, rt.debug)
@@ -401,40 +385,22 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 
 	if runErr != nil {
 		if rawExit, ok := errors.AsType[*rawExitError](runErr); ok {
-			// Raw GraphQL envelope was already written verbatim to stdout.
-			if rt.effect == clierr.EffectUnknown {
-				return 7
+			// Raw GraphQL envelope or batch receipts were already written to stdout.
+			code := rawExit.code
+			if revokeErr != nil && code == 0 {
+				code = 4
 			}
-			if rt.effect == clierr.EffectApplied {
-				return 8
-			}
-			if revokeErr != nil && rawExit.code == 0 {
-				return 4
-			}
-			return rawExit.code
+			return clierr.EffectExitCode(rt.effect, code)
 		}
 		ce := clierr.As(runErr)
 		ce.Effect = clierr.MergeEffect(ce.Effect, rt.effect)
 		return emitError(stdout, stderr, ce, rt.jsonMode, stdoutTTY, rt.debug)
 	}
-
 	if revokeErr != nil {
-		if rt.effect == clierr.EffectUnknown {
-			return 7
-		}
-		if rt.effect == clierr.EffectApplied {
-			return 8
-		}
-		return 4
+		return clierr.EffectExitCode(rt.effect, 4)
 	}
 	if code := int(sigCode.Load()); code != 0 {
-		if rt.effect == clierr.EffectUnknown {
-			return 7
-		}
-		if rt.effect == clierr.EffectApplied {
-			return 8
-		}
-		return code
+		return clierr.EffectExitCode(rt.effect, code)
 	}
 	return 0
 }
