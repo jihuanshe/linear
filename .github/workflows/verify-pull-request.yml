@@ -198,15 +198,22 @@ jobs:
           version: "2026.10.6"
           install_args: "--locked python uv"
 
-      - name: Run Windows Credential Manager integration test and version smoke
+      - name: Run Windows Credential Manager integration test
         shell: pwsh
         env:
           CGO_ENABLED: "0"
           LINEAR_KEYRING_INTEGRATION: "1"
+        run: go test -v -run TestWindowsWincredInterop ./internal/keyring/...
+
+      - name: Smoke-test the Windows executable version
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
         run: |
-          go test -v -run TestWindowsWincredInterop ./internal/keyring/...
           go build -trimpath -o "$env:TEMP\linear.exe" ./cmd/linear
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:TEMP\linear.exe" version --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item -Force "$env:TEMP\linear.exe"
 
       - name: Build v2 Go executable
