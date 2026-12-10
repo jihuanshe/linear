@@ -9,6 +9,7 @@
  * control sequences removed.
  */
 import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { collect, exitCode } from "./process.ts"
 
 export interface TtyOutput {
@@ -88,6 +89,8 @@ export async function executeTty(
     },
   )
   child.stdin.on("error", () => {})
+  // A child that cannot start fails this step instead of the whole run.
+  await once(child, "spawn")
   const status = exitCode(child)
   const stderr = collect(child.stderr)
 

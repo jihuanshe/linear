@@ -16,7 +16,7 @@ files = '\.go$'
 id = "dprint"
 name = "dprint format"
 language = "system"
-entry = "mise exec -- dprint check"
+entry = "mise exec -- dprint check --allow-no-files"
 files = '\.(?:[cm]?[jt]sx?|jsonc?|md)$'
 exclude = '^CLAUDE\.md$'
 

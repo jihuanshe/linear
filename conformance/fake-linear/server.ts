@@ -188,6 +188,8 @@ export class FakeLinear {
 
   async start(): Promise<void> {
     const server = createServer((req, res) => {
+      // Count on arrival: a client may cancel before sending the body.
+      this.#attempts++
       void serve(server, req, res, (request) => this.#handle(request))
     })
     // Never close an idle keep-alive connection on a timer.
@@ -260,7 +262,6 @@ export class FakeLinear {
   }
 
   async #handle(request: Request): Promise<Response> {
-    this.#attempts++
     const url = new URL(request.url)
     if (request.method === "PUT" && url.pathname.startsWith("/upload/")) {
       return await this.#upload(url.pathname.slice("/upload/".length), request)
