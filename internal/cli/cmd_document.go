@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"github.com/jihuanshe/linear/internal/basis"
@@ -14,10 +15,16 @@ import (
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
+var documentURLRe = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/document/([^/?#]+)(?:[/?#].*)?$`)
+
+func parseDocumentRef(ref string) (id string, workspace string) {
+	return parseSlugURLRef(ref, documentURLRe)
+}
+
 type DocumentCmd struct {
 	List   DocumentListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List documents."`
-	Get    DocumentGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single document by ID or slug."`
-	Create DocumentCreateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Create a document."`
+	Get    DocumentGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single document by ID, slug, or URL."`
+	Create DocumentCreateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Create a document attached to a project, issue, or initiative."`
 	Update DocumentUpdateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update a document with inline-comment anchor guard."`
 }
 
@@ -137,7 +144,7 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 var documentIncludeAllowed = []string{"comments"}
 
 type DocumentGetCmd struct {
-	ID      string `arg:"" help:"Document UUID or slug."`
+	ID      string `arg:"" help:"Document UUID, slug, or URL."`
 	Include string `name:"include" help:"Comma-separated connections: comments."`
 	Full    bool   `name:"full" help:"Include all optional sub-connections."`
 	Web     bool   `name:"web" help:"Open document URL in browser (skips content fetch)."`
@@ -152,10 +159,20 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	ref, urlWS := parseDocumentRef(c.ID)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkspaceURLMatch(c.ID, urlWS, activeWS); err != nil {
+			return err
+		}
+	}
 	if c.Web {
 		raw, err := queryExec(rt.InflightCtx, client, `query DocumentWeb($id: String!) {
   document(id: $id) { id slugId title url }
-}`, map[string]any{"id": c.ID})
+}`, map[string]any{"id": ref})
 		if err != nil {
 			return err
 		}
@@ -186,7 +203,7 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
     creator { id name displayName }%s
   }
 }`, extra)
-	raw, err := queryExec(rt.InflightCtx, client, q, map[string]any{"id": c.ID})
+	raw, err := queryExec(rt.InflightCtx, client, q, map[string]any{"id": ref})
 	if err != nil {
 		return err
 	}
@@ -262,9 +279,9 @@ type DocumentCreateCmd struct {
 	BodyFile   string `name:"body-file" help:"Read Markdown body from file or '-'."`
 	Edit       bool   `name:"edit" help:"Compose Markdown body in external editor."`
 	Icon       string `name:"icon" help:"Optional icon name."`
-	Project    string `name:"project" help:"Attach to project (mutually exclusive with --issue/--initiative)."`
-	Issue      string `name:"issue" help:"Attach to issue (mutually exclusive with --project/--initiative)."`
-	Initiative string `name:"initiative" help:"Attach to initiative (mutually exclusive with --project/--issue)."`
+	Project    string `name:"project" help:"Attach to project (exactly one of --project, --issue, or --initiative is required)."`
+	Issue      string `name:"issue" help:"Attach to issue (exactly one of --project, --issue, or --initiative is required)."`
+	Initiative string `name:"initiative" help:"Attach to initiative (exactly one of --project, --issue, or --initiative is required)."`
 }
 
 const documentCreateMutation = `mutation CreateDocument($input: DocumentCreateInput!) {
@@ -278,20 +295,35 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 	if strings.TrimSpace(c.Title) == "" {
 		return clierr.Validation("`--title` must not be empty.", "")
 	}
+	for _, p := range []struct{ flag, val string }{
+		{"project", c.Project},
+		{"issue", c.Issue},
+		{"initiative", c.Initiative},
+	} {
+		if rt.flagSet(p.flag) && strings.TrimSpace(p.val) == "" {
+			return clierr.Validation(fmt.Sprintf("`--%s` must not be empty.", p.flag), "")
+		}
+	}
 	parentCount := 0
-	if c.Project != "" {
+	if strings.TrimSpace(c.Project) != "" {
 		parentCount++
 	}
-	if c.Issue != "" {
+	if strings.TrimSpace(c.Issue) != "" {
 		parentCount++
 	}
-	if c.Initiative != "" {
+	if strings.TrimSpace(c.Initiative) != "" {
 		parentCount++
+	}
+	if parentCount == 0 {
+		return clierr.Validation(
+			"A parent is required: specify exactly one of `--project`, `--issue`, or `--initiative`.",
+			"Pass `--project <ref>`, `--issue <ref>`, or `--initiative <ref>`.",
+		)
 	}
 	if parentCount > 1 {
 		return clierr.Validation(
-			"Specify at most one of `--project`, `--issue`, or `--initiative`.",
-			"A document can belong to at most one parent entity.",
+			"Specify exactly one of `--project`, `--issue`, or `--initiative`.",
+			"A document must belong to exactly one parent entity.",
 		)
 	}
 	body, hasBody, err := readTextInput(rt, "body", rt.flagSet("body"), c.Body, rt.flagSet("body-file"), c.BodyFile, c.Edit, "")
@@ -366,13 +398,23 @@ type documentSnapshot struct {
 }
 
 func fetchDocumentSnapshot(ctx context.Context, client *graphql.Client, id string) (*documentSnapshot, error) {
+	normID, urlWS := parseDocumentRef(id)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(ctx, client)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkWorkspaceURLMatch(id, urlWS, activeWS); err != nil {
+			return nil, err
+		}
+	}
 	raw, err := queryExec(ctx, client, `query DocumentSnap($id: String!) {
   organization { id name urlKey }
   document(id: $id) {
     id slugId title content icon archivedAt trashed
     project { id }
   }
-}`, map[string]any{"id": id})
+}`, map[string]any{"id": normID})
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +504,7 @@ func findActiveDocumentCommentAnchors(ctx context.Context, client *graphql.Clien
 }
 
 type DocumentUpdateCmd struct {
-	ID              string   `arg:"" help:"Document UUID or slug."`
+	ID              string   `arg:"" help:"Document UUID, slug, or URL."`
 	Title           string   `name:"title" help:"New document title."`
 	Body            string   `name:"body" help:"New Markdown content (literal text; protected)."`
 	BodyFile        string   `name:"body-file" help:"Read Markdown content from file or '-'."`
@@ -472,7 +514,6 @@ type DocumentUpdateCmd struct {
 	Icon            string   `name:"icon" help:"New icon name."`
 	ClearIcon       bool     `name:"clear-icon" help:"Clear icon."`
 	Project         string   `name:"project" help:"Move document to project."`
-	ClearProject    bool     `name:"clear-project" help:"Detach document from project."`
 	AllowAnchorLoss bool     `name:"allow-anchor-loss" help:"Allow replacing content even when active inline comment anchors exist."`
 	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
@@ -497,7 +538,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	hasIcon := rt.flagSet("icon")
 	hasProject := rt.flagSet("project")
 
-	if (hasIcon && c.ClearIcon) || (hasProject && c.ClearProject) {
+	if hasIcon && c.ClearIcon {
 		return clierr.Validation("Cannot combine a field flag with its matching `--clear-*` flag.", "")
 	}
 	if err := checkReplacePair(hasRepOld, hasRepNew, c.ReplaceOld, hasBody, hasBodyFile, c.Edit); err != nil {
@@ -523,7 +564,7 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	if !hasTitle && !wantCont && !c.Edit && !hasRepOld && !hasIcon && !c.ClearIcon && !hasProject && !c.ClearProject {
+	if !hasTitle && !wantCont && !c.Edit && !hasRepOld && !hasIcon && !c.ClearIcon && !hasProject {
 		return clierr.Validation("No update fields specified.", "Pass at least one field flag to update.")
 	}
 	client, err := rt.graphqlClient()
@@ -704,13 +745,6 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		}
 		if cur != projID {
 			input["projectId"] = projID
-			addChange("project", "write")
-		} else {
-			addChange("project", "unchanged")
-		}
-	} else if c.ClearProject {
-		if snap.Project != nil {
-			input["projectId"] = nil
 			addChange("project", "write")
 		} else {
 			addChange("project", "unchanged")

@@ -62,7 +62,7 @@ function touch(ctx: Context, record: EntityRecord): void {
   record.updatedAt = ctx.store.now()
 }
 
-function payload(ctx: Context, field: string, record: EntityRecord) {
+function payload(ctx: Context, field: string, record: EntityRecord | null) {
   return { success: true, lastSyncId: ctx.store.nextSyncId(), [field]: record }
 }
 
@@ -677,7 +677,8 @@ const projectAddLabel: RootField = ({ id, labelId }, ctx) => {
   labels.add(label.id)
   project.labels = [...labels]
   touch(ctx, project)
-  return payload(ctx, "project", project)
+  // Observed on Kadoraba: projectAddLabel returns success: true with project: null.
+  return payload(ctx, "project", null)
 }
 
 const projectRemoveLabel: RootField = ({ id, labelId }, ctx) => {
@@ -687,7 +688,8 @@ const projectRemoveLabel: RootField = ({ id, labelId }, ctx) => {
     (existing) => existing !== label.id,
   )
   touch(ctx, project)
-  return payload(ctx, "project", project)
+  // Observed on Kadoraba: projectRemoveLabel returns success: true with project: null.
+  return payload(ctx, "project", null)
 }
 
 // ---------------------------------------------------------------------------
@@ -795,6 +797,12 @@ const documentCreate: RootField = ({ input }, ctx) => {
   resolveDocumentParent(ctx, doc, data)
   const parentCount =
     [doc.project, doc.issue, doc.initiative].filter((v) => v != null).length
+  if (parentCount === 0) {
+    throw LinearError.input(
+      "Argument Validation Error",
+      "invalid document input",
+    )
+  }
   if (parentCount > 1) {
     throw LinearError.input(
       "Argument Validation Error",

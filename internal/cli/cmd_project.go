@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -148,16 +149,22 @@ type ProjectGetCmd struct {
 	Web     bool   `name:"web" help:"Open project URL in browser (skips content fetch)."`
 }
 
-func parseProjectRef(ref string) (id string, workspace string) {
+func parseSlugURLRef(ref string, re *regexp.Regexp) (id string, workspace string) {
 	ref = strings.TrimSpace(ref)
-	if m := projectURLRe.FindStringSubmatch(ref); m != nil {
+	if m := re.FindStringSubmatch(ref); m != nil {
 		slug := m[2]
-		if idx := strings.LastIndexByte(slug, '-'); idx >= 0 && len(slug)-idx-1 == 12 {
-			slug = slug[idx+1:]
+		if !uuidRe.MatchString(slug) {
+			if idx := strings.LastIndexByte(slug, '-'); idx >= 0 && len(slug)-idx-1 == 12 {
+				slug = slug[idx+1:]
+			}
 		}
 		return slug, strings.ToLower(m[1])
 	}
 	return ref, ""
+}
+
+func parseProjectRef(ref string) (id string, workspace string) {
+	return parseSlugURLRef(ref, projectURLRe)
 }
 
 func (c *ProjectGetCmd) Run(rt *Runtime) error {
@@ -654,6 +661,16 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	if hasTarget && c.ClearTargetDate {
 		return clierr.Validation("Cannot combine `--target-date` and `--clear-target-date`.", "")
 	}
+	if hasStart {
+		if err := validateCalendarDate("--start-date", c.StartDate); err != nil {
+			return err
+		}
+	}
+	if hasTarget {
+		if err := validateCalendarDate("--target-date", c.TargetDate); err != nil {
+			return err
+		}
+	}
 	if hasLead && c.ClearLead {
 		return clierr.Validation("Cannot combine `--lead` and `--clear-lead`.", "")
 	}
@@ -1052,15 +1069,17 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	}
 	runLabelMut := func(query, field, labelID string) error {
 		var rcpt struct {
-			Project passNode[linearNode] `json:"project"`
+			Project *passNode[linearNode] `json:"project"`
 		}
 		if err := mutate(rt, client, query, map[string]any{"id": snap.ID, "labelId": labelID}, field, field, &rcpt); err != nil {
 			return err
 		}
-		if rcpt.Project.View.ID == "" {
-			return receiptMismatch(field)
+		if rcpt.Project != nil {
+			if rcpt.Project.View.ID == "" {
+				return receiptMismatch(field)
+			}
+			updatedProj = *rcpt.Project
 		}
-		updatedProj = rcpt.Project
 		return nil
 	}
 	for _, lid := range labelsToAdd {
@@ -1077,11 +1096,13 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	// compare exactly. For incremental labels, verify target label membership so
 	// concurrent collaborators' labels stay intact.
 	checkLabelsAfter := input["labelIds"] != nil || len(labelsToAdd) > 0 || len(labelsToRemove) > 0
+	var afterSnap *projectSnapshot
 	verStatus, rb := readBackWithBackoff(rt.InflightCtx, func(ctx context.Context) (string, readBackDiff) {
 		after, err := fetchProjectSnapshot(ctx, client, snap.ID, input["teamIds"] != nil, checkLabelsAfter)
 		if err != nil {
 			return "unavailable", readBackDiff{}
 		}
+		afterSnap = after
 		var d readBackDiff
 		if v, ok := input["name"].(string); ok && after.Name != v {
 			d.different = append(d.different, "name")
@@ -1143,5 +1164,15 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		}
 		return d.status(), d
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, updatedProj, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated project %s.", updatedProj.View.Name))
+	var outData any = updatedProj
+	projName := updatedProj.View.Name
+	if updatedProj.View.ID == "" {
+		src := snap
+		if afterSnap != nil {
+			src = afterSnap
+		}
+		outData = map[string]any{"id": src.ID, "slugId": src.SlugID, "name": src.Name}
+		projName = src.Name
+	}
+	return emitUpdateResult(rt, clierr.EffectApplied, outData, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated project %s.", projName))
 }

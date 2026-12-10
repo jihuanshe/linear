@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jihuanshe/linear/internal/basis"
 	"github.com/jihuanshe/linear/internal/clierr"
@@ -14,9 +16,28 @@ import (
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
+var (
+	initiativeURLRe = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/initiative/([^/?#]+)(?:[/?#].*)?$`)
+	hexColorRe      = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+)
+
+func parseInitiativeRef(ref string) (id string, workspace string) {
+	return parseSlugURLRef(ref, initiativeURLRe)
+}
+
+func validateHexColor(flag, val string) error {
+	if hexColorRe.MatchString(val) {
+		return nil
+	}
+	return clierr.Validation(
+		fmt.Sprintf("Invalid `%s` %q: expected a hex color (#RGB or #RRGGBB).", flag, val),
+		"Pass a hexadecimal color string such as #5E6AD2 or #f00.",
+	)
+}
+
 type InitiativeCmd struct {
 	List   InitiativeListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List initiatives."`
-	Get    InitiativeGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single initiative by ID or slug."`
+	Get    InitiativeGetCmd    `cmd:"" outputs:"text,json,quiet" help:"Get a single initiative by ID, slug, or URL."`
 	Update InitiativeUpdateCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Update an initiative with observed-value protection."`
 }
 
@@ -135,7 +156,7 @@ func (c *InitiativeListCmd) Run(rt *Runtime) error {
 var initiativeIncludeAllowed = []string{"projects", "updates", "documents"}
 
 type InitiativeGetCmd struct {
-	ID      string `arg:"" help:"Initiative UUID or slug."`
+	ID      string `arg:"" help:"Initiative UUID, slug, or URL."`
 	Include string `name:"include" help:"Comma-separated connections: projects,updates,documents."`
 	Full    bool   `name:"full" help:"Include all optional sub-connections."`
 	Web     bool   `name:"web" help:"Open initiative URL in browser (skips content fetch)."`
@@ -150,10 +171,20 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	ref, urlWS := parseInitiativeRef(c.ID)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(rt.InflightCtx, client)
+		if err != nil {
+			return err
+		}
+		if err := checkWorkspaceURLMatch(c.ID, urlWS, activeWS); err != nil {
+			return err
+		}
+	}
 	if c.Web {
 		raw, err := queryExec(rt.InflightCtx, client, `query InitiativeWeb($id: String!) {
   initiative(id: $id) { id slugId name url }
-}`, map[string]any{"id": c.ID})
+}`, map[string]any{"id": ref})
 		if err != nil {
 			return err
 		}
@@ -187,7 +218,7 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
     owner { id name displayName email }%s
   }
 }`, extra.String())
-	raw, err := queryExec(rt.InflightCtx, client, q, map[string]any{"id": c.ID})
+	raw, err := queryExec(rt.InflightCtx, client, q, map[string]any{"id": ref})
 	if err != nil {
 		return err
 	}
@@ -292,13 +323,23 @@ type initiativeSnapshot struct {
 }
 
 func fetchInitiativeSnapshot(ctx context.Context, client *graphql.Client, id string) (*initiativeSnapshot, error) {
+	normID, urlWS := parseInitiativeRef(id)
+	if urlWS != "" {
+		activeWS, err := fetchActiveOrgURLKey(ctx, client)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkWorkspaceURLMatch(id, urlWS, activeWS); err != nil {
+			return nil, err
+		}
+	}
 	raw, err := queryExec(ctx, client, `query InitiativeSnap($id: String!) {
   organization { id name urlKey }
   initiative(id: $id) {
     id slugId name description content status targetDate color icon archivedAt trashed
     owner { id }
   }
-}`, map[string]any{"id": id})
+}`, map[string]any{"id": normID})
 	if err != nil {
 		return nil, err
 	}
@@ -338,9 +379,9 @@ func fetchInitiativeSnapshot(ctx context.Context, client *graphql.Client, id str
 }
 
 type InitiativeUpdateCmd struct {
-	ID              string   `arg:"" help:"Initiative UUID or slug."`
+	ID              string   `arg:"" help:"Initiative UUID, slug, or URL."`
 	Name            string   `name:"name" help:"New initiative name."`
-	Description     string   `name:"description" help:"New short description (literal text; protected)."`
+	Description     string   `name:"description" help:"New short description (literal text, <= 255 chars; protected)."`
 	DescriptionFile string   `name:"description-file" help:"Read short description from file or '-'."`
 	Content         string   `name:"content" help:"New Markdown content (literal text; protected)."`
 	ContentFile     string   `name:"content-file" help:"Read Markdown content from file or '-'."`
@@ -350,7 +391,7 @@ type InitiativeUpdateCmd struct {
 	Status          string   `name:"status" help:"Status (Active, Canceled, Completed, Planned, Proposed)."`
 	TargetDate      string   `name:"target-date" help:"Planned target date (YYYY-MM-DD)."`
 	ClearTargetDate bool     `name:"clear-target-date" help:"Clear target date."`
-	Color           string   `name:"color" help:"Color hex string."`
+	Color           string   `name:"color" help:"Color hex string (#RGB or #RRGGBB)."`
 	ClearColor      bool     `name:"clear-color" help:"Clear color."`
 	Icon            string   `name:"icon" help:"Icon name."`
 	ClearIcon       bool     `name:"clear-icon" help:"Clear icon."`
@@ -387,6 +428,16 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if (hasTarget && c.ClearTargetDate) || (hasColor && c.ClearColor) || (hasIcon && c.ClearIcon) || (hasOwner && c.ClearOwner) {
 		return clierr.Validation("Cannot combine a field flag with its matching `--clear-*` flag.", "")
 	}
+	if hasTarget {
+		if err := validateCalendarDate("--target-date", c.TargetDate); err != nil {
+			return err
+		}
+	}
+	if hasColor {
+		if err := validateHexColor("--color", c.Color); err != nil {
+			return err
+		}
+	}
 	if err := checkReplacePair(hasRepOld, hasRepNew, c.ReplaceOld, hasCont, hasContFile, c.Edit); err != nil {
 		return err
 	}
@@ -412,6 +463,12 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	newDesc, wantDesc, err := readTextInput(rt, "description", hasDesc, c.Description, hasDescFile, c.DescriptionFile, false, "")
 	if err != nil {
 		return err
+	}
+	if wantDesc && utf8.RuneCountInString(newDesc) > 255 {
+		return clierr.Validation(
+			fmt.Sprintf("Initiative `--description` length is %d characters; maximum is 255.", utf8.RuneCountInString(newDesc)),
+			"Put longer Markdown text in `--content` / `--content-file`.",
+		)
 	}
 	newCont, wantCont, err := readTextInput(rt, "content", hasCont, c.Content, hasContFile, c.ContentFile, false, "")
 	if err != nil {

@@ -101,7 +101,7 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
   organization { id name urlKey }
   users(first: $first, after: $after, includeDisabled: $includeDisabled) {
     nodes {
-      id name displayName email active admin guest isMe isAssignable disableReason lastSeen url createdAt updatedAt
+      id name displayName email active admin guest app isMe isAssignable disableReason lastSeen url createdAt updatedAt
       teams(first: 50) { nodes { id key name } pageInfo { hasNextPage endCursor } }
     }
     pageInfo { hasNextPage hasPreviousPage startCursor endCursor }

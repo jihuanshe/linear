@@ -107,19 +107,84 @@ func stopAtMatch[T any](page Connection[T], match func(T) bool) Connection[T] {
 }
 
 func resolveTeamID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", clierr.NotFound(`Team "" not found.`, "")
+	}
 	raw, err := queryExec(ctx, client, `query LookupTeam($id: String!) { team(id: $id) { id key } }`, map[string]any{"id": ref})
+	if err == nil {
+		var data struct {
+			Team *struct {
+				ID string `json:"id"`
+			} `json:"team"`
+		}
+		if raw.DecodeData(&data) == nil && data.Team != nil && data.Team.ID != "" {
+			return data.Team.ID, nil
+		}
+		if uuidRe.MatchString(ref) {
+			return "", clierr.NotFound(fmt.Sprintf("Team %q not found.", ref), "")
+		}
+	} else {
+		code := clierr.As(err).Code
+		if uuidRe.MatchString(ref) || (code != clierr.NotFoundError && code != clierr.GraphQLError) {
+			return "", err
+		}
+	}
+	type teamNode struct {
+		ID   string `json:"id"`
+		Key  string `json:"key"`
+		Name string `json:"name"`
+	}
+	teams, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[teamNode], error) {
+		raw, err := queryExec(ctx, client, `query TeamsPage($after: String) {
+  teams(first: 100, after: $after) {
+    nodes { id key name }
+    pageInfo { hasNextPage endCursor }
+  }
+}`, map[string]any{"after": after})
+		if err != nil {
+			return Connection[teamNode]{}, err
+		}
+		var data struct {
+			Teams Connection[teamNode] `json:"teams"`
+		}
+		if err := raw.DecodeData(&data); err != nil {
+			return Connection[teamNode]{}, clierr.Wrap(clierr.GraphQLError, "Invalid teams response.", "", err)
+		}
+		return data.Teams, nil
+	})
 	if err != nil {
 		return "", err
 	}
-	var data struct {
-		Team *struct {
-			ID string `json:"id"`
-		} `json:"team"`
+	var keyMatches, nameMatches []teamNode
+	for _, t := range teams {
+		if strings.EqualFold(t.Key, ref) {
+			keyMatches = append(keyMatches, t)
+		} else if strings.EqualFold(t.Name, ref) {
+			nameMatches = append(nameMatches, t)
+		}
 	}
-	if err := raw.DecodeData(&data); err != nil || data.Team == nil {
+	matches := keyMatches
+	if len(matches) == 0 {
+		matches = nameMatches
+	}
+	if len(matches) == 0 {
 		return "", clierr.NotFound(fmt.Sprintf("Team %q not found.", ref), "")
 	}
-	return data.Team.ID, nil
+	if len(matches) > 1 {
+		labels := make([]string, 0, len(matches))
+		candidates := make([]map[string]string, 0, len(matches))
+		for _, t := range matches {
+			labels = append(labels, fmt.Sprintf("%s (%s, %s)", t.Name, t.Key, t.ID))
+			candidates = append(candidates, map[string]string{"id": t.ID, "key": t.Key, "name": t.Name})
+		}
+		return "", clierr.New(
+			clierr.AmbiguousError,
+			fmt.Sprintf("Multiple teams matched %q: %s.", ref, strings.Join(labels, ", ")),
+			"Pass the team's key or UUID instead.",
+		).WithDetails(map[string]any{"candidates": candidates})
+	}
+	return matches[0].ID, nil
 }
 
 func resolveStateID(ctx context.Context, client *graphql.Client, teamID, ref string) (string, error) {

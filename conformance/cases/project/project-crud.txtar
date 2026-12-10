@@ -17,6 +17,13 @@ Project list, get (does not fetch issues by default), update (>255 description r
       "position": 1
     }
   ],
+  "ProjectLabel": [
+    {
+      "id": "32000000-0000-4000-8000-000000000001",
+      "name": "Platform",
+      "color": "#5e6ad2"
+    }
+  ],
   "Project": [
     {
       "id": "30000000-0000-4000-8000-000000000001",
@@ -109,3 +116,65 @@ linear project update proj11111111 --remove-team OPS --json
   "verification": {"status": "verified"},
   "...": true
 }
+-- run --
+linear project list --team Engineering --json
+-- stdout.json --
+{
+  "nodes": [
+    {"id": "30000000-0000-4000-8000-000000000001", "slugId": "proj11111111", "...": true}
+  ],
+  "pageInfo": {"hasNextPage": false, "...": true},
+  "...": true
+}
+-- run --
+linear project update proj11111111 --add-team Operations --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "changes": [{"field": "teams", "verdict": "write"}],
+  "verification": {"status": "verified"},
+  "...": true
+}
+-- run --
+linear project update proj11111111 --add-label Platform --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "30000000-0000-4000-8000-000000000001", "slugId": "proj11111111", "name": "Core Platform"},
+  "changes": [{"field": "addedLabels", "verdict": "write"}],
+  "verification": {"status": "verified"}
+}
+-- mutations.json --
+{"projectAddLabel": 1}
+-- run --
+linear project update proj11111111 --remove-label Platform --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"id": "30000000-0000-4000-8000-000000000001", "slugId": "proj11111111", "name": "Core Platform"},
+  "changes": [{"field": "removedLabels", "verdict": "write"}],
+  "verification": {"status": "verified"}
+}
+-- mutations.json --
+{"projectRemoveLabel": 1}
+-- run --
+linear project update proj11111111 --start-date 2026-02-30 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear project update proj11111111 --target-date not-a-date --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
