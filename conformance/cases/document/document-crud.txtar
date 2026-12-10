@@ -147,3 +147,21 @@ linear document update doc111111111 --body "Rewrite approved" --if-match content
   "changes": [{"field": "content", "verdict": "write"}],
   "verification": {"status": "verified"}
 }
+-- run --
+linear document update doc111111111 --title "   " --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear document update doc111111111 --body "" --unprotected --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --

@@ -190,6 +190,12 @@ func TestMarkdownReadBackAcceptsObservedLinearRewrites(t *testing.T) {
 		"",
 		"- [x] lower x",
 		"- [ ] unchecked",
+		"",
+		"*斜体里的 `inline_code` 文字* 和 ***粗斜体里的 `bi_code` 文字***",
+		"",
+		"Email <user@example.com> now. [Titled](https://example.com/titled \"My Title\") and [Ref Link][r1]",
+		"",
+		"[r1]: https://example.com/ref-target",
 	}, "\n")
 	actualBody := strings.Join([]string{
 		"Proj: [E2E R4 Field Probe](https://linear.app/kadoraba/project/e2e-r4-field-probe-c547d7f539c6) here.",
@@ -213,19 +219,32 @@ func TestMarkdownReadBackAcceptsObservedLinearRewrites(t *testing.T) {
 		"",
 		"- [X] lower x",
 		"- [ ] unchecked",
+		"",
+		"*斜体里的* `inline_code` *文字* 和 ***粗斜体里的*** `bi_code` ***文字***",
+		"",
+		"Email [user@example.com](<mailto:user@example.com>) now. [Titled](<https://example.com/titled>) and [Ref Link](<https://example.com/ref-target>)",
 	}, "\n")
 	bodyFile := writeTemp(t, "probe.md", writtenBody)
 
-	t.Run("document update", func(t *testing.T) {
-		serveMarkdownObject(t, "旧正文", func(string) string { return actualBody })
-		rc, stdout, stderr := runCLI("", "document", "update", "obj-1", "--body-file", bodyFile, "--unprotected", "--json")
-		if rc != 0 {
-			t.Fatalf("rc=%d, want 0\nstdout=%s\nstderr=%s", rc, stdout, stderr)
-		}
-		if !strings.Contains(stdout, `"normalizedFields":["content"]`) {
-			t.Fatalf("expected normalizedFields=[content], got %s", stdout)
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"document update", []string{"document", "update", "obj-1", "--body-file", bodyFile, "--unprotected", "--json"}},
+		{"project update", []string{"project", "update", "obj-1", "--content-file", bodyFile, "--unprotected", "--json"}},
+		{"initiative update", []string{"initiative", "update", "obj-1", "--content-file", bodyFile, "--unprotected", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serveMarkdownObject(t, "旧正文", func(string) string { return actualBody })
+			rc, stdout, stderr := runCLI("", tc.args...)
+			if rc != 0 {
+				t.Fatalf("rc=%d, want 0\nstdout=%s\nstderr=%s", rc, stdout, stderr)
+			}
+			if !strings.Contains(stdout, `"normalizedFields":["content"]`) {
+				t.Fatalf("expected normalizedFields=[content], got %s", stdout)
+			}
+		})
+	}
 
 	t.Run("issue update", func(t *testing.T) {
 		var mutated atomic.Bool

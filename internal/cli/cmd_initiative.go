@@ -395,9 +395,9 @@ type InitiativeUpdateCmd struct {
 	ClearColor      bool     `name:"clear-color" help:"Clear color."`
 	Icon            string   `name:"icon" help:"Icon name."`
 	ClearIcon       bool     `name:"clear-icon" help:"Clear icon."`
-	Owner           string   `name:"owner" help:"Owner user email, name, or UUID."`
+	Owner           string   `name:"owner" help:"Owner user email, name, UUID, or 'self'."`
 	ClearOwner      bool     `name:"clear-owner" help:"Clear owner."`
-	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
+	IfMatch         []string `name:"if-match" help:"Opaque observed-value token: field=token (e.g. description=v2:..., content=v2:...; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
 	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
@@ -425,6 +425,9 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	hasIcon := rt.flagSet("icon")
 	hasOwner := rt.flagSet("owner")
 
+	if hasName && strings.TrimSpace(c.Name) == "" {
+		return clierr.Validation("`--name` must not be empty.", "")
+	}
 	if (hasTarget && c.ClearTargetDate) || (hasColor && c.ClearColor) || (hasIcon && c.ClearIcon) || (hasOwner && c.ClearOwner) {
 		return clierr.Validation("Cannot combine a field flag with its matching `--clear-*` flag.", "")
 	}
@@ -474,6 +477,9 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	if wantCont && newCont == "" {
+		return clierr.Validation("Initiative `content` cannot be empty.", "Linear does not support clearing initiative `content` to empty.")
+	}
 	baseDoc, err := loadBaseFile(rt, c.BaseFile)
 	if err != nil {
 		return err
@@ -505,6 +511,9 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		edited, _, err := readTextInput(rt, "content", false, "", false, "", true, strPtrVal(snap.Content))
 		if err != nil {
 			return err
+		}
+		if edited == "" {
+			return clierr.Validation("Initiative `content` cannot be empty.", "Linear does not support clearing initiative `content` to empty.")
 		}
 		newCont = edited
 		wantCont = true
@@ -586,6 +595,9 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
+		}
+		if rep == "" {
+			return clierr.Validation("Initiative `content` cannot be empty.", "Linear does not support clearing initiative `content` to empty.")
 		}
 		newCont = rep
 		wantCont = true

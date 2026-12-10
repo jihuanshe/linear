@@ -198,3 +198,61 @@ func TestDocumentCreateRequiresParentAndClearProjectRemoved(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentUpdateEmptyTitleAndEmptyContentValidation(t *testing.T) {
+	const docID = "50000000-0000-4000-8000-000000000001"
+	var reqs, muts atomic.Int32
+	curContent := "whole body"
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		reqs.Add(1)
+		switch {
+		case strings.Contains(req.Query, "documentUpdate"):
+			muts.Add(1)
+			inp := req.Variables["input"].(map[string]any)
+			if v, ok := inp["content"].(string); ok {
+				if strings.TrimSpace(v) == "" {
+					curContent = ""
+				} else {
+					curContent = v
+				}
+			}
+			_, _ = w.Write([]byte(`{"data":{"documentUpdate":{"success":true,"document":{"id":"` + docID + `","slugId":"d1","title":"Doc"}}}}`))
+		case strings.Contains(req.Query, "DocumentCommentAnchors"):
+			_, _ = w.Write([]byte(`{"data":{"document":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		default:
+			cb, _ := json.Marshal(curContent)
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"document":{"id":"` + docID + `","slugId":"d1","title":"Doc","content":` + string(cb) + `}}}`))
+		}
+	})
+
+	emptyFile := writeTemp(t, "empty.md", "")
+	for _, args := range [][]string{
+		{"document", "update", docID, "--title", "", "--json"},
+		{"document", "update", docID, "--title", "   \t ", "--json"},
+		{"document", "update", docID, "--body", "", "--unprotected", "--json"},
+		{"document", "update", docID, "--body-file", emptyFile, "--unprotected", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || reqs.Load() != 0 {
+			t.Fatalf("%v: expected offline exit 2 with 0 requests, got rc=%d reqs=%d out=%s", args, rc, reqs.Load(), out)
+		}
+		if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+			t.Fatalf("%v: unexpected error envelope: %s", args, out)
+		}
+	}
+
+	// --replace-old removing the entire content is rejected before any mutation.
+	rc, out, _ := runCLI("", "document", "update", docID, "--replace-old", "whole body", "--replace-new", "", "--unprotected", "--json")
+	if rc != 2 || muts.Load() != 0 {
+		t.Fatalf("replace to empty: expected exit 2 with 0 mutations, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
+	}
+	if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+		t.Fatalf("replace to empty: unexpected error envelope: %s", out)
+	}
+
+	// Whitespace-only content is accepted by Linear (normalizes to "") and succeeds.
+	rc, out, errOut := runCLI("", "document", "update", docID, "--body", "   ", "--unprotected", "--json")
+	if rc != 0 || muts.Load() != 1 {
+		t.Fatalf("whitespace body: expected exit 0 with 1 mutation, got rc=%d muts=%d out=%s err=%s", rc, muts.Load(), out, errOut)
+	}
+}

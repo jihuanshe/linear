@@ -84,36 +84,50 @@ func unescapeCommonMark(s string) string {
 }
 
 type mdNode struct {
-	kind     string
-	value    string
-	url      string
-	title    string
-	lang     string
-	level    int
-	ordered  bool
-	start    int
-	checked  *bool
-	cols     int
-	children []*mdNode
+	kind          string
+	value         string
+	url           string
+	title         string
+	lang          string
+	level         int
+	ordered       bool
+	start         int
+	checked       *bool
+	cols          int
+	emailAutolink bool
+	usedDef       bool
+	children      []*mdNode
 }
 
-func (n *mdNode) propsEqual(other *mdNode) bool {
-	if n.kind != other.kind ||
-		n.value != other.value ||
-		n.url != other.url ||
-		n.title != other.title ||
-		n.lang != other.lang ||
-		n.level != other.level ||
-		n.ordered != other.ordered ||
-		n.start != other.start ||
-		n.cols != other.cols {
+func nodePropsMatch(written, actual *mdNode) bool {
+	if written.kind != actual.kind ||
+		written.value != actual.value ||
+		written.lang != actual.lang ||
+		written.level != actual.level ||
+		written.ordered != actual.ordered ||
+		written.start != actual.start ||
+		written.cols != actual.cols {
 		return false
 	}
-	if (n.checked == nil) != (other.checked == nil) {
+	if (written.checked == nil) != (actual.checked == nil) {
 		return false
 	}
-	if n.checked != nil && *n.checked != *other.checked {
+	if written.checked != nil && *written.checked != *actual.checked {
 		return false
+	}
+	if written.kind == "link" && written.emailAutolink && !actual.emailAutolink {
+		if actual.url != "mailto:"+written.url {
+			return false
+		}
+	} else {
+		if written.emailAutolink != actual.emailAutolink || written.url != actual.url {
+			return false
+		}
+	}
+	if written.title != actual.title {
+		if !(written.kind == "link" && written.title != "" && actual.title == "") {
+			return false
+		}
 	}
 	return true
 }
@@ -161,10 +175,40 @@ func normalizeInput(s string) string {
 	return s
 }
 
-func convertChildren(n ast.Node, src []byte) []*mdNode {
+type astConverter struct {
+	src         []byte
+	usedRefs    map[string]bool
+	seenUsedDef map[string]bool
+}
+
+func collectUsedRefs(doc ast.Node) map[string]bool {
+	var used map[string]bool
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		var ref *ast.ReferenceLink
+		switch node := n.(type) {
+		case *ast.Link:
+			ref = node.Reference
+		case *ast.Image:
+			ref = node.Reference
+		}
+		if ref != nil {
+			if used == nil {
+				used = map[string]bool{}
+			}
+			used[util.ToLinkReference(ref.Value)] = true
+		}
+		return ast.WalkContinue, nil
+	})
+	return used
+}
+
+func (c *astConverter) convertChildren(n ast.Node) []*mdNode {
 	var out []*mdNode
-	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
-		out = append(out, convertNode(c, src)...)
+	for child := n.FirstChild(); child != nil; child = child.NextSibling() {
+		out = append(out, c.convertNode(child)...)
 	}
 	return mergeAdjacentText(out)
 }
@@ -212,17 +256,18 @@ func collectPlainText(n ast.Node, src []byte) string {
 	return b.String()
 }
 
-func convertNode(n ast.Node, src []byte) []*mdNode {
+func (c *astConverter) convertNode(n ast.Node) []*mdNode {
+	src := c.src
 	switch node := n.(type) {
 	case *ast.Document:
-		return []*mdNode{{kind: "root", children: convertChildren(node, src)}}
+		return []*mdNode{{kind: "root", children: c.convertChildren(node)}}
 	case *ast.Heading:
-		return []*mdNode{{kind: "heading", level: node.Level, children: convertChildren(node, src)}}
+		return []*mdNode{{kind: "heading", level: node.Level, children: c.convertChildren(node)}}
 	case *ast.Paragraph, *ast.TextBlock:
-		children := convertChildren(node, src)
+		children := c.convertChildren(node)
 		return []*mdNode{{kind: "paragraph", children: children}}
 	case *ast.Blockquote:
-		return []*mdNode{{kind: "blockquote", children: convertChildren(node, src)}}
+		return []*mdNode{{kind: "blockquote", children: c.convertChildren(node)}}
 	case *ast.ThematicBreak:
 		return []*mdNode{{kind: "thematicBreak"}}
 	case *ast.CodeBlock:
@@ -239,7 +284,7 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 		// Tight and loose lists compare alike: Linear inserts a blank line
 		// before a blockquote nested in an item, loosening the whole list.
 		// Item structure still has to match.
-		items := convertChildren(node, src)
+		items := c.convertChildren(node)
 		start := 0
 		if node.IsOrdered() {
 			start = node.Start
@@ -251,7 +296,7 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 			children: items,
 		}}
 	case *ast.ListItem:
-		children := convertChildren(node, src)
+		children := c.convertChildren(node)
 		var checked *bool
 		// goldmark attaches TaskCheckBox as the first inline child of the item's
 		// first paragraph/textblock. Hoist it to listItem.checked to match mdast.
@@ -273,24 +318,24 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 		v := node.IsChecked
 		return []*mdNode{{kind: "taskCheckBox", checked: &v}}
 	case *extast.Table:
-		rows := convertChildren(node, src)
+		rows := c.convertChildren(node)
 		// Linear drops column alignment on save; preserve column count only.
 		cols := len(node.Alignments)
 		return []*mdNode{{kind: "table", cols: cols, children: rows}}
 	case *extast.TableHeader:
-		return []*mdNode{{kind: "tableRow", level: 1, children: convertChildren(node, src)}}
+		return []*mdNode{{kind: "tableRow", level: 1, children: c.convertChildren(node)}}
 	case *extast.TableRow:
-		return []*mdNode{{kind: "tableRow", level: 0, children: convertChildren(node, src)}}
+		return []*mdNode{{kind: "tableRow", level: 0, children: c.convertChildren(node)}}
 	case *extast.TableCell:
-		return []*mdNode{{kind: "tableCell", children: convertChildren(node, src)}}
+		return []*mdNode{{kind: "tableCell", children: c.convertChildren(node)}}
 	case *extast.Strikethrough:
-		return []*mdNode{{kind: "delete", children: convertChildren(node, src)}}
+		return []*mdNode{{kind: "delete", children: c.convertChildren(node)}}
 	case *ast.Emphasis:
 		kind := "emphasis"
 		if node.Level == 2 {
 			kind = "strong"
 		}
-		return []*mdNode{{kind: kind, children: convertChildren(node, src)}}
+		return []*mdNode{{kind: kind, children: c.convertChildren(node)}}
 	case *ast.CodeSpan:
 		return []*mdNode{{kind: "inlineCode", value: collectPlainText(node, src)}}
 	case *ast.Link:
@@ -298,22 +343,33 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 			kind:     "link",
 			url:      encodeNonAscii(unescapeCommonMark(string(node.Destination))),
 			title:    unescapeCommonMark(string(node.Title)),
-			children: convertChildren(node, src),
+			children: c.convertChildren(node),
 		}}
 	case *ast.LinkReferenceDefinition:
+		refKey := util.ToLinkReference(node.Label)
+		used := false
+		if c.usedRefs[refKey] && !c.seenUsedDef[refKey] {
+			if c.seenUsedDef == nil {
+				c.seenUsedDef = map[string]bool{}
+			}
+			c.seenUsedDef[refKey] = true
+			used = true
+		}
 		return []*mdNode{{
-			kind:  "definition",
-			value: strings.ToLower(string(node.Label)),
-			url:   encodeNonAscii(unescapeCommonMark(string(node.Destination))),
-			title: unescapeCommonMark(string(node.Title)),
+			kind:    "definition",
+			value:   refKey,
+			url:     encodeNonAscii(unescapeCommonMark(string(node.Destination))),
+			title:   unescapeCommonMark(string(node.Title)),
+			usedDef: used,
 		}}
 	case *ast.AutoLink:
 		rawURL := string(node.URL(src))
 		label := string(node.Label(src))
 		return []*mdNode{{
-			kind:     "link",
-			url:      encodeNonAscii(rawURL),
-			children: []*mdNode{{kind: "text", value: label}},
+			kind:          "link",
+			emailAutolink: node.AutoLinkType == ast.AutoLinkEmail,
+			url:           encodeNonAscii(rawURL),
+			children:      []*mdNode{{kind: "text", value: label}},
 		}}
 	case *ast.Image:
 		return []*mdNode{{
@@ -357,7 +413,7 @@ func convertNode(n ast.Node, src []byte) []*mdNode {
 		}
 		return []*mdNode{{kind: "text", value: v}}
 	default:
-		return []*mdNode{{kind: node.Kind().String(), children: convertChildren(node, src)}}
+		return []*mdNode{{kind: node.Kind().String(), children: c.convertChildren(node)}}
 	}
 }
 
@@ -381,16 +437,16 @@ func normalizeTree(node *mdNode) {
 	}
 }
 
-func liftCodeOutOfStrong(node *mdNode) {
+func liftCodeOutOfEmphasis(node *mdNode) {
 	if len(node.children) == 0 {
 		return
 	}
 	for _, child := range node.children {
-		liftCodeOutOfStrong(child)
+		liftCodeOutOfEmphasis(child)
 	}
 	var out []*mdNode
 	for _, child := range node.children {
-		if child.kind != "strong" || !hasInlineCode(child.children) {
+		if (child.kind != "strong" && child.kind != "emphasis") || !hasInlineCode(child.children) {
 			out = append(out, child)
 			continue
 		}
@@ -477,9 +533,13 @@ func trimTrailingSpace(run []*mdNode) string {
 func parseComparable(markdown string) *mdNode {
 	src := []byte(normalizeInput(markdown))
 	doc := parser.Parse(text.NewReader(src))
-	root := convertNode(doc, src)[0]
+	conv := astConverter{
+		src:      src,
+		usedRefs: collectUsedRefs(doc),
+	}
+	root := conv.convertNode(doc)[0]
 	normalizeTree(root)
-	liftCodeOutOfStrong(root)
+	liftCodeOutOfEmphasis(root)
 	return root
 }
 
@@ -662,7 +722,7 @@ func sameNode(written, actual *mdNode) bool {
 	if written.kind == "paragraph" && actual.kind == "htmlBlock" {
 		return paragraphMatchesHTMLBlock(written, actual.value)
 	}
-	if !written.propsEqual(actual) {
+	if !nodePropsMatch(written, actual) {
 		return false
 	}
 	w := tokenize(written.children)
@@ -695,6 +755,10 @@ func sameNode(written, actual *mdNode) bool {
 			j++
 			continue
 		}
+		if !left.isChar && left.node.kind == "definition" && left.node.usedDef {
+			i++
+			continue
+		}
 		if right.node.kind == "rawHTML" {
 			if n, ok := matchWrittenText(w, i, right.node.value); ok {
 				i += n
@@ -714,17 +778,23 @@ func sameNode(written, actual *mdNode) bool {
 		i += n
 		j++
 	}
+	for i < len(w) && !w[i].isChar && w[i].node.kind == "definition" && w[i].node.usedDef {
+		i++
+	}
 	return i == len(w) && j == len(a)
 }
 
 // Compare checks how read-back actual Markdown matches the written Markdown.
 // The comparison is directional: bare domains and Linear resource URLs
-// auto-linked by Linear in actual may match bare text in written, profile URLs
-// (bare or linked) in written may match an @handle mention in actual,
-// backslash hard line breaks in written may match plain newlines in actual,
-// and decoded HTML entities in written may match raw HTML in actual, while
-// reverse rewrites and explicit links dropped in actual are reported as
-// Different.
+// auto-linked by Linear in actual may match bare text in written, email
+// autolinks (<addr>) in written may match [addr](mailto:addr) in actual,
+// reference link definitions consumed by links/images in written may be
+// inlined in actual, link title attributes in written may be stripped in
+// actual, profile URLs (bare or linked) in written may match an @handle
+// mention in actual, backslash hard line breaks in written may match plain
+// newlines in actual, and decoded HTML entities in written may match raw HTML
+// in actual, while reverse rewrites and explicit links dropped in actual are
+// reported as Different.
 func Compare(written, actual string) Result {
 	if written == actual {
 		return Exact

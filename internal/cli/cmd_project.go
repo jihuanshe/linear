@@ -144,7 +144,7 @@ var projectIncludeAllowed = []string{"teams", "updates", "issues", "labels", "mi
 
 type ProjectGetCmd struct {
 	ID      string `arg:"" help:"Project UUID, slug, or URL."`
-	Include string `name:"include" help:"Comma-separated connections: teams,updates,issues,labels,milestones,documents."`
+	Include string `name:"include" help:"Comma-separated connections: teams,updates (JSON: projectUpdates),issues,labels,milestones (JSON: projectMilestones),documents."`
 	Full    bool   `name:"full" help:"Include all optional sub-connections."`
 	Web     bool   `name:"web" help:"Open project URL in browser (skips content fetch)."`
 }
@@ -575,7 +575,10 @@ func resolveProjectLabelIDs(ctx context.Context, client *graphql.Client, refs []
 			}
 		}
 		if len(hits) == 0 {
-			return nil, clierr.NotFound(fmt.Sprintf("Project label %q not found.", ref), "")
+			return nil, clierr.NotFound(
+				fmt.Sprintf("Project label %q not found.", ref),
+				"Project labels are separate from issue labels (`linear label list` lists issue labels only).",
+			)
 		}
 		if len(hits) > 1 {
 			return nil, clierr.New(clierr.AmbiguousError, fmt.Sprintf("Project label %q matched multiple labels.", ref), "Pass an explicit label UUID.")
@@ -600,7 +603,7 @@ type ProjectUpdateCmd struct {
 	TargetDate      string   `name:"target-date" help:"Planned target date (YYYY-MM-DD)."`
 	ClearTargetDate bool     `name:"clear-target-date" help:"Clear target date."`
 	Status          string   `name:"status" help:"Project status name or UUID."`
-	Lead            string   `name:"lead" help:"Lead user email, name, or UUID."`
+	Lead            string   `name:"lead" help:"Lead user email, name, UUID, or 'self'."`
 	ClearLead       bool     `name:"clear-lead" help:"Clear project lead."`
 	Team            []string `name:"team" help:"Replace full team set (protected; repeatable)."`
 	AddTeam         []string `name:"add-team" help:"Add team(s) incrementally (repeatable)."`
@@ -608,7 +611,7 @@ type ProjectUpdateCmd struct {
 	Label           []string `name:"label" help:"Replace full project label set (protected; repeatable)."`
 	AddLabel        []string `name:"add-label" help:"Add project label(s) incrementally (repeatable)."`
 	RemoveLabel     []string `name:"remove-label" help:"Remove project label(s) incrementally (repeatable)."`
-	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
+	IfMatch         []string `name:"if-match" help:"Opaque observed-value token: field=token (e.g. description=v2:..., content=v2:...; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
 	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
@@ -636,6 +639,33 @@ const projectRemoveLabelMutation = `mutation ProjectRemoveLabel($id: String!, $l
   }
 }`
 
+func checkAddRemoveOverlap(kind, addFlag, remFlag string, adds, rems []string) error {
+	if len(adds) == 0 || len(rems) == 0 {
+		return nil
+	}
+	rmSet := make(map[string]struct{}, len(rems))
+	for _, r := range rems {
+		k := strings.ToLower(strings.TrimSpace(r))
+		if k != "" {
+			rmSet[k] = struct{}{}
+		}
+	}
+	for _, a := range adds {
+		trimmed := strings.TrimSpace(a)
+		k := strings.ToLower(trimmed)
+		if k == "" {
+			continue
+		}
+		if _, overlap := rmSet[k]; overlap {
+			return clierr.Validation(
+				fmt.Sprintf("%s %q cannot be both added and removed in the same update.", kind, trimmed),
+				fmt.Sprintf("Remove the overlapping %s from `%s` or `%s`.", strings.ToLower(kind), addFlag, remFlag),
+			)
+		}
+	}
+	return nil
+}
+
 func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	hasName := rt.flagSet("name")
 	hasDesc := rt.flagSet("description")
@@ -655,6 +685,9 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	hasAddLabel := len(c.AddLabel) > 0
 	hasRemLabel := len(c.RemoveLabel) > 0
 
+	if hasName && strings.TrimSpace(c.Name) == "" {
+		return clierr.Validation("`--name` must not be empty.", "")
+	}
 	if hasStart && c.ClearStartDate {
 		return clierr.Validation("Cannot combine `--start-date` and `--clear-start-date`.", "")
 	}
@@ -671,14 +704,38 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			return err
 		}
 	}
+	if hasStart && hasTarget && c.StartDate > c.TargetDate {
+		return clierr.Validation(
+			fmt.Sprintf("Project `--start-date` (%s) must not be after `--target-date` (%s).", c.StartDate, c.TargetDate),
+			"Provide a start date on or before the target date.",
+		)
+	}
 	if hasLead && c.ClearLead {
 		return clierr.Validation("Cannot combine `--lead` and `--clear-lead`.", "")
 	}
 	if hasTeam && (hasAddTeam || hasRemTeam) {
 		return clierr.Validation("Cannot combine `--team` with `--add-team` or `--remove-team`.", "")
 	}
+	if hasTeam {
+		nonEmpty := false
+		for _, t := range c.Team {
+			if strings.TrimSpace(t) != "" {
+				nonEmpty = true
+				break
+			}
+		}
+		if !nonEmpty {
+			return clierr.Validation("A project must belong to at least one team.", "Pass at least one team key, name, or UUID to `--team`.")
+		}
+	}
+	if err := checkAddRemoveOverlap("Team", "--add-team", "--remove-team", c.AddTeam, c.RemoveTeam); err != nil {
+		return err
+	}
 	if hasLabel && (hasAddLabel || hasRemLabel) {
 		return clierr.Validation("Cannot combine `--label` with `--add-label` or `--remove-label`.", "")
+	}
+	if err := checkAddRemoveOverlap("Project label", "--add-label", "--remove-label", c.AddLabel, c.RemoveLabel); err != nil {
+		return err
 	}
 	if err := checkReplacePair(hasRepOld, hasRepNew, c.ReplaceOld, hasCont, hasContFile, c.Edit); err != nil {
 		return err
@@ -708,6 +765,9 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	newCont, wantCont, err := readTextInput(rt, "content", hasCont, c.Content, hasContFile, c.ContentFile, false, "")
 	if err != nil {
 		return err
+	}
+	if wantCont && newCont == "" {
+		return clierr.Validation("Project `content` cannot be empty.", "Linear does not support clearing project `content` to empty.")
 	}
 	baseDoc, err := loadBaseFile(rt, c.BaseFile)
 	if err != nil {
@@ -743,6 +803,9 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		edited, _, err := readTextInput(rt, "content", false, "", false, "", true, strPtrVal(snap.Content))
 		if err != nil {
 			return err
+		}
+		if edited == "" {
+			return clierr.Validation("Project `content` cannot be empty.", "Linear does not support clearing project `content` to empty.")
 		}
 		newCont = edited
 		wantCont = true
@@ -812,6 +875,12 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		}
 		didSideStep = true
 	}
+	if err := checkAddRemoveOverlap("Team", "--add-team", "--remove-team", addTeamIDs, remTeamIDs); err != nil {
+		return err
+	}
+	if err := checkAddRemoveOverlap("Project label", "--add-label", "--remove-label", addLabelIDs, remLabelIDs); err != nil {
+		return err
+	}
 
 	// Final narrow read whenever lookups or external editor ran.
 	if didSideStep {
@@ -821,6 +890,26 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		}
 		if err := checkArchivedWritable("project", snap.ArchivedAt, snap.Trashed); err != nil {
 			return err
+		}
+	}
+	if hasStart || hasTarget {
+		effStart := strPtrVal(snap.Start)
+		if hasStart {
+			effStart = c.StartDate
+		} else if c.ClearStartDate {
+			effStart = ""
+		}
+		effTarget := strPtrVal(snap.Target)
+		if hasTarget {
+			effTarget = c.TargetDate
+		} else if c.ClearTargetDate {
+			effTarget = ""
+		}
+		if effStart != "" && effTarget != "" && effStart > effTarget {
+			return clierr.Validation(
+				fmt.Sprintf("Effective project `startDate` (%s) must not be after `targetDate` (%s).", effStart, effTarget),
+				"Update both dates together or clear the conflicting date.",
+			)
 		}
 	}
 	if len(expectMap) > 0 || len(expectBaseFields) > 0 {
@@ -883,6 +972,9 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
+		}
+		if rep == "" {
+			return clierr.Validation("Project `content` cannot be empty.", "Linear does not support clearing project `content` to empty.")
 		}
 		newCont = rep
 		wantCont = true
@@ -997,6 +1089,9 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 			}
 		} else {
 			wantTeams = applyIDSetDelta(snap.TeamIDs, addTeamIDs, remTeamIDs)
+		}
+		if len(wantTeams) == 0 {
+			return clierr.Validation("A project must belong to at least one team.", "Keep at least one team on the project or pass `--add-team` with another team.")
 		}
 		if !types.SetEqual(snap.TeamIDs, wantTeams) {
 			input["teamIds"] = wantTeams
