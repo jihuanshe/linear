@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,5 +68,45 @@ func TestSubConnectionNullContinuationFails(t *testing.T) {
 	rc, out, _ := runCLI("", "initiative", "get", "init-1", "--include", "projects", "--json")
 	if rc != 1 || !strings.Contains(out, `"GraphQLError"`) {
 		t.Fatalf("null continuation root: rc=%d stdout=%s, want GraphQLError exit 1", rc, out)
+	}
+}
+
+func TestReplaceOldHonorsExplicitIfMatchAcrossDomains(t *testing.T) {
+	var muts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body.Query, "mutation ") {
+			muts.Add(1)
+			w.WriteHeader(500)
+			return
+		}
+		switch {
+		case strings.Contains(body.Query, "ProjectSnap"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"project":{"id":"p1","slugId":"p1","name":"P","description":"","content":"hello world appended"}}}`))
+		case strings.Contains(body.Query, "InitiativeSnap"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"initiative":{"id":"i1","slugId":"i1","name":"I","status":"Active","description":"","content":"hello world appended"}}}`))
+		case strings.Contains(body.Query, "DocumentCommentAnchors"):
+			_, _ = w.Write([]byte(`{"data":{"document":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"document":{"id":"d1","slugId":"d1","title":"D","content":"hello world appended"}}}`))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	for _, domain := range []string{"project", "initiative", "document"} {
+		var out, errBuf bytes.Buffer
+		rc := Run([]string{domain, "update", "id1", "--replace-old", "hello", "--replace-new", "HI", "--if-match", "content=v2:stale", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+		if rc != 6 {
+			t.Errorf("%s --replace-old with stale --if-match: rc=%d, want 6; stdout=%s", domain, rc, out.String())
+		}
+	}
+	if muts.Load() != 0 {
+		t.Fatalf("expected 0 mutations, got %d", muts.Load())
 	}
 }
