@@ -25,7 +25,15 @@ import {
   type VariableValues,
   visit,
 } from "graphql"
-import { encodeHex } from "@std/encoding/hex"
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http"
+import type { AddressInfo } from "node:net"
 import { type Context, fieldResolver, typeResolver } from "./resolve.ts"
 import { rootValue } from "./root.ts"
 import { LinearError } from "./errors.ts"
@@ -39,8 +47,9 @@ export const OAUTH_CLIENT_SECRET = "fake-client-secret"
 let schemaCache: GraphQLSchema | undefined
 export function linearSchema(): GraphQLSchema {
   schemaCache ??= buildSchema(
-    Deno.readTextFileSync(
+    readFileSync(
       new URL("../../graphql/schema.graphql", import.meta.url),
+      "utf8",
     ),
   )
   return schemaCache
@@ -133,7 +142,8 @@ export class FakeLinear {
   #seen = new Map<FaultRule, number>()
   /** The data just before the latest mutation, for `stale` reads. */
   #beforeMutation?: Store
-  #server?: Deno.HttpServer
+  #server?: Server
+  #port?: number
   #stalls = new Set<ReadableStreamDefaultController<Uint8Array>>()
   /** Responses withheld by upload stalls, released when the fake stops. */
   #pending = new Set<() => void>()
@@ -142,7 +152,10 @@ export class FakeLinear {
   #oauthRevoked = 0
   #activeTokens = new Set<string>([BEARER_TOKEN])
 
-  constructor(readonly store: Store) {
+  readonly store: Store
+
+  constructor(store: Store) {
+    this.store = store
     for (const row of store.all("OAuthToken")) {
       if (typeof row.token === "string" && row.revoked !== true) {
         this.#activeTokens.add(row.token)
@@ -170,21 +183,24 @@ export class FakeLinear {
   }
 
   get endpoint(): string {
-    const addr = this.#server?.addr as Deno.NetAddr
-    return `http://127.0.0.1:${addr.port}/graphql`
+    return `http://127.0.0.1:${this.#port}/graphql`
   }
 
-  start(): void {
-    this.#server = Deno.serve(
-      {
-        hostname: "127.0.0.1",
-        port: 0,
-        onListen: () => {},
-        // Injected connection drops surface here; they are intended.
-        onError: () => new Response(null, { status: 500 }),
-      },
-      (request) => this.#handle(request),
-    )
+  async start(): Promise<void> {
+    const server = createServer((req, res) => {
+      void serve(server, req, res, (request) => this.#handle(request))
+    })
+    // Never close an idle keep-alive connection on a timer.
+    server.keepAliveTimeout = 0
+    this.#server = server
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject)
+        this.#port = (server.address() as AddressInfo).port
+        resolve()
+      })
+    })
   }
 
   async stop(): Promise<void> {
@@ -194,7 +210,13 @@ export class FakeLinear {
         controller.error(new Error("stopped"))
       } catch { /* already closed */ }
     }
-    await this.#server?.shutdown()
+    const server = this.#server
+    if (server == null || !server.listening) return
+    // Let in-flight responses finish, then close every connection.
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve())
+      server.closeIdleConnections()
+    })
   }
 
   /** Every HTTP request received, including ones rejected before GraphQL. */
@@ -476,7 +498,7 @@ export class FakeLinear {
         selectedList,
         variables,
         authScheme,
-        new Response(stream, {
+        streamed(stream, {
           status: 200,
           headers: { "content-type": "application/json" },
         }),
@@ -511,8 +533,7 @@ export class FakeLinear {
     if (fault?.action === "patch" && fault.seed != null) {
       this.store.patch(fault.seed)
     }
-    // Deno.serve cannot cut a connection before its status line, so a dropped
-    // upload response cannot be modeled; refuse rather than pretend.
+    // A dropped upload response is not modeled; refuse rather than pretend.
     if (fault?.action === "drop-before" || fault?.action === "drop-after") {
       throw new Error(`fake: ${fault.action} is not supported for uploads`)
     }
@@ -526,7 +547,7 @@ export class FakeLinear {
     upload.receivedContentType = request.headers.get("content-type")
     upload.receivedSize = body.byteLength
     upload.sentAuthorization = request.headers.has("authorization")
-    upload.sha256 = encodeHex(await crypto.subtle.digest("SHA-256", body))
+    upload.sha256 = createHash("sha256").update(body).digest("hex")
     upload.text = new TextDecoder("utf-8", { fatal: false }).decode(body)
     if (fault?.action === "patch-after" && fault.seed != null) {
       this.store.patch(fault.seed)
@@ -739,10 +760,85 @@ function dropped(): Response {
   const stream = new ReadableStream<Uint8Array>({
     start: (controller) => controller.error(new Error("connection dropped")),
   })
-  return new Response(stream, {
+  return streamed(stream, {
     status: 200,
     headers: { "content-type": "application/json" },
   })
+}
+
+/** Responses sent as they are produced: chunked, headers first. */
+const streamedResponses = new WeakSet<Response>()
+
+function streamed(
+  stream: ReadableStream<Uint8Array>,
+  init: ResponseInit,
+): Response {
+  const response = new Response(stream, init)
+  streamedResponses.add(response)
+  return response
+}
+
+/**
+ * Bridge node:http to the fetch-style handler. On the wire, a complete body goes out with content-length; a streamed body sends its
+ * headers at once, then chunks, and an error in the stream cuts the
+ * connection. A handler that throws answers 500 with an empty body.
+ */
+async function serve(
+  server: Server,
+  req: IncomingMessage,
+  res: ServerResponse,
+  handle: (request: Request) => Promise<Response>,
+): Promise<void> {
+  let response: Response
+  try {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk as Buffer)
+    const headers = new Headers()
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      headers.append(req.rawHeaders[i], req.rawHeaders[i + 1])
+    }
+    const hasBody = req.method !== "GET" && req.method !== "HEAD"
+    response = await handle(
+      new Request(
+        new URL(req.url ?? "/", `http://127.0.0.1:${req.socket.localPort}`),
+        {
+          method: req.method,
+          headers,
+          body: hasBody ? Buffer.concat(chunks) : undefined,
+        },
+      ),
+    )
+  } catch {
+    // Injected connection drops surface here; they are intended.
+    if (!res.headersSent) res.writeHead(500, { "content-length": "0" })
+    res.end()
+    return
+  }
+  const headers: Record<string, string> = {}
+  response.headers.forEach((value, name) => {
+    headers[name] = value
+  })
+  // While stopping, a response that finishes closes its connection.
+  if (!server.listening) headers.connection = "close"
+  if (response.body == null || !streamedResponses.has(response)) {
+    const body = Buffer.from(await response.arrayBuffer())
+    headers["content-length"] = String(body.byteLength)
+    res.writeHead(response.status, headers)
+    res.end(body)
+    return
+  }
+  res.writeHead(response.status, headers)
+  res.flushHeaders()
+  try {
+    for await (const chunk of response.body) {
+      await new Promise<void>((resolve, reject) =>
+        res.write(chunk, (error) => error == null ? resolve() : reject(error))
+      )
+    }
+    res.end()
+  } catch {
+    res.socket?.destroy()
+  }
 }
 
 function json(

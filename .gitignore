@@ -3,6 +3,9 @@
 /outputs/
 /.amp/in/artifacts/
 
+# conformance runner 与 harness 测试的 npm 依赖（由 package-lock.json 固定）
+/node_modules/
+
 # 本地 CLI 配置
 .config/linear.toml
 

@@ -1,4 +1,8 @@
-import { assert, assertEquals } from "@std/assert"
+import assert from "node:assert/strict"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
 import {
   API_KEY,
   BEARER_TOKEN,
@@ -11,7 +15,7 @@ import { parseCase } from "../runner/case.ts"
 import { runCase } from "../runner/run.ts"
 
 const world = JSON.parse(
-  await Deno.readTextFile(new URL("../world.json", import.meta.url)),
+  await readFile(new URL("../world.json", import.meta.url), "utf8"),
 ) as Seed
 
 async function gql(
@@ -28,20 +32,24 @@ async function gql(
     },
     body: JSON.stringify({ query, variables }),
   })
-  return { status: res.status, headers: res.headers, body: await res.json() }
+  return {
+    status: res.status,
+    headers: res.headers,
+    body: await res.json() as any,
+  }
 }
 
-Deno.test("fake-linear reports GAP for unimplemented id-taking mutations", async () => {
+test("fake-linear reports GAP for unimplemented id-taking mutations", async () => {
   const fake = new FakeLinear(new Store(world))
-  fake.start()
+  await fake.start()
   try {
     const res = await gql(
       fake.endpoint,
       `mutation ($id: String!) { projectDelete(id: $id) { success } }`,
       { id: "00000000-0000-4000-8000-000000000001" },
     )
-    assertEquals(res.status, 500)
-    assertEquals(fake.gaps, [
+    assert.deepEqual(res.status, 500)
+    assert.deepEqual(fake.gaps, [
       "fake: root field Mutation.projectDelete is not implemented",
     ])
   } finally {
@@ -49,7 +57,7 @@ Deno.test("fake-linear reports GAP for unimplemented id-taking mutations", async
   }
 })
 
-Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreate and documentUpdate", async () => {
+test("fake-linear implements projectUpdate, initiativeUpdate, documentCreate and documentUpdate", async () => {
   const store = new Store(world, {
     ProjectStatus: [
       {
@@ -87,7 +95,7 @@ Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreat
     ],
   })
   const fake = new FakeLinear(store)
-  fake.start()
+  await fake.start()
   try {
     // Reject >255 char project description without mutating state.
     const tooLong = await gql(
@@ -100,9 +108,9 @@ Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreat
         input: { name: "Changed", description: "x".repeat(256) },
       },
     )
-    assertEquals(tooLong.status, 200)
-    assert(tooLong.body.errors?.length === 1)
-    assertEquals(
+    assert.deepEqual(tooLong.status, 200)
+    assert.ok(tooLong.body.errors?.length === 1)
+    assert.deepEqual(
       store.find("Project", "12000000-0000-4000-8000-000000000001")?.name,
       "Alpha",
     )
@@ -142,10 +150,10 @@ Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreat
         },
       },
     )
-    assertEquals(pUp.body.errors, undefined)
-    assertEquals(pUp.body.data.projectUpdate.project.name, "Alpha v2")
-    assertEquals(pUp.body.data.projectUpdate.project.teams.nodes.length, 2)
-    assertEquals(
+    assert.deepEqual(pUp.body.errors, undefined)
+    assert.deepEqual(pUp.body.data.projectUpdate.project.name, "Alpha v2")
+    assert.deepEqual(pUp.body.data.projectUpdate.project.teams.nodes.length, 2)
+    assert.deepEqual(
       pUp.body.data.projectUpdate.project.labels.nodes[0].name,
       "Core",
     )
@@ -169,9 +177,12 @@ Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreat
         },
       },
     )
-    assertEquals(iUp.body.errors, undefined)
-    assertEquals(iUp.body.data.initiativeUpdate.initiative.name, "Roadmap 2027")
-    assertEquals(
+    assert.deepEqual(iUp.body.errors, undefined)
+    assert.deepEqual(
+      iUp.body.data.initiativeUpdate.initiative.name,
+      "Roadmap 2027",
+    )
+    assert.deepEqual(
       iUp.body.data.initiativeUpdate.initiative.organization.urlKey,
       "kadoraba",
     )
@@ -190,7 +201,7 @@ Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreat
         },
       },
     )
-    assert(dBad.body.errors?.length === 1)
+    assert.ok(dBad.body.errors?.length === 1)
 
     const dCreate = await gql(
       fake.endpoint,
@@ -208,7 +219,7 @@ Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreat
         },
       },
     )
-    assertEquals(dCreate.body.errors, undefined)
+    assert.deepEqual(dCreate.body.errors, undefined)
     const docId = dCreate.body.data.documentCreate.document.id
     const contentId =
       dCreate.body.data.documentCreate.document.documentContentId
@@ -227,7 +238,7 @@ Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreat
         },
       },
     )
-    assertEquals(cRes.body.errors, undefined)
+    assert.deepEqual(cRes.body.errors, undefined)
 
     const dUp = await gql(
       fake.endpoint,
@@ -239,20 +250,20 @@ Deno.test("fake-linear implements projectUpdate, initiativeUpdate, documentCreat
       }`,
       { id: docId, input: { title: "Spec v2", content: "Updated body" } },
     )
-    assertEquals(dUp.body.errors, undefined)
-    assertEquals(dUp.body.data.documentUpdate.document.title, "Spec v2")
-    assertEquals(dUp.body.data.documentUpdate.document.comments.nodes, [
+    assert.deepEqual(dUp.body.errors, undefined)
+    assert.deepEqual(dUp.body.data.documentUpdate.document.title, "Spec v2")
+    assert.deepEqual(dUp.body.data.documentUpdate.document.comments.nodes, [
       { body: "Inline", quotedText: "Anchor target" },
     ])
-    assertEquals(fake.gaps, [])
+    assert.deepEqual(fake.gaps, [])
   } finally {
     await fake.stop()
   }
 })
 
-Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth, partial complexity and request logs", async () => {
+test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth, partial complexity and request logs", async () => {
   const fake = new FakeLinear(new Store(world))
-  fake.start()
+  await fake.start()
   const origin = new URL(fake.endpoint).origin
   try {
     // rateLimitStatus returns identifier so CLI redaction tests can catch leaks.
@@ -260,8 +271,8 @@ Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth
       fake.endpoint,
       `query { rateLimitStatus { identifier kind limits { type allowedAmount remainingAmount } } }`,
     )
-    assertEquals(rl.body.data.rateLimitStatus.identifier, API_KEY)
-    assertEquals(rl.body.data.rateLimitStatus.limits.length, 2)
+    assert.deepEqual(rl.body.data.rateLimitStatus.identifier, API_KEY)
+    assert.deepEqual(rl.body.data.rateLimitStatus.limits.length, 2)
 
     // Static Bearer token works.
     const bearerRes = await gql(
@@ -270,9 +281,9 @@ Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth
       {},
       `Bearer ${BEARER_TOKEN}`,
     )
-    assertEquals(bearerRes.status, 200)
-    assertEquals(fake.requests.at(-1)?.authScheme, "bearer")
-    assertEquals(fake.requests.at(-1)?.selected, ["id", "viewer"])
+    assert.deepEqual(bearerRes.status, 200)
+    assert.deepEqual(fake.requests.at(-1)?.authScheme, "bearer")
+    assert.deepEqual(fake.requests.at(-1)?.selected, ["id", "viewer"])
 
     // OAuth client_credentials issue -> use -> revoke -> rejected 401.
     const badClient = await fetch(`${origin}/oauth/token`, {
@@ -284,7 +295,7 @@ Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth
         client_secret: "wrong",
       }),
     })
-    assertEquals(badClient.status, 401)
+    assert.deepEqual(badClient.status, 401)
     await badClient.text()
 
     const tokRes = await fetch(`${origin}/oauth/token`, {
@@ -297,9 +308,9 @@ Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth
         scope: "read,write",
       }),
     })
-    assertEquals(tokRes.status, 200)
-    const tokJson = await tokRes.json()
-    assertEquals(fake.oauthSummary(), { issued: 1, revoked: 0, active: 1 })
+    assert.deepEqual(tokRes.status, 200)
+    const tokJson = await tokRes.json() as { access_token: string }
+    assert.deepEqual(fake.oauthSummary(), { issued: 1, revoked: 0, active: 1 })
 
     const okWithOAuth = await gql(
       fake.endpoint,
@@ -307,16 +318,16 @@ Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth
       {},
       `Bearer ${tokJson.access_token}`,
     )
-    assertEquals(okWithOAuth.status, 200)
+    assert.deepEqual(okWithOAuth.status, 200)
 
     const revRes = await fetch(`${origin}/oauth/revoke`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ token: tokJson.access_token }),
     })
-    assertEquals(revRes.status, 200)
+    assert.deepEqual(revRes.status, 200)
     await revRes.text()
-    assertEquals(fake.oauthSummary(), { issued: 1, revoked: 1, active: 0 })
+    assert.deepEqual(fake.oauthSummary(), { issued: 1, revoked: 1, active: 0 })
 
     const afterRevoke = await gql(
       fake.endpoint,
@@ -324,7 +335,7 @@ Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth
       {},
       `Bearer ${tokJson.access_token}`,
     )
-    assertEquals(afterRevoke.status, 401)
+    assert.deepEqual(afterRevoke.status, 401)
 
     // Partial complexity fault keeps partial data alongside error.
     fake.faults = [{
@@ -340,13 +351,13 @@ Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth
       fake.endpoint,
       `query { viewer { id } organization { urlKey } }`,
     )
-    assertEquals(partial.status, 200)
-    assertEquals(
+    assert.deepEqual(partial.status, 200)
+    assert.deepEqual(
       partial.body.data.viewer.id,
       "0b000000-0000-4000-8000-000000000001",
     )
-    assertEquals(partial.body.data.organization, null)
-    assertEquals(partial.body.errors[0].message, "Query too complex")
+    assert.deepEqual(partial.body.data.organization, null)
+    assert.deepEqual(partial.body.errors[0].message, "Query too complex")
 
     // HTTP 429 fault with Retry-After header.
     fake.faults = [{
@@ -359,17 +370,17 @@ Deno.test("fake-linear supports rateLimitStatus, OAuth token/revoke, Bearer auth
       },
     }]
     const limited = await gql(fake.endpoint, `query { viewer { id } }`)
-    assertEquals(limited.status, 429)
-    assertEquals(limited.headers.get("retry-after"), "2")
+    assert.deepEqual(limited.status, 429)
+    assert.deepEqual(limited.headers.get("retry-after"), "2")
   } finally {
     await fake.stop()
   }
 })
 
-Deno.test("conformance runner supports !KEY unset, stdout.jsonl, request-count, requests.json and oauth.json", async () => {
-  const tmp = await Deno.makeTempDir({ prefix: "linear-runner-probe-" })
+test("conformance runner supports !KEY unset, stdout.jsonl, request-count, requests.json and oauth.json", async () => {
+  const tmp = await mkdtemp(join(tmpdir(), "linear-runner-probe-"))
   const stub = `${tmp}/stub.sh`
-  await Deno.writeTextFile(
+  await writeFile(
     stub,
     `#!/usr/bin/env bash
 set -euo pipefail
@@ -417,8 +428,8 @@ linear stub-batch
       update: false,
       timeoutMs: 10_000,
     })
-    assertEquals(res.status, "pass", res.messages.join("\n"))
+    assert.deepEqual(res.status, "pass", res.messages.join("\n"))
   } finally {
-    await Deno.remove(tmp, { recursive: true })
+    await rm(tmp, { recursive: true })
   }
 })

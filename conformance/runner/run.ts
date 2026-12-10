@@ -6,11 +6,21 @@
  * credential, and offline-only assertions (state, mutation counts, request
  * counts) are skipped.
  */
-import { join } from "@std/path"
-import { decodeBase64 } from "@std/encoding/base64"
+import { spawn } from "node:child_process"
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { API_KEY, FakeLinear, type FaultRule } from "../fake-linear/server.ts"
 import { type Seed, Store, WORLD_NOW } from "../fake-linear/store.ts"
 import { type Case, formatTxtar, type Section, type Step } from "./case.ts"
+import { collect, exitCode } from "./process.ts"
 import { executeTty, ttySupported } from "./tty.ts"
 import {
   lineDiff,
@@ -48,6 +58,11 @@ interface Output {
 
 const decoder = new TextDecoder()
 
+/** The operating system name, as reported when a step cannot run on it. */
+function platformName(): string {
+  return process.platform === "win32" ? "windows" : process.platform
+}
+
 async function execute(
   options: RunOptions,
   argv: string[],
@@ -56,30 +71,24 @@ async function execute(
   stdin: string | Uint8Array | undefined,
 ): Promise<Output> {
   const signal = AbortSignal.timeout(options.timeoutMs)
-  const child = new Deno.Command(options.binary, {
-    args: argv,
+  const child = spawn(options.binary, argv, {
     cwd,
     env,
-    clearEnv: true,
-    stdin: "piped",
-    stdout: "piped",
-    stderr: "piped",
+    stdio: ["pipe", "pipe", "pipe"],
     signal,
-  }).spawn()
-  const writer = child.stdin.getWriter()
-  try {
-    if (stdin != null) {
-      await writer.write(
-        typeof stdin === "string" ? new TextEncoder().encode(stdin) : stdin,
-      )
-    }
-  } catch { /* the executable may exit without reading stdin */ }
-  await writer.close().catch(() => {})
-  const output = await child.output()
+  })
+  // The executable may exit without reading stdin.
+  child.stdin.on("error", () => {})
+  child.stdin.end(stdin)
+  const [code, stdout, stderr] = await Promise.all([
+    exitCode(child),
+    collect(child.stdout),
+    collect(child.stderr),
+  ])
   return {
-    code: output.code,
-    stdout: decoder.decode(output.stdout),
-    stderr: decoder.decode(output.stderr),
+    code,
+    stdout: decoder.decode(stdout),
+    stderr: decoder.decode(stderr),
     timedOut: signal.aborted,
   }
 }
@@ -276,7 +285,7 @@ function childEnv(
   vars: Vars,
 ): Record<string, string> {
   const env: Record<string, string> = {
-    PATH: Deno.env.get("PATH") ?? "/usr/bin:/bin",
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: join(home, ".config"),
@@ -339,18 +348,18 @@ export async function runCase(
     return result("skip", [])
   }
 
-  const root = await Deno.makeTempDir({ prefix: "linear-conformance-" })
+  const root = await mkdtemp(join(tmpdir(), "linear-conformance-"))
   const home = join(root, "home")
   const work = join(root, "work")
-  await Deno.mkdir(join(home, "tmp"), { recursive: true })
-  await Deno.mkdir(work)
+  await mkdir(join(home, "tmp"), { recursive: true })
+  await mkdir(work)
 
   let fake: FakeLinear | undefined
   if (options.live == null) {
     const store = new Store(options.world)
     if (testCase.seed != null) store.seed(JSON.parse(testCase.seed))
     fake = new FakeLinear(store)
-    fake.start()
+    await fake.start()
   }
 
   const vars: Vars = {
@@ -374,24 +383,24 @@ export async function runCase(
       label = `step ${index + 1} (${step.command})`
       for (const [path, content] of Object.entries(step.files)) {
         const target = join(work, substitute(path, vars))
-        await Deno.mkdir(join(target, ".."), { recursive: true })
-        await Deno.writeTextFile(target, substitute(content, vars))
+        await mkdir(join(target, ".."), { recursive: true })
+        await writeFile(target, substitute(content, vars))
       }
       for (const [path, base64] of Object.entries(step.binaryFiles)) {
         const target = join(work, substitute(path, vars))
-        await Deno.mkdir(join(target, ".."), { recursive: true })
-        await Deno.writeFile(target, decodeBase64(base64))
+        await mkdir(join(target, ".."), { recursive: true })
+        await writeFile(target, Uint8Array.fromBase64(base64))
       }
       for (const path of step.executables) {
-        await Deno.chmod(join(work, substitute(path, vars)), 0o755)
+        await chmod(join(work, substitute(path, vars)), 0o755)
       }
       for (const [path, patch] of Object.entries(step.patches)) {
         const target = join(work, substitute(path, vars))
         const patched = applyPatch(
-          JSON.parse(await Deno.readTextFile(target)),
+          JSON.parse(await readFile(target, "utf8")),
           JSON.parse(substitute(patch, vars)),
         )
-        await Deno.writeTextFile(
+        await writeFile(
           target,
           JSON.stringify(patched, null, 2) + "\n",
         )
@@ -420,7 +429,7 @@ export async function runCase(
       if (step.tty != null) {
         if (!ttySupported()) {
           return result("skip", [
-            `${label}: no pseudo-terminal on ${Deno.build.os}`,
+            `${label}: no pseudo-terminal on ${platformName()}`,
           ])
         }
         const tty = await executeTty(
@@ -445,14 +454,14 @@ export async function runCase(
           env,
           work,
           step.stdinBytes != null
-            ? decodeBase64(step.stdinBytes)
+            ? Uint8Array.fromBase64(step.stdinBytes)
             : step.stdin == null
             ? undefined
             : substitute(step.stdin, vars),
         )
       }
       if (step.redirect != null) {
-        await Deno.writeTextFile(
+        await writeFile(
           join(work, substitute(step.redirect, vars)),
           output.stdout,
         )
@@ -554,7 +563,7 @@ export async function runCase(
         const path = join(work, substitute(section.arg ?? "", vars))
         let content: string
         try {
-          content = await Deno.readTextFile(path)
+          content = await readFile(path, "utf8")
         } catch {
           block(`file ${section.arg} does not exist`)
           continue
@@ -630,7 +639,7 @@ export async function runCase(
       }
     } finally {
       await fake?.stop()
-      await Deno.remove(root, { recursive: true }).catch(() => {})
+      await rm(root, { recursive: true }).catch(() => {})
     }
   }
 
@@ -648,7 +657,7 @@ export async function runCase(
         !(name in options.vars || name === "WORK" || name === "HOME")
       )
       : null
-    await Deno.writeTextFile(
+    await writeFile(
       testCase.path,
       rewrite(testCase, updates, vars, names),
     )

@@ -2,8 +2,8 @@ min_version = "2026.10.6"
 
 [tools]
 go = "1.27.4"
-deno = "2.9.7"
 node = "26.11.1"
+dprint = "0.66.2"
 "npm:markdownlint-cli2" = "0.23.3"
 "github:huacnlee/autocorrect" = "2.16.3"
 prek = "0.5.5"
@@ -15,6 +15,67 @@ lockfile = true
 lockfile_platforms = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64"]
 exec_auto_install = false
 task.run_auto_install = false
+
+[tasks.dev]
+description = "Run the CLI from source"
+run = "go run ./cmd/linear"
+
+[tasks.install]
+description = "Install the CLI from source into ~/.local/bin"
+run = 'CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$HOME/.local/bin/linear" ./cmd/linear'
+
+[tasks.sync-graphql-schema]
+description = "Refresh graphql/schema.graphql from the live Linear API"
+run = "go run ./cmd/linear schema --live --unauthenticated -o graphql/schema.graphql"
+
+[tasks.check-types]
+description = "Type-check the conformance runner, fake Linear and TypeScript tests (needs npm ci)"
+run = "node_modules/.bin/tsc --noEmit -p tsconfig.json"
+
+[tasks."conformance:build"]
+description = "Compile the CLI for conformance runs"
+run = 'mkdir -p outputs/conformance && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o outputs/conformance/linear ./cmd/linear'
+
+[tasks.conformance]
+description = "Run the conformance cases (pass --binary; needs npm ci)"
+run = "node conformance/runner/main.ts"
+
+[tasks."lint:markdown"]
+description = "Check Markdown structure"
+run = 'markdownlint-cli2 "**/*.md" ".agents/**/*.md"'
+
+[tasks."lint:copy"]
+description = "Check CJK typography in Markdown"
+run = "prek run autocorrect --all-files"
+
+[tasks."test:harness"]
+description = "Test fake Linear, the conformance runner and toolchain pins (needs npm ci)"
+env = { TZ = "UTC" }
+run = "node --test --test-concurrency=1 conformance/fake-linear/server_test.ts test/conformance/*.test.ts test/toolchain-version.test.ts"
+
+[tasks."test:go"]
+description = "Run Go race tests"
+env = { TZ = "UTC" }
+run = "go test -race ./..."
+
+[tasks.verify-source]
+description = "Run every source check"
+run = [
+  "go vet ./...",
+  "go test -race ./...",
+  "dprint check",
+  "prek validate-config prek.toml",
+  "mise run lint:markdown",
+  "mise run lint:copy",
+  "mise run check-types",
+  "mise run test:harness",
+  "mise run test:contract:check",
+]
+
+[tasks.verify-release]
+description = "Run every source check with machine-clean output"
+env = { NO_COLOR = "1" }
+run = "mise run verify-source"
 
 [tasks."hooks:install"]
 description = "Install the repository's pre-commit checks"

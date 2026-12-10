@@ -1,5 +1,22 @@
-import { assert, assertEquals, assertMatch } from "@std/assert"
-import { join } from "@std/path"
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
+import {
+  appendFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
 
 const installer = new URL("../install.sh", import.meta.url).pathname
 const minimum = "0.0.1794558300-g5800a29"
@@ -9,6 +26,41 @@ const origin = "https://github.com/jihuanshe/linear/releases"
 const pathLine =
   'export PATH="$HOME/.local/bin:$PATH" # jihuanshe/linear install.sh'
 const decoder = new TextDecoder()
+
+interface Output {
+  code: number | null
+  stdout: Buffer
+  stderr: Buffer
+}
+
+/** Run a command to completion; without `env` it inherits this process's. */
+function output(
+  command: string,
+  args: string[],
+  options: { cwd?: string; env?: Record<string, string> } = {},
+): Promise<Output> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      ...options,
+      stdio: ["inherit", "pipe", "pipe"],
+    })
+    const stdout: Buffer[] = []
+    const stderr: Buffer[] = []
+    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk))
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk))
+    child.on("error", reject)
+    child.on("close", (code) =>
+      resolve({
+        code,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr),
+      }))
+  })
+}
+
+function sha256(bytes: Uint8Array | string): string {
+  return createHash("sha256").update(bytes).digest("hex")
+}
 
 function success(version = minimum) {
   return `Linear CLI installed version=${version} retries=0 elapsed=<seconds>s\n`
@@ -26,11 +78,11 @@ function warning(stage: string, curl = "0", retries = 0) {
 }
 
 async function executable(path: string, source: string) {
-  await Deno.writeTextFile(path, `#!/bin/bash\n${source}\n`, { mode: 0o755 })
+  await writeFile(path, `#!/bin/bash\n${source}\n`, { mode: 0o755 })
 }
 
 async function fixture() {
-  const root = await Deno.makeTempDir({ prefix: "linear-install-" })
+  const root = await mkdtemp(join(tmpdir(), "linear-install-"))
   const home = join(root, "home")
   const mocks = join(root, "mocks")
   const assets = join(root, "assets")
@@ -38,19 +90,19 @@ async function fixture() {
   for (
     const directory of [home, mocks, assets, repo, join(home, ".local/bin")]
   ) {
-    await Deno.mkdir(directory, { recursive: true })
+    await mkdir(directory, { recursive: true })
   }
   const binary = join(home, ".local/bin/linear")
   await executable(binary, "echo old-linear")
   const profile = join(home, ".bash_profile")
   const oldBin = join(home, "old-shims")
-  await Deno.mkdir(oldBin)
+  await mkdir(oldBin)
   await executable(join(oldBin, "linear"), "echo shadow-linear")
-  await Deno.writeTextFile(
+  await writeFile(
     join(home, ".env"),
     `export PATH="${oldBin}:${mocks}:/usr/bin:/bin"\n`,
   )
-  await Deno.writeTextFile(
+  await writeFile(
     profile,
     `${pathLine}\n. "$HOME/.env"\n`,
   )
@@ -113,7 +165,7 @@ fi`,
     join(mocks, "uname"),
     'case "$1" in -s) echo "${TEST_OS:-Linux}";; -m) echo "${TEST_ARCH:-x86_64}";; esac',
   )
-  const old = await Deno.readFile(binary)
+  const old = await readFile(binary)
   const env = {
     HOME: home,
     PATH: `${mocks}:/usr/bin:/bin`,
@@ -124,15 +176,16 @@ fi`,
   }
   async function release(tag = minimum, version = tag, name = archive) {
     await executable(join(assets, "linear"), `echo 'linear ${version}'`)
-    const tar = await new Deno.Command("tar", {
-      args: ["-cJf", join(assets, name), "-C", assets, "linear"],
-    }).output()
-    assertEquals(tar.code, 0, decoder.decode(tar.stderr))
-    const bytes = await Deno.readFile(join(assets, name))
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
-    const digest = Array.from(hash, (v) => v.toString(16).padStart(2, "0"))
-      .join("")
-    await Deno.writeTextFile(
+    const tar = await output("tar", [
+      "-cJf",
+      join(assets, name),
+      "-C",
+      assets,
+      "linear",
+    ])
+    assert.equal(tar.code, 0, decoder.decode(tar.stderr))
+    const digest = sha256(await readFile(join(assets, name)))
+    await writeFile(
       join(assets, `${name}.sha256`),
       `${digest}  ${name}\n`,
     )
@@ -142,20 +195,18 @@ fi`,
     args: string[] = [],
     script = installer,
   ) {
-    const result = await new Deno.Command("/bin/bash", {
-      args: [script, ...args],
+    const result = await output("/bin/bash", [script, ...args], {
       cwd: repo,
-      clearEnv: true,
       env: { ...env, ...extra },
-    }).output()
-    assertEquals(decoder.decode(result.stdout), "")
-    assertEquals(await exists(join(root, "forbidden")), false)
+    })
+    assert.deepEqual(decoder.decode(result.stdout), "")
+    assert.deepEqual(await exists(join(root, "forbidden")), false)
     const stderr = decoder.decode(result.stderr)
-    assert(!stderr.includes("TEST_SECRET"), stderr)
+    assert.ok(!stderr.includes("TEST_SECRET"), stderr)
     if (script === installer) {
       const timing = stderr.match(/ retries=(\d+) elapsed=(\d+)s/)
-      assert(timing)
-      assert(Number(timing[2]) >= Number(timing[1]), stderr)
+      assert.ok(timing)
+      assert.ok(Number(timing[2]) >= Number(timing[1]), stderr)
     }
     return {
       code: result.code,
@@ -179,56 +230,53 @@ fi`,
     release,
     run,
     async cleanup() {
-      await Deno.remove(root, { recursive: true })
+      await rm(root, { recursive: true })
     },
   }
 }
 
 async function exists(path: string) {
   try {
-    await Deno.lstat(path)
+    await lstat(path)
     return true
   } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return false
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
     throw error
   }
 }
 
-Deno.test("installer pins each latest, replaces atomically and repairs login PATH", async () => {
+test("installer pins each latest, replaces atomically and repairs login PATH", async () => {
   const f = await fixture()
   try {
-    assertEquals(await f.run(), { code: 0, stderr: success() })
+    assert.deepEqual(await f.run(), { code: 0, stderr: success() })
     await f.release(next)
     // A later orb initialization resets PATH after the previously managed line.
-    await Deno.writeTextFile(f.profile, '. "$HOME/.env"\n', {
-      append: true,
-    })
-    assertEquals(await f.run({ TEST_TAG: next }), {
+    await appendFile(f.profile, '. "$HOME/.env"\n')
+    assert.deepEqual(await f.run({ TEST_TAG: next }), {
       code: 0,
       stderr: success(next),
     })
-    const profile = await Deno.readTextFile(f.profile)
-    assertEquals(profile.split(pathLine).length, 2)
-    assert(profile.endsWith(`${pathLine}\n`))
+    const profile = await readFile(f.profile, "utf8")
+    assert.deepEqual(profile.split(pathLine).length, 2)
+    assert.ok(profile.endsWith(`${pathLine}\n`))
     for (const cwd of [f.repo, f.home]) {
-      const result = await new Deno.Command("/bin/bash", {
-        args: ["-lc", "command -v linear; linear --version"],
-        cwd,
-        clearEnv: true,
-        env: { HOME: f.home, PATH: "/usr/bin:/bin" },
-      }).output()
-      assertEquals(result.code, 0, decoder.decode(result.stderr))
-      assertEquals(
+      const result = await output(
+        "/bin/bash",
+        ["-lc", "command -v linear; linear --version"],
+        { cwd, env: { HOME: f.home, PATH: "/usr/bin:/bin" } },
+      )
+      assert.deepEqual(result.code, 0, decoder.decode(result.stderr))
+      assert.deepEqual(
         decoder.decode(result.stdout),
         `${f.binary}\nlinear ${next}\n`,
       )
     }
-    const requests = (await Deno.readTextFile(join(f.root, "requests")))
+    const requests = (await readFile(join(f.root, "requests"), "utf8"))
       .trim().split("\n")
-    assertEquals(requests.length, 6)
+    assert.deepEqual(requests.length, 6)
     for (const [index, tag] of [minimum, next].entries()) {
       for (const line of requests.slice(index * 3, index * 3 + 3)) {
-        assertMatch(line, /^-q /)
+        assert.match(line, /^-q /)
         for (
           const option of [
             "--proto =https",
@@ -236,16 +284,16 @@ Deno.test("installer pins each latest, replaces atomically and repairs login PAT
             "--connect-timeout 10",
             "--max-time 120",
           ]
-        ) assert(line.includes(option), line)
-        assert(!/Authorization|--user|--netrc|--config/.test(line))
+        ) assert.ok(line.includes(option), line)
+        assert.ok(!/Authorization|--user|--netrc|--config/.test(line))
       }
-      assert(requests[index * 3].endsWith(`${origin}/latest`))
-      assert(
+      assert.ok(requests[index * 3].endsWith(`${origin}/latest`))
+      assert.ok(
         requests[index * 3 + 1].endsWith(
           `${origin}/download/${tag}/${archive}`,
         ),
       )
-      assert(
+      assert.ok(
         requests[index * 3 + 2].endsWith(
           `${origin}/download/${tag}/${archive}.sha256`,
         ),
@@ -256,7 +304,7 @@ Deno.test("installer pins each latest, replaces atomically and repairs login PAT
   }
 })
 
-Deno.test("installer refuses failed stages, keeps the old file and emits one warning", async (t) => {
+test("installer refuses failed stages, keeps the old file and emits one warning", async (t) => {
   const failures = {
     latest: "latest",
     redirect: "latest",
@@ -280,49 +328,39 @@ Deno.test("installer refuses failed stages, keeps the old file and emits one war
     login: "login",
   }
   for (const [failure, stage] of Object.entries(failures)) {
-    await t.step(failure, async () => {
+    await t.test(failure, async () => {
       const f = await fixture()
       try {
         const env: Record<string, string> = { FAILURE: failure }
         const checksum = join(f.assets, `${archive}.sha256`)
         if (failure === "redirect") env.REDIRECT = "https://example.org/tag/x"
         if (failure === "unsupported") env.TEST_ARCH = "s390x"
-        if (failure === "empty") await Deno.writeTextFile(checksum, "")
+        if (failure === "empty") await writeFile(checksum, "")
         if (failure === "malformed") {
-          await Deno.writeTextFile(checksum, `abc  ${archive}\n`)
+          await writeFile(checksum, `abc  ${archive}\n`)
         }
         if (failure === "nul-checksum" || failure === "blank-line") {
-          const text = await Deno.readTextFile(checksum)
-          await Deno.writeTextFile(
+          const text = await readFile(checksum, "utf8")
+          await writeFile(
             checksum,
             failure === "nul-checksum" ? `\0${text}` : `${text}\n`,
           )
         }
         if (failure === "wrong-name") {
-          const text = await Deno.readTextFile(checksum)
-          await Deno.writeTextFile(checksum, text.replace(archive, "other"))
+          const text = await readFile(checksum, "utf8")
+          await writeFile(checksum, text.replace(archive, "other"))
         }
         if (failure === "multiple-checksums") {
-          const text = await Deno.readTextFile(checksum)
-          await Deno.writeTextFile(checksum, text + text)
+          const text = await readFile(checksum, "utf8")
+          await writeFile(checksum, text + text)
         }
         if (failure === "mismatch") {
-          await Deno.writeTextFile(checksum, `${"0".repeat(64)}  ${archive}\n`)
+          await writeFile(checksum, `${"0".repeat(64)}  ${archive}\n`)
         }
         if (failure === "unpack") {
           // Valid checksum for a file that is not a tar archive.
-          await Deno.writeTextFile(join(f.assets, archive), "broken")
-          const hash = new Uint8Array(
-            await crypto.subtle.digest(
-              "SHA-256",
-              new TextEncoder().encode("broken"),
-            ),
-          )
-          const digest = Array.from(
-            hash,
-            (v) => v.toString(16).padStart(2, "0"),
-          ).join("")
-          await Deno.writeTextFile(checksum, `${digest}  ${archive}\n`)
+          await writeFile(join(f.assets, archive), "broken")
+          await writeFile(checksum, `${sha256("broken")}  ${archive}\n`)
         }
         if (failure === "version") await f.release(minimum, next)
         if (failure === "below-minimum") {
@@ -346,15 +384,13 @@ Deno.test("installer refuses failed stages, keeps the old file and emits one war
           )
         }
         if (failure === "login") {
-          await Deno.writeTextFile(f.profile, "linear() { echo shadow; }\n", {
-            append: true,
-          })
+          await appendFile(f.profile, "linear() { echo shadow; }\n")
         }
-        const profileBefore = await Deno.readTextFile(f.profile)
+        const profileBefore = await readFile(f.profile, "utf8")
         for (const strict of [false, true]) {
           const result = await f.run(env, strict ? ["--strict"] : [])
-          assertEquals(result.code, strict ? 1 : 0)
-          assertEquals(
+          assert.deepEqual(result.code, strict ? 1 : 0)
+          assert.deepEqual(
             result.stderr,
             warning(
               stage,
@@ -368,11 +404,10 @@ Deno.test("installer refuses failed stages, keeps the old file and emits one war
               ["latest", "timeout"].includes(failure) ? 2 : 0,
             ),
           )
-          assertEquals(await Deno.readFile(f.binary), f.old)
-          assertEquals(await Deno.readTextFile(f.profile), profileBefore)
-          assertEquals(
-            (await Array.fromAsync(Deno.readDir(join(f.home, ".local/bin"))))
-              .map((entry) => entry.name),
+          assert.deepEqual(await readFile(f.binary), f.old)
+          assert.deepEqual(await readFile(f.profile, "utf8"), profileBefore)
+          assert.deepEqual(
+            await readdir(join(f.home, ".local/bin")),
             ["linear"],
           )
         }
@@ -383,16 +418,15 @@ Deno.test("installer refuses failed stages, keeps the old file and emits one war
   }
 })
 
-Deno.test("overlapping installers cannot overwrite a completed installation", async () => {
+test("overlapping installers cannot overwrite a completed installation", async () => {
   const f = await fixture()
-  let first: Deno.ChildProcess | undefined
-  let result: Promise<Deno.CommandOutput> | undefined
+  let result: Promise<Output> | undefined
   let released = false
   const gate = join(f.root, "gate")
   const entered = join(f.root, "entered")
   try {
-    const fifo = await new Deno.Command("mkfifo", { args: [gate] }).output()
-    assertEquals(fifo.code, 0)
+    const fifo = await output("mkfifo", [gate])
+    assert.equal(fifo.code, 0)
     await executable(
       join(f.mocks, "mv"),
       `if [[ "\${PAUSE-}" == 1 && "$2" == */linear && "\${!#}" == "$HOME/.local/bin/linear" ]]; then
@@ -403,82 +437,77 @@ else
   exec /bin/mv "$@"
 fi`,
     )
-    first = new Deno.Command("/bin/bash", {
-      args: [installer, "--strict"],
+    result = output("/bin/bash", [installer, "--strict"], {
       cwd: f.repo,
-      clearEnv: true,
       env: { ...f.env, PAUSE: "1" },
-      stdout: "piped",
-      stderr: "piped",
-    }).spawn()
-    result = first.output()
+    })
     for (let attempt = 0; attempt < 200 && !await exists(entered); attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
-    assert(await exists(entered), "first installer did not reach publication")
+    assert.ok(
+      await exists(entered),
+      "first installer did not reach publication",
+    )
     await f.release(next)
-    const profileDuringFirst = await Deno.readTextFile(f.profile)
-    assertEquals(await f.run({ TEST_TAG: next }), {
+    const profileDuringFirst = await readFile(f.profile, "utf8")
+    assert.deepEqual(await f.run({ TEST_TAG: next }), {
       code: 0,
       stderr: warning("lock"),
     })
-    assertEquals(await Deno.readTextFile(f.profile), profileDuringFirst)
-    await Deno.writeTextFile(gate, "continue\n")
+    assert.deepEqual(await readFile(f.profile, "utf8"), profileDuringFirst)
+    await writeFile(gate, "continue\n")
     released = true
     const completed = await result
-    assertEquals(completed.code, 0, decoder.decode(completed.stderr))
-    assertEquals(decoder.decode(completed.stdout), "")
-    assertEquals(await f.run({ TEST_TAG: next }), {
+    assert.deepEqual(completed.code, 0, decoder.decode(completed.stderr))
+    assert.deepEqual(decoder.decode(completed.stdout), "")
+    assert.deepEqual(await f.run({ TEST_TAG: next }), {
       code: 0,
       stderr: success(next),
     })
-    const version = await new Deno.Command(f.binary, { args: ["--version"] })
-      .output()
-    assertEquals(decoder.decode(version.stdout), `linear ${next}\n`)
+    const version = await output(f.binary, ["--version"])
+    assert.deepEqual(decoder.decode(version.stdout), `linear ${next}\n`)
   } finally {
-    if (first != null && !released && await exists(entered)) {
-      await Deno.writeTextFile(gate, "continue\n")
+    if (result != null && !released && await exists(entered)) {
+      await writeFile(gate, "continue\n")
     }
     if (result != null) await result
     await f.cleanup()
   }
 })
 
-Deno.test("installer preserves profile symlinks and rolls back a previous symlink", async () => {
+test("installer preserves profile symlinks and rolls back a previous symlink", async () => {
   const f = await fixture()
   try {
     const dotfile = join(f.home, "dotfile")
-    await Deno.rename(f.profile, dotfile)
-    await Deno.symlink("dotfile", f.profile)
+    await rename(f.profile, dotfile)
+    await symlink("dotfile", f.profile)
     const previous = join(f.home, "previous-linear")
-    await Deno.rename(f.binary, previous)
-    await Deno.symlink(previous, f.binary)
-    await Deno.writeTextFile(dotfile, "linear() { echo shadow; }\n", {
-      append: true,
-    })
-    assertEquals(
+    await rename(f.binary, previous)
+    await symlink(previous, f.binary)
+    await appendFile(dotfile, "linear() { echo shadow; }\n")
+    assert.deepEqual(
       (await f.run()).stderr,
       warning("login"),
     )
-    assertEquals(await Deno.readLink(f.binary), previous)
-    assertEquals(await Deno.readFile(previous), f.old)
-    assertEquals(await Deno.readLink(f.profile), "dotfile")
-    await Deno.writeTextFile(dotfile, '. "$HOME/.env"\n')
-    assertEquals(await f.run(), { code: 0, stderr: success() })
-    assertEquals(await Deno.readFile(previous), f.old)
-    assertEquals(await Deno.readLink(f.profile), "dotfile")
+    assert.deepEqual(await readlink(f.binary), previous)
+    assert.deepEqual(await readFile(previous), f.old)
+    assert.deepEqual(await readlink(f.profile), "dotfile")
+    await writeFile(dotfile, '. "$HOME/.env"\n')
+    assert.deepEqual(await f.run(), { code: 0, stderr: success() })
+    assert.deepEqual(await readFile(previous), f.old)
+    assert.deepEqual(await readlink(f.profile), "dotfile")
   } finally {
     await f.cleanup()
   }
 })
 
-Deno.test("signals during either rename restore login and binary with one warning", async (t) => {
+test("signals during either rename restore login and binary with one warning", async (t) => {
   for (const signal of ["HUP", "INT", "TERM"]) {
     for (const destination of ["profile", "binary"] as const) {
-      await t.step(`${signal} ${destination}`, async () => {
+      await t.test(`${signal} ${destination}`, async () => {
         const f = await fixture()
         try {
-          const before = await Deno.readTextFile(f.profile)
+          const before = await readFile(f.profile, "utf8")
           await executable(
             join(f.mocks, "mv"),
             `/bin/mv "$@" || exit 1
@@ -487,7 +516,7 @@ if [[ "\${!#}" == "$INTERRUPT_DEST" && ( "$2" == */next || "$2" == */linear ) ]]
 fi`,
           )
           for (const strict of [false, true]) {
-            assertEquals(
+            assert.deepEqual(
               await f.run({
                 INTERRUPT_DEST: destination === "profile"
                   ? f.profile
@@ -499,9 +528,9 @@ fi`,
                 stderr: warning(destination === "profile" ? "path" : "publish"),
               },
             )
-            assertEquals(await Deno.readTextFile(f.profile), before)
-            assertEquals(await Deno.readFile(f.binary), f.old)
-            assertEquals(
+            assert.deepEqual(await readFile(f.profile, "utf8"), before)
+            assert.deepEqual(await readFile(f.binary), f.old)
+            assert.deepEqual(
               await exists(join(f.home, ".local/bin/.linear-install.lock")),
               false,
             )
@@ -514,12 +543,12 @@ fi`,
   }
 })
 
-Deno.test("installer removes a failed first installation after login rejection", async () => {
+test("installer removes a failed first installation after login rejection", async () => {
   const f = await fixture()
   try {
-    await Deno.remove(f.binary)
-    await Deno.remove(f.profile)
-    assertEquals(
+    await rm(f.binary)
+    await rm(f.profile)
+    assert.deepEqual(
       await f.run({ "BASH_FUNC_linear%%": "() { echo shadow; }" }, [
         "--strict",
       ]),
@@ -528,36 +557,37 @@ Deno.test("installer removes a failed first installation after login rejection",
         stderr: warning("login"),
       },
     )
-    assertEquals(await exists(f.binary), false)
-    assertEquals(await exists(f.profile), false)
+    assert.deepEqual(await exists(f.binary), false)
+    assert.deepEqual(await exists(f.profile), false)
   } finally {
     await f.cleanup()
   }
 })
 
-Deno.test("documented setup snippet contains download and installer failures", async () => {
+test("documented setup snippet contains download and installer failures", async () => {
   const f = await fixture()
   try {
-    const docs = await Deno.readTextFile(
+    const docs = await readFile(
       new URL("../docs/setup.md", import.meta.url),
+      "utf8",
     )
     const source = docs.split("### Orb setup")[1].match(
       /```bash\n([\s\S]*?)\n```/,
     )?.[1]
-    assert(source)
-    await Deno.writeTextFile(
+    assert.ok(source)
+    await writeFile(
       join(f.mocks, "mktemp"),
       `#!/bin/bash\n[[ "\${FAILURE-}" != tmpdir ]] || exit 1\nexec /usr/bin/mktemp "$@"\n`,
       { mode: 0o755 },
     )
     // Only the snippet's downloaded installer refuses removal.
-    await Deno.writeTextFile(
+    await writeFile(
       join(f.mocks, "rm"),
       `#!/bin/bash\nif [[ "\${FAILURE-}" == cleanup ]] && cmp -s "\${!#}" "$TEST_INSTALLER"; then exit 1; fi\nexec /bin/rm "$@"\n`,
       { mode: 0o755 },
     )
     const wrapper = join(f.root, "wrapper.sh")
-    await Deno.writeTextFile(
+    await writeFile(
       wrapper,
       `set -euo pipefail\n${source}\necho continued >&2\n`,
     )
@@ -577,27 +607,19 @@ Deno.test("documented setup snippet contains download and installer failures", a
       await f.release()
       const checksum = join(f.assets, `${archive}.sha256`)
       if (failure === "mismatch") {
-        await Deno.writeTextFile(checksum, `${"0".repeat(64)}  ${archive}\n`)
+        await writeFile(checksum, `${"0".repeat(64)}  ${archive}\n`)
       }
       if (failure === "unpack") {
-        await Deno.writeTextFile(join(f.assets, archive), "broken")
-        const hash = new Uint8Array(
-          await crypto.subtle.digest(
-            "SHA-256",
-            new TextEncoder().encode("broken"),
-          ),
-        )
-        const digest = Array.from(hash, (v) => v.toString(16).padStart(2, "0"))
-          .join("")
-        await Deno.writeTextFile(checksum, `${digest}  ${archive}\n`)
+        await writeFile(join(f.assets, archive), "broken")
+        await writeFile(checksum, `${sha256("broken")}  ${archive}\n`)
       }
       const result = await f.run(
         { FAILURE: failure, TMPDIR: f.root },
         [],
         wrapper,
       )
-      assertEquals(result.code, 0)
-      assertEquals(
+      assert.deepEqual(result.code, 0)
+      assert.deepEqual(
         result.stderr,
         failure === "bootstrap"
           ? "WARN: Linear CLI installer download failed curl_exit=28 http_status=none; continuing setup\ncontinued\n"
@@ -624,21 +646,21 @@ Deno.test("documented setup snippet contains download and installer failures", a
   }
 })
 
-Deno.test("installer counts performed retries for recovery and HTTP failures", async () => {
+test("installer counts performed retries for recovery and HTTP failures", async () => {
   for (const failure of ["recover", "http429", "http429ok", "http404"]) {
     const f = await fixture()
     try {
       const result = await f.run({ FAILURE: failure }, ["--strict"])
-      assertEquals(result.code, failure === "recover" ? 0 : 1)
-      assertEquals(
+      assert.deepEqual(result.code, failure === "recover" ? 0 : 1)
+      assert.deepEqual(
         result.stderr,
         failure === "recover"
           ? success().replace("retries=0", "retries=1")
           : warning("latest", "22", failure === "http404" ? 0 : 2),
       )
-      const requests = (await Deno.readTextFile(join(f.root, "requests")))
+      const requests = (await readFile(join(f.root, "requests"), "utf8"))
         .trim().split("\n")
-      assertEquals(
+      assert.deepEqual(
         requests.length,
         failure === "recover" ? 4 : failure === "http404" ? 1 : 3,
       )
@@ -648,7 +670,7 @@ Deno.test("installer counts performed retries for recovery and HTTP failures", a
   }
 })
 
-Deno.test("installer supports platform aliases, login files and raised minimum argument", async (t) => {
+test("installer supports platform aliases, login files and raised minimum argument", async (t) => {
   for (
     const [os, arch, target, login] of [
       ["Linux", "aarch64", "aarch64-unknown-linux-gnu", ".bash_login"],
@@ -656,12 +678,12 @@ Deno.test("installer supports platform aliases, login files and raised minimum a
       ["Darwin", "arm64", "aarch64-apple-darwin", ".bash_profile"],
     ]
   ) {
-    await t.step(`${os} ${arch} ${login}`, async () => {
+    await t.test(`${os} ${arch} ${login}`, async () => {
       const f = await fixture()
       try {
-        await Deno.remove(f.profile)
+        await rm(f.profile)
         if (login !== ".bash_profile") {
-          await Deno.writeTextFile(
+          await writeFile(
             join(f.home, login),
             'export PATH="/bin:/usr/bin"\n',
           )
@@ -693,19 +715,19 @@ Deno.test("installer supports platform aliases, login files and raised minimum a
               "sleep",
             ]
           ) {
-            await Deno.symlink(`/usr/bin/${command}`, join(f.mocks, command))
+            await symlink(`/usr/bin/${command}`, join(f.mocks, command))
           }
           env.PATH = f.mocks
         }
-        assertEquals(
+        assert.deepEqual(
           await f.run(
             env,
             ["--strict", "--min-version", next],
           ),
           { code: 0, stderr: success(next) },
         )
-        assert(
-          (await Deno.readTextFile(join(f.home, login))).endsWith(
+        assert.ok(
+          (await readFile(join(f.home, login), "utf8")).endsWith(
             `${pathLine}\n`,
           ),
         )
@@ -716,18 +738,18 @@ Deno.test("installer supports platform aliases, login files and raised minimum a
   }
 })
 
-Deno.test("installer pins an explicit version without resolving latest and supports rollback", async () => {
+test("installer pins an explicit version without resolving latest and supports rollback", async () => {
   const f = await fixture()
   try {
     await f.release(next)
-    assertEquals(
+    assert.deepEqual(
       await f.run(
         { TEST_TAG: next, FAILURE: "latest" },
         ["--strict", "--version", next],
       ),
       { code: 0, stderr: success(next) },
     )
-    assertEquals(
+    assert.deepEqual(
       await f.run(
         { TEST_TAG: next, LINEAR_VERSION: next, FAILURE: "latest" },
         ["--strict"],
@@ -735,28 +757,27 @@ Deno.test("installer pins an explicit version without resolving latest and suppo
       { code: 0, stderr: success(next) },
     )
     await f.release(minimum)
-    assertEquals(
+    assert.deepEqual(
       await f.run(
         { TEST_TAG: minimum, LINEAR_VERSION: next, FAILURE: "latest" },
         ["--strict", "--version", minimum],
       ),
       { code: 0, stderr: success(minimum) },
     )
-    const version = await new Deno.Command(f.binary, { args: ["--version"] })
-      .output()
-    assertEquals(decoder.decode(version.stdout), `linear ${minimum}\n`)
-    const requests = (await Deno.readTextFile(join(f.root, "requests")))
+    const version = await output(f.binary, ["--version"])
+    assert.deepEqual(decoder.decode(version.stdout), `linear ${minimum}\n`)
+    const requests = (await readFile(join(f.root, "requests"), "utf8"))
       .trim().split("\n")
-    assertEquals(requests.length, 6)
+    assert.deepEqual(requests.length, 6)
     for (const line of requests) {
-      assert(!line.endsWith(`${origin}/latest`), line)
+      assert.ok(!line.endsWith(`${origin}/latest`), line)
     }
-    assert(requests[0].endsWith(`${origin}/download/${next}/${archive}`))
-    assert(
+    assert.ok(requests[0].endsWith(`${origin}/download/${next}/${archive}`))
+    assert.ok(
       requests[1].endsWith(`${origin}/download/${next}/${archive}.sha256`),
     )
-    assert(requests[4].endsWith(`${origin}/download/${minimum}/${archive}`))
-    assert(
+    assert.ok(requests[4].endsWith(`${origin}/download/${minimum}/${archive}`))
+    assert.ok(
       requests[5].endsWith(`${origin}/download/${minimum}/${archive}.sha256`),
     )
   } finally {
@@ -764,7 +785,7 @@ Deno.test("installer pins an explicit version without resolving latest and suppo
   }
 })
 
-Deno.test("installer rejects invalid, below-minimum and missing pinned versions", async (t) => {
+test("installer rejects invalid, below-minimum and missing pinned versions", async (t) => {
   const cases: Array<{
     name: string
     env?: Record<string, string>
@@ -811,31 +832,31 @@ Deno.test("installer rejects invalid, below-minimum and missing pinned versions"
     },
   ]
   for (const item of cases) {
-    await t.step(item.name, async () => {
+    await t.test(item.name, async () => {
       const f = await fixture()
       try {
-        const profileBefore = await Deno.readTextFile(f.profile)
+        const profileBefore = await readFile(f.profile, "utf8")
         for (const strict of [false, true]) {
           const result = await f.run(
             item.env ?? {},
             strict ? ["--strict", ...item.args] : item.args,
           )
-          assertEquals(result.code, strict ? 1 : 0)
-          assertEquals(
+          assert.deepEqual(result.code, strict ? 1 : 0)
+          assert.deepEqual(
             result.stderr,
             warning(item.stage, item.curl ?? "none", 0),
           )
-          assertEquals(await Deno.readFile(f.binary), f.old)
-          assertEquals(await Deno.readTextFile(f.profile), profileBefore)
+          assert.deepEqual(await readFile(f.binary), f.old)
+          assert.deepEqual(await readFile(f.profile, "utf8"), profileBefore)
         }
         if (item.expectedRequests == null) {
-          assertEquals(await exists(join(f.root, "requests")), false)
+          assert.deepEqual(await exists(join(f.root, "requests")), false)
         } else {
-          const requests = (await Deno.readTextFile(join(f.root, "requests")))
+          const requests = (await readFile(join(f.root, "requests"), "utf8"))
             .trim().split("\n")
-          assertEquals(requests.length, item.expectedRequests * 2)
+          assert.deepEqual(requests.length, item.expectedRequests * 2)
           for (const line of requests) {
-            assert(!line.endsWith(`${origin}/latest`), line)
+            assert.ok(!line.endsWith(`${origin}/latest`), line)
           }
         }
       } finally {

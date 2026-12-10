@@ -1,35 +1,54 @@
 /**
  * Run the conformance cases against a `linear` executable.
  *
- *   deno run -A conformance/runner/main.ts --binary /abs/path/linear
+ *   node conformance/runner/main.ts --binary /abs/path/linear
  *   ... --filter issue/ --jobs 4 --update --slow
  *   ... --live kadoraba   (real API; needs LINEAR_KADORABA_API_KEY)
  */
-import { parseArgs } from "@std/cli/parse-args"
-import { expandGlob } from "@std/fs/expand-glob"
-import { join, relative, resolve } from "@std/path"
+import { spawn } from "node:child_process"
+import { glob, mkdtemp, readFile, rm } from "node:fs/promises"
+import { availableParallelism, tmpdir } from "node:os"
+import { join, relative, resolve } from "node:path"
+import { parseArgs } from "node:util"
 import { type Case, parseCase } from "./case.ts"
+import { collect, exitCode } from "./process.ts"
 import { type CaseResult, runCase, type RunOptions } from "./run.ts"
 
 const root = resolve(import.meta.dirname!, "..")
 
-const args = parseArgs(Deno.args, {
-  string: ["binary", "filter", "jobs", "live", "timeout"],
-  boolean: ["update", "verbose", "slow"],
-})
+const usage =
+  "usage: main.ts --binary <path> [--filter <text>] [--jobs <n>] [--update] [--live kadoraba]"
+let args
+try {
+  args = parseArgs({
+    options: {
+      binary: { type: "string" },
+      filter: { type: "string" },
+      jobs: { type: "string" },
+      live: { type: "string" },
+      timeout: { type: "string" },
+      update: { type: "boolean", default: false },
+      verbose: { type: "boolean", default: false },
+      slow: { type: "boolean", default: false },
+    },
+    allowPositionals: true,
+  }).values
+} catch (error) {
+  console.error(`${(error as Error).message}\n${usage}`)
+  process.exit(2)
+}
 if (args.binary == null) {
-  console.error(
-    "usage: main.ts --binary <path> [--filter <text>] [--jobs <n>] [--update] [--live kadoraba]",
-  )
-  Deno.exit(2)
+  console.error(usage)
+  process.exit(2)
 }
 const binary = resolve(args.binary)
 
 const cases: Case[] = []
-for await (const entry of expandGlob("cases/**/*.txtar", { root })) {
-  const name = relative(join(root, "cases"), entry.path).replace(/\.txtar$/, "")
+for await (const entry of glob("cases/**/*.txtar", { cwd: root })) {
+  const path = join(root, entry)
+  const name = relative(join(root, "cases"), path).replace(/\.txtar$/, "")
   if (args.filter != null && !name.includes(args.filter)) continue
-  cases.push(parseCase(entry.path, name, await Deno.readTextFile(entry.path)))
+  cases.push(parseCase(path, name, await readFile(path, "utf8")))
 }
 cases.sort((a, b) => a.name.localeCompare(b.name))
 if (cases.length === 0) {
@@ -38,12 +57,12 @@ if (cases.length === 0) {
       ? "no conformance cases found"
       : `--filter ${JSON.stringify(args.filter)} selects no cases`,
   )
-  Deno.exit(2)
+  process.exit(2)
 }
 
 const options: RunOptions = {
   binary,
-  world: JSON.parse(await Deno.readTextFile(join(root, "world.json"))),
+  world: JSON.parse(await readFile(join(root, "world.json"), "utf8")),
   vars: { TEAM: "ENG", OTHER_TEAM: "P38IT", RUN: "zrun" },
   update: args.update,
   slow: args.slow,
@@ -54,27 +73,30 @@ if (args.live != null) {
   // Live runs create and delete issues, so they only ever target Kadoraba.
   if (args.live !== "kadoraba") {
     console.error("--live only accepts kadoraba")
-    Deno.exit(2)
+    process.exit(2)
   }
-  const apiKey = Deno.env.get("LINEAR_KADORABA_API_KEY")
+  const apiKey = process.env.LINEAR_KADORABA_API_KEY
   if (apiKey == null || apiKey === "") {
     console.error("--live needs LINEAR_KADORABA_API_KEY")
-    Deno.exit(2)
+    process.exit(2)
   }
   // Confirm the workspace with the exact executable before any write.
-  const home = await Deno.makeTempDir()
-  const whoami = await new Deno.Command(binary, {
-    args: ["auth", "whoami", "--json"],
+  const home = await mkdtemp(join(tmpdir(), "linear-conformance-whoami-"))
+  const child = spawn(binary, ["auth", "whoami", "--json"], {
     env: {
-      PATH: Deno.env.get("PATH") ?? "",
+      PATH: process.env.PATH ?? "",
       HOME: home,
       LINEAR_API_KEY: apiKey,
     },
-    clearEnv: true,
-  }).output()
-  await Deno.remove(home, { recursive: true })
-  const organization = whoami.code === 0
-    ? JSON.parse(new TextDecoder().decode(whoami.stdout)).organization
+    stdio: ["inherit", "pipe", "ignore"],
+  })
+  const [code, stdout] = await Promise.all([
+    exitCode(child),
+    collect(child.stdout),
+  ])
+  await rm(home, { recursive: true })
+  const organization = code === 0
+    ? JSON.parse(new TextDecoder().decode(stdout)).organization
     : undefined
   if (
     organization?.name !== "Kadoraba" && organization?.urlKey !== "kadoraba"
@@ -84,7 +106,7 @@ if (args.live != null) {
         organization?.urlKey ?? "(none)"
       }, expected kadoraba`,
     )
-    Deno.exit(2)
+    process.exit(2)
   }
   options.live = { apiKey }
   options.vars.RUN = `cf${Date.now().toString(36)}`
@@ -92,7 +114,7 @@ if (args.live != null) {
 }
 
 const jobs = Number(
-  args.jobs ?? (args.live != null ? 4 : navigator.hardwareConcurrency),
+  args.jobs ?? (args.live != null ? 4 : availableParallelism()),
 )
 const results: CaseResult[] = []
 let next = 0
@@ -137,4 +159,5 @@ console.log(
     ((performance.now() - started) / 1000).toFixed(1)
   }s)`,
 )
-Deno.exit(count("fail") + count("gap") > 0 ? 1 : 0)
+// Let stdout drain before exiting.
+process.exitCode = count("fail") + count("gap") > 0 ? 1 : 0

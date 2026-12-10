@@ -13,10 +13,10 @@ entry = "bash -c 'unfmt=$(gofmt -l \"$@\"); if [ -n \"$unfmt\" ]; then printf \"
 files = '\.go$'
 
 [[repos.hooks]]
-id = "deno-fmt"
-name = "Deno format"
+id = "dprint"
+name = "dprint format"
 language = "system"
-entry = "mise exec -- deno fmt --check"
+entry = "mise exec -- dprint check"
 files = '\.(?:[cm]?[jt]sx?|jsonc?|md)$'
 exclude = '^CLAUDE\.md$'
 
