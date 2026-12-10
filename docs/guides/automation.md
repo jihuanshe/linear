@@ -65,7 +65,7 @@ linear issue update ENG-123 \
 
 Linear API 不提供服务端条件写入、锁或事务，所有写前比较都是基于**最终窄读**的最后观察值校验：只要初读后经过按名 lookup、外部编辑器、文件上传或 Document 锚点分页，派发 mutation 前都会再读一次目标对象检测并发漂移。
 
-- 全量替换长文本或集合字段（`--label`、`--team`）默认要求 `--if-match`／`--base-file` 或 `--unprotected`；发现冲突返回 `ConflictError`（退出码 `6`）且不发 mutation。
+- 全量替换长文本或集合字段（`--label` 与 `project update --team`）默认要求 `--if-match`／`--base-file` 或 `--unprotected`（`issue update --team` 是单引用字段，按需用 `--expect-field team` 校验）；发现冲突返回 `ConflictError`（退出码 `6`）且不发 mutation。
 - `--unprotected` 仅跳过原始值比较，不跳过身份、归档拒写、跨工作区 URL 核对等校验。**`document update` 修改 `content` 时的开放行内评论锚点守卫只能由 `--allow-anchor-loss` 放行，`--unprotected` 不会跳过。**
 - `issue update` 与 `project update` 的 `--add-label`／`--remove-label` 均使用原生增量 mutation，不覆盖他人并发添加的标签。
 - `issue relation add` 检查唯一性与非自指；`issue relation delete <issue> <type> <related>` 按边三元组幂等删除，边不存在时返回 `effect: "none"`。
@@ -74,9 +74,9 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 
 ## 机器输出、写入效果与退出码
 
-- 单 ID 专用写入返回 `{ok, effect, data, changes, verification?}`，默认不回显多份长文本全文。
-- 多 ID 幂等批写（`issue update K1 K2 ...`、`favorite add K1 K2 ...`、`favorite remove K1 K2 ...`）在 `--jsonl` 下流式输出 NDJSON，并在派发下一条 mutation 前立即 `flush` stdout。遇 `unknown` 立即停止后续派发，将剩余 ID 记为 `unattempted` 并以退出码 `7` 退出；`completed` 与 `failed` 混合返回退出码 `8`。
-- `--json` 永不自动落盘；需要写盘时显式传 `--output <path>`（stdout 留空）或 `--spill <dir>`（stdout 输出 `{path, bytes, sha256}`，文件权限 `0600`，不改动已有目录权限）。`auth key`、`upload` 与失败回执禁止 `--output`/`--spill`。
+- 单 ID 专用更新返回 `{ok, effect, data, changes, verification?}`，默认不回显多份长文本全文；创建、关系与评论解决等单动作写入返回 `{ok, effect, data}`（无 `changes`，且 `issue create` 的 `data` 仅含最小字段，核对写入属性请再读回）。
+- 多 ID 幂等批写（`issue update K1 K2 ...`、`favorite add K1 K2 ...`、`favorite remove K1 K2 ...`）在 `--jsonl` 下流式输出 NDJSON（拒绝 `--json`、`--output`、`--spill` 与 `--fields`），并在派发下一条 mutation 前立即 `flush` stdout；每行格式为 `{"id":"...","status":"completed|failed|unknown|unattempted","effect":"applied|none|unknown","data":...,"error":...}`（无 `ok`，按 `.status` 判断）。遇 `unknown` 立即停止后续派发，将剩余 ID 记为 `unattempted` 并以退出码 `7` 退出；至少有一项实际写入生效（`effect: "applied"`）且存在失败时返回退出码 `8`，全部效果为 `none` 时返回首个失败对应的退出码。
+- `--json` 永不自动落盘；需要写盘时显式传 `--output <path>`（stdout 留空）或 `--spill <dir>`（stdout 输出 `{path, bytes, sha256}`，文件权限 `0600`，不改动已有目录权限）。`auth key`、`upload`、多 ID 批写与失败回执禁止 `--output`/`--spill`。
 - 单次调用最多允许 1 个 stdin 消费者；正文参数的字面语义见 `linear guide markdown`。
 
 | 写入效果 `effect` | 退出码优先级 | 下一步动作                                                                             |

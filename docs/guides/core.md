@@ -28,8 +28,8 @@ linear                       # 根领域导航
 linear issue                 # 领域子命令导航
 linear issue comment         # 嵌套命令组导航
 linear issue create --help   # 单命令参考
-linear usage --json          # 实时命令树与能力元数据
-linear usage --summary -j    # 精简目录与写回执样例
+linear usage --json          # 实时命令树（顶层 {command, subcommands}）与能力元数据
+linear usage --summary -j    # 精简目录（顶层 {commands, ...}）与写回执样例
 ```
 
 ## 选择入口
