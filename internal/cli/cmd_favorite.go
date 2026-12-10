@@ -397,6 +397,8 @@ func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(s
 					for _, rem := range targets[i+1:] {
 						_ = emitBatchLine(rt.Stdout, batchReceipt{ID: rem, Status: "unattempted", Effect: clierr.EffectNone})
 					}
+				} else {
+					_, _ = fmt.Fprintf(rt.Stderr, "%s: unknown (%s); stopping remaining %d item(s)\n", t, ce.Message, len(targets)-i-1)
 				}
 				return &rawExitError{code: 7}
 			}
