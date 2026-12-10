@@ -515,7 +515,7 @@ func paginateSubConnection(
 		}
 		nextConn := top[rootField][connField]
 		if nextConn == nil {
-			break
+			return clierr.New(clierr.GraphQLError, fmt.Sprintf("%s.%s continuation page returned no connection.", rootField, connField), "Re-run the read; the object may have been deleted or become inaccessible.")
 		}
 		if more, ok := nextConn["nodes"].([]any); ok {
 			nodes = append(nodes, more...)

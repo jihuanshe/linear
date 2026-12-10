@@ -50,3 +50,20 @@ func TestEditHonorsExplicitIfMatchAndBaseFile(t *testing.T) {
 		t.Fatalf("expected 0 mutations, got %d", muts.Load())
 	}
 }
+
+// TestSubConnectionNullContinuationFails pins "no silent truncation": when a
+// continuation page's root object comes back null, the read must fail instead
+// of returning the first page with hasNextPage still true.
+func TestSubConnectionNullContinuationFails(t *testing.T) {
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		if strings.Contains(req.Query, "query Cont") {
+			_, _ = w.Write([]byte(`{"data":{"initiative":null}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"initiative":{"id":"init-1","slugId":"i1","name":"Init","status":"Active","projects":{"nodes":[{"id":"p1","slugId":"ps1","name":"P1","url":"u1","status":{"id":"s1","name":"Active","type":"started"}}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`))
+	})
+	rc, out, _ := runCLI("", "initiative", "get", "init-1", "--include", "projects", "--json")
+	if rc != 1 || !strings.Contains(out, `"GraphQLError"`) {
+		t.Fatalf("null continuation root: rc=%d stdout=%s, want GraphQLError exit 1", rc, out)
+	}
+}
