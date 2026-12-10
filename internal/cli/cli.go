@@ -41,7 +41,7 @@ type Root struct {
 	JSON      bool   `name:"json" short:"j" help:"Emit machine-readable JSON."`
 	JSONL     bool   `name:"jsonl" help:"Emit streaming newline-delimited JSON (where supported)."`
 	Quiet     bool   `name:"quiet" short:"q" help:"Emit minimal output."`
-	Fields    string `name:"fields" help:"Comma-separated dot paths to project from JSON output."`
+	Fields    string `name:"fields" help:"Comma-separated dot paths to project from JSON/JSONL output (relative to data or each node in enveloped responses with envelope keys kept; top-level for flat commands)."`
 	Output    string `name:"output" short:"o" help:"Write output directly to this file (stdout stays empty)."`
 	Spill     string `name:"spill" help:"Write output into a 0700/0600 file in this directory and print {path,bytes,sha256}."`
 	Timeout   string `name:"timeout" help:"Logical request timeout duration (e.g. 30s, 2m). Default 60s."`
@@ -208,7 +208,13 @@ func (rt *Runtime) validateGlobalFlags() error {
 	if rt.Root.Output != "" && rt.Root.Spill != "" {
 		return clierr.Validation("Cannot combine `--output` and `--spill`.", "Choose one output target.")
 	}
-	if rt.Root.Fields != "" {
+	if rt.flagSet("fields") {
+		if !rt.jsonMode {
+			return clierr.Validation(
+				"`--fields` can only be used with JSON output (`--json` or `--jsonl`).",
+				"Add `--json` (or `--jsonl` for lists) or remove `--fields`.",
+			)
+		}
 		fields, err := output.ParseFields(rt.Root.Fields)
 		if err != nil {
 			return err
@@ -341,29 +347,47 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		return kongExitCode
 	}
 
+	runVersionFlag := func(kc *kong.Context) int {
+		rt := newRuntime(kc, root.JSON || root.JSONL)
+		if gErr := rt.validateGlobalFlags(); gErr != nil {
+			return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, debug)
+		}
+		if sErr := requireSupportedOutput(rt, true, false, false); sErr != nil {
+			return emitError(stdout, stderr, clierr.As(sErr), rt.jsonMode, stdoutTTY, debug)
+		}
+		if err := (&VersionCmd{}).Run(rt); err != nil {
+			return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, debug)
+		}
+		return 0
+	}
+
 	if pErr != nil {
 		var pe *kong.ParseError
-		if errors.As(pErr, &pe) && strings.HasPrefix(pErr.Error(), "expected one of ") {
-			groupPath := selectedGroupPath(pe.Context)
-			rt := newRuntime(pe.Context, root.JSON || root.JSONL)
-			if gErr := rt.validateGlobalFlags(); gErr != nil {
-				return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, debug)
+		if errors.As(pErr, &pe) {
+			if root.ShowVer && (strings.HasPrefix(pErr.Error(), "expected one of ") || strings.HasPrefix(pErr.Error(), "expected \"")) {
+				return runVersionFlag(pe.Context)
 			}
-			if sErr := requireSupportedOutput(rt, true, false, false); sErr != nil {
-				return emitError(stdout, stderr, clierr.As(sErr), rt.jsonMode, stdoutTTY, debug)
+			if strings.HasPrefix(pErr.Error(), "expected one of ") {
+				groupPath := selectedGroupPath(pe.Context)
+				rt := newRuntime(pe.Context, root.JSON || root.JSONL)
+				if gErr := rt.validateGlobalFlags(); gErr != nil {
+					return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, debug)
+				}
+				if sErr := requireSupportedOutput(rt, true, false, false); sErr != nil {
+					return emitError(stdout, stderr, clierr.As(sErr), rt.jsonMode, stdoutTTY, debug)
+				}
+				if err := emitUsageForPath(rt, groupPath); err != nil {
+					return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, debug)
+				}
+				return 0
 			}
-			if err := emitUsageForPath(rt, groupPath); err != nil {
-				return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, debug)
-			}
-			return 0
 		}
 		ce := clierr.Validation(pErr.Error(), "Run `linear --help` or `<command> --help` to see valid usage.")
 		return emitError(stdout, stderr, ce, wantJSON, stdoutTTY, debug)
 	}
 
 	if root.ShowVer {
-		_, _ = fmt.Fprintf(stdout, "linear %s\n", build.Version)
-		return 0
+		return runVersionFlag(kctx)
 	}
 
 	rt := newRuntime(kctx, root.JSON || root.JSONL || isRawAPICommand(kctx.Command()))
@@ -375,6 +399,11 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 	modes := leafCapability(kctx.Selected()).OutputModes
 	if err := requireSupportedOutput(rt, slices.Contains(modes, "json"), slices.Contains(modes, "jsonl"), slices.Contains(modes, "quiet")); err != nil {
 		return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, rt.debug)
+	}
+	if len(rt.Fields) > 0 && isEnvelopedCommand(kctx.Selected()) {
+		if err := output.ValidateEnvelopedFields(rt.Fields); err != nil {
+			return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, rt.debug)
+		}
 	}
 
 	runErr := kctx.Run(rt)
@@ -548,6 +577,25 @@ func osName() string {
 	return runtimeGOOS()
 }
 
+func isEnvelopedCommand(n *kong.Node) bool {
+	switch nodePath(n) {
+	case "linear version",
+		"linear rate-limit",
+		"linear auth whoami",
+		"linear auth list",
+		"linear auth key",
+		"linear schema",
+		"linear guide",
+		"linear usage",
+		"linear upload",
+		"linear download",
+		"linear api":
+		return false
+	default:
+		return true
+	}
+}
+
 func requireSupportedOutput(rt *Runtime, allowJSON, allowJSONL, allowQuiet bool) error {
 	if rt.Root.JSON && !allowJSON {
 		return clierr.Validation(
@@ -556,9 +604,13 @@ func requireSupportedOutput(rt *Runtime, allowJSON, allowJSONL, allowQuiet bool)
 		)
 	}
 	if rt.Root.JSONL && !allowJSONL {
+		suggestion := "Use `--json` or omit `--jsonl`."
+		if !allowJSON {
+			suggestion = "Omit `--jsonl` to read this command's native output."
+		}
 		return clierr.Validation(
 			"This command does not support `--jsonl`.",
-			"Use `--json` or omit `--jsonl`.",
+			suggestion,
 		)
 	}
 	if rt.Root.Quiet && !allowQuiet {

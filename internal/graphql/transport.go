@@ -50,6 +50,8 @@ type ParsedOp struct {
 	OperationName string
 	Variables     map[string]VarDef
 	RootFields    []string
+	opDef         *ast.OperationDefinition
+	fragments     map[string]*ast.FragmentDefinition
 }
 
 // ClassifyDocument parses src with gqlparser/v2, selects the single executable
@@ -136,11 +138,17 @@ func ClassifyDocument(src, operationName string) (*ParsedOp, error) {
 			roots = append(roots, f.Name)
 		}
 	}
+	frags := make(map[string]*ast.FragmentDefinition, len(doc.Fragments))
+	for _, frag := range doc.Fragments {
+		frags[frag.Name] = frag
+	}
 	return &ParsedOp{
 		Kind:          kind,
 		OperationName: selected.Name,
 		Variables:     vars,
 		RootFields:    roots,
+		opDef:         selected,
+		fragments:     frags,
 	}, nil
 }
 
@@ -365,7 +373,7 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 	}
 	if raw != nil && raw.Envelope == nil {
 		effect := clierr.EffectNone
-		if !isQuery && raw.StatusCode != http.StatusUnauthorized && raw.StatusCode != http.StatusForbidden {
+		if !isQuery && raw.StatusCode != http.StatusUnauthorized && raw.StatusCode != http.StatusForbidden && raw.StatusCode != http.StatusTooManyRequests {
 			effect = clierr.EffectUnknown
 		}
 		return nil, httpStatusError(raw.StatusCode, effect)
@@ -524,6 +532,10 @@ func (c *Client) doWithRetries(
 		if resp.StatusCode == http.StatusUnauthorized && c.Principal.OAuth != nil {
 			// Allow outer OAuth renewal loop to see non-JSON 401.
 			return &RawResponse{StatusCode: resp.StatusCode, RawBody: body}, nil
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			// HTTP 429 indicates the request was rejected before execution.
+			return nil, httpStatusError(resp.StatusCode, clierr.EffectNone)
 		}
 		if !isQuery {
 			return nil, clierr.New(

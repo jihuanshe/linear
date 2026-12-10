@@ -446,6 +446,12 @@ type APICmd struct {
 }
 
 func (c *APICmd) Run(rt *Runtime) error {
+	if rt.flagSet("fields") || len(rt.Fields) > 0 {
+		return clierr.Validation(
+			"`linear api` does not support `--fields`.",
+			"Select only the fields you need directly in the GraphQL query.",
+		)
+	}
 	hasDoc := hasPositionalArgAfter(rt.Args, "api")
 	if !hasDoc {
 		return clierr.Validation("Missing GraphQL document argument.", "Pass a GraphQL query string or `-` to read from stdin.")
@@ -524,15 +530,10 @@ func (c *APICmd) Run(rt *Runtime) error {
 	if c.Paginate {
 		merged, errRaw, pErr := client.ExecutePaginated(rt.InflightCtx, req, pageMode)
 		if pErr != nil {
-			if errRaw != nil {
-				_ = emitRawGraphQL(rt, errRaw)
-				return &rawExitError{code: clierr.As(pErr).ExitCode()}
-			}
 			return pErr
 		}
 		if errRaw != nil {
-			_ = emitRawGraphQL(rt, errRaw)
-			return &rawExitError{code: clierr.CodeExitStatus(graphql.ClassifyErrors(errRaw))}
+			return emitRawGraphQLError(rt, op.Kind, errRaw)
 		}
 		return output.EmitJSON(rt.Stdout, merged, rt.outputOptions(false))
 	}
@@ -544,14 +545,11 @@ func (c *APICmd) Run(rt *Runtime) error {
 	if op.Kind == graphql.OpMutation {
 		recordRawMutationEffect(rt, raw)
 	}
-	if err := emitRawGraphQL(rt, raw); err != nil {
-		return err
-	}
 	if len(raw.Errors) > 0 {
-		if op.Kind == graphql.OpMutation && rt.principal != nil && rt.principal.OAuth != nil {
-			_, _ = fmt.Fprintln(rt.Stderr, rt.principal.OAuth.WriteFailureHint())
-		}
-		return &rawExitError{code: clierr.CodeExitStatus(graphql.ClassifyErrors(raw))}
+		return emitRawGraphQLError(rt, op.Kind, raw)
+	}
+	if err := emitRawGraphQL(rt, raw, rt.outputOptions(false)); err != nil {
+		return err
 	}
 	if op.Kind == graphql.OpQuery {
 		for _, path := range graphql.TruncatedConnections(raw.RawBody) {
@@ -561,14 +559,31 @@ func (c *APICmd) Run(rt *Runtime) error {
 	return nil
 }
 
-func emitRawGraphQL(rt *Runtime, raw *graphql.RawResponse) error {
+func emitRawGraphQLError(rt *Runtime, kind graphql.OpKind, raw *graphql.RawResponse) error {
+	// Failure receipts never write to --output or --spill (SPEC §3 & §4.8):
+	// print the raw GraphQL response to stdout and a human diagnostic to stderr.
+	_ = emitRawGraphQL(rt, raw, output.Options{Pretty: rt.StdoutTTY})
+	code := graphql.ClassifyErrors(raw)
+	msg := "GraphQL request returned errors."
+	if len(raw.Errors) > 0 && raw.Errors[0].Message != "" {
+		msg = raw.Errors[0].Message
+	}
+	ce := clierr.New(code, msg, "").WithEffect(rt.effect)
+	_, _ = io.WriteString(rt.Stderr, ce.FormatStderr(rt.debug))
+	if kind == graphql.OpMutation && rt.principal != nil && rt.principal.OAuth != nil {
+		_, _ = fmt.Fprintln(rt.Stderr, rt.principal.OAuth.WriteFailureHint())
+	}
+	return &rawExitError{code: clierr.CodeExitStatus(code)}
+}
+
+func emitRawGraphQL(rt *Runtime, raw *graphql.RawResponse, opts output.Options) error {
 	dec := json.NewDecoder(bytes.NewReader(raw.RawBody))
 	dec.UseNumber()
 	var decoded any
 	if err := dec.Decode(&decoded); err != nil {
-		return output.EmitBytes(rt.Stdout, append(raw.RawBody, '\n'), rt.outputOptions(false))
+		return output.EmitBytes(rt.Stdout, append(raw.RawBody, '\n'), opts)
 	}
-	return output.EmitJSON(rt.Stdout, decoded, rt.outputOptions(false))
+	return output.EmitJSON(rt.Stdout, decoded, opts)
 }
 
 func readJSONObjectSpec(flagName, spec string, stdinGuard *output.StdinGuard) (map[string]any, error) {

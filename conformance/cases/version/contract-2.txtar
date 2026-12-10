@@ -7,6 +7,39 @@ linear --version
 linear {{*}}
 -- no-requests --
 -- run --
+linear --version --json
+-- stdout.json --
+{
+  "distribution": "jihuanshe/linear",
+  "version": "{{*}}",
+  "contract": 2,
+  "goVersion": "{{*}}",
+  "...": true
+}
+-- no-requests --
+-- run --
+linear --json --version
+-- stdout.json --
+{
+  "distribution": "jihuanshe/linear",
+  "version": "{{*}}",
+  "contract": 2,
+  "goVersion": "{{*}}",
+  "...": true
+}
+-- no-requests --
+-- run --
+linear issue list --version --json
+-- stdout.json --
+{
+  "distribution": "jihuanshe/linear",
+  "version": "{{*}}",
+  "contract": 2,
+  "goVersion": "{{*}}",
+  "...": true
+}
+-- no-requests --
+-- run --
 linear version --json
 -- stdout.json --
 {

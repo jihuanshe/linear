@@ -99,6 +99,9 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 			return clierr.Validation("Issue identifier must not be empty.", "")
 		}
 	}
+	if err := validateBatchWriteFlags(rt, len(c.IDs) > 1); err != nil {
+		return err
+	}
 	if len(c.IDs) > 1 {
 		if rt.flagSet("body") || rt.flagSet("body-file") || c.Edit || rt.flagSet("replace-old") || rt.flagSet("replace-new") ||
 			rt.flagSet("label") || rt.flagSet("base-file") || len(c.IfMatch) > 0 || len(c.Expect) > 0 || len(c.ExpectField) > 0 {
@@ -115,7 +118,16 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 				return nil, clierr.As(err).Effect, err
 			}
 			return r.Data, r.Effect, nil
-		}, func(id string, eff clierr.Effect) string { return fmt.Sprintf("%s: %s", id, eff) })
+		}, func(id string, eff clierr.Effect) string {
+			return fmt.Sprintf("%s: %s", id, eff)
+		}, func(id string, data any) string {
+			if m, ok := data.(map[string]any); ok {
+				if ident, _ := m["identifier"].(string); ident != "" {
+					return ident
+				}
+			}
+			return id
+		})
 	}
 	r, err := c.update(rt, c.IDs[0])
 	if err != nil {
