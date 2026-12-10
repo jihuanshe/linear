@@ -636,24 +636,3 @@ func recordRawMutationEffect(rt *Runtime, raw *graphql.RawResponse) {
 		rt.recordEffect(clierr.EffectUnknown)
 	}
 }
-
-func strField(m map[string]any, key string) string {
-	v, _ := m[key].(string)
-	return v
-}
-
-func nestedStr(m map[string]any, keys ...string) string {
-	cur := m
-	for i, k := range keys {
-		if cur == nil {
-			return ""
-		}
-		if i == len(keys)-1 {
-			s, _ := cur[k].(string)
-			return s
-		}
-		next, _ := cur[k].(map[string]any)
-		cur = next
-	}
-	return ""
-}

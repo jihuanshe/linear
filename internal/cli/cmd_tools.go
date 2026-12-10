@@ -89,11 +89,16 @@ func (c *SchemaCmd) search(rt *Runtime) error {
 	}
 	s := ui.NewStyle(rt.StdoutTTY)
 	rows := make([][]string, 0, len(matches))
+	// schemautil.Search builds each match with string values.
 	for _, m := range matches {
+		name, _ := m["name"].(string)
 		if m["match"] == "type" {
-			rows = append(rows, []string{"type", strField(m, "name"), strField(m, "kind")})
+			kind, _ := m["kind"].(string)
+			rows = append(rows, []string{"type", name, kind})
 		} else {
-			rows = append(rows, []string{"field", strField(m, "parentType") + "." + strField(m, "name"), strField(m, "type")})
+			parent, _ := m["parentType"].(string)
+			typ, _ := m["type"].(string)
+			rows = append(rows, []string{"field", parent + "." + name, typ})
 		}
 	}
 	s.RenderTable(rt.Stdout, []string{"MATCH", "NAME", "TYPE / KIND"}, rows, []int{8, 44, 32})
@@ -484,7 +489,9 @@ func (c *UsageCmd) Run(rt *Runtime) error {
 				wFlag = "write"
 			}
 			modes, _ := lf["outputModes"].([]string)
-			rows = append(rows, []string{strField(lf, "path"), wFlag, strings.Join(modes, ","), strField(lf, "description")})
+			path, _ := lf["path"].(string)
+			desc, _ := lf["description"].(string)
+			rows = append(rows, []string{path, wFlag, strings.Join(modes, ","), desc})
 		}
 		s.RenderTable(rt.Stdout, []string{"COMMAND", "MODE", "OUTPUTS", "DESCRIPTION"}, rows, []int{34, 6, 22, 46})
 		return nil
