@@ -85,7 +85,7 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 | `applied`（失败） |          `8` | 写入已确认但读回不一致／不可用或后续步骤失败，勿重发                                   |
 | `none`            |   其他错误码 | 无远端写入：`2` 校验、`3` 不存在／歧义、`4` 认证、`5` 网络／限流、`6` 冲突、`124` 超时 |
 
-退出码 `5` 看失败那次输出本身：专用命令看 `error.code`，`RateLimited` 是限流，`NetworkError` 是网络故障；`linear api` 收到 GraphQL 响应时原样透传，看其中 `errors[].extensions.code` 是否为 `RATELIMITED`；没收到合法响应时输出 CLI 失败信封，同样看 `error.code`。不要事后用 `linear rate-limit --json` 归因：它查的是查询当时的额度，还会再消耗一次请求。
+退出码 `5` 看失败那次输出本身：专用命令看 `error.code`，`RateLimited` 是限流，`NetworkError` 是网络故障；`linear api` 收到 GraphQL 响应时原样透传，看 `errors[]` 是否标明限流：`extensions.code` 为 `RATELIMITED`、`extensions.type` 为 `ratelimited`，或像搜索接口那样只在 `message` 里写 rate limit；没收到合法响应时输出 CLI 失败信封，同样看 `error.code`。不要事后用 `linear rate-limit --json` 归因：它查的是查询当时的额度，还会再消耗一次请求。
 
 写后读回对长文本按 Markdown 等价比较（规则见 `linear guide markdown`），Linear 的等价改写列入 `verification.normalizedFields`，其余字段做精确比较；遇到短暂旧值按 `[250ms, 500ms, 1000ms, 2000ms]` 退避重读（总上限 `10s`）。
 
@@ -93,7 +93,7 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 
 安排批处理前直接用 `linear rate-limit --json` 查看剩余额度（输出自动省略 `identifier`，避免泄露 API 密钥）。
 
-专用命令与 `linear api` 共用同一传输层：默认单次逻辑请求总预算 `60s`（可用 `--timeout` 调整），`query` 在连接或读取响应失败、HTTP 429／502／503／504 与单纯 `RATELIMITED` 时重试，最多尝试 3 次（含首次），遵守 `Retry-After`；响应带非空 `data`、或错误不全是限流（如认证错误）时不重试，原样返回部分数据与错误。**绝不重试 `mutation`**，并禁止 `307`/`308` 自动重放 POST。
+专用命令与 `linear api` 共用同一传输层：默认单次逻辑请求总预算 `60s`（可用 `--timeout` 调整），同一凭据下，`query` 在连接或读取响应失败、HTTP 429／502／503／504 与错误全是限流时重试，一轮最多尝试 3 次（含首次），遵守 `Retry-After`；响应带非空 `data`、或混有其他错误时不再重试，原样返回部分数据与错误。OAuth 应用身份的令牌被拒时，CLI 会换新令牌后重发 query，规则见 SPEC 第 7.3 节。**绝不重试 `mutation`**，并禁止 `307`/`308` 自动重放 POST。
 
 ## 分页与批量读取
 
