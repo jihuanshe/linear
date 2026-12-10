@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/alecthomas/kong"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/jihuanshe/linear/internal/editor"
 	"github.com/jihuanshe/linear/internal/schemautil"
 	"github.com/jihuanshe/linear/internal/ui"
@@ -316,6 +317,23 @@ func TestUIWidthAndNoColor(t *testing.T) {
 	sPlain := ui.NewStyle(false)
 	if strings.Contains(sPlain.Link("https://example.com", "x"), "\x1b") {
 		t.Fatalf("expected zero OSC-8 escapes when stdout is not a TTY")
+	}
+
+	// Issue URLs carry UTF-8 title slugs; byte 0x9C inside 看 must not end the
+	// hyperlink early and count the rest of the URL as column width.
+	sTTY := ui.NewStyle(true)
+	buf.Reset()
+	sTTY.RenderTable(&buf, []string{"ID", "TITLE"}, [][]string{
+		{sTTY.Link("https://linear.app/acme/issue/ENG-1/fix", "ENG-1"), "a"},
+		{sTTY.Link("https://linear.app/acme/issue/ENG-2/查看日志-and-more", "ENG-2"), "b"},
+	}, nil)
+	var cols []int
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n")[1:] {
+		plain := ansi.Strip(line)
+		cols = append(cols, ui.Width(plain[:strings.LastIndex(plain, " ")+1]))
+	}
+	if len(cols) != 2 || cols[0] != cols[1] || cols[0] != len("ENG-1")+2 {
+		t.Fatalf("TITLE column misaligned: starts at %v\n%q", cols, buf.String())
 	}
 }
 
