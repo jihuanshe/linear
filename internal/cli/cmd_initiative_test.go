@@ -135,3 +135,58 @@ func TestInitiativeUpdateValidationDateDescriptionColor(t *testing.T) {
 		t.Fatalf("valid #RGB color failed: rc=%d out=%s err=%s", rc, out, errOut)
 	}
 }
+
+func TestInitiativeUpdateEmptyNameAndEmptyContentValidation(t *testing.T) {
+	const initID = "40000000-0000-4000-8000-000000000001"
+	var reqs, muts atomic.Int32
+	curDesc := "short summary"
+	curContent := "whole content"
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		reqs.Add(1)
+		switch {
+		case strings.Contains(req.Query, "initiativeUpdate"):
+			muts.Add(1)
+			inp := req.Variables["input"].(map[string]any)
+			if v, ok := inp["description"].(string); ok {
+				curDesc = v
+			}
+			if v, ok := inp["content"].(string); ok {
+				curContent = v
+			}
+			_, _ = w.Write([]byte(`{"data":{"initiativeUpdate":{"success":true,"initiative":{"id":"` + initID + `","slugId":"i1","name":"Init","status":"Planned","description":"` + curDesc + `"}}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"initiative":{"id":"` + initID + `","slugId":"i1","name":"Init","description":"` + curDesc + `","content":"` + curContent + `","status":"Planned"}}}`))
+		}
+	})
+
+	emptyFile := writeTemp(t, "empty.md", "")
+	for _, args := range [][]string{
+		{"initiative", "update", initID, "--name", "", "--json"},
+		{"initiative", "update", initID, "--name", "   ", "--json"},
+		{"initiative", "update", initID, "--content", "", "--unprotected", "--json"},
+		{"initiative", "update", initID, "--content-file", emptyFile, "--unprotected", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || reqs.Load() != 0 {
+			t.Fatalf("%v: expected offline exit 2 with 0 requests, got rc=%d reqs=%d out=%s", args, rc, reqs.Load(), out)
+		}
+		if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+			t.Fatalf("%v: unexpected error envelope: %s", args, out)
+		}
+	}
+
+	// --replace-old removing all content fails before any mutation.
+	rc, out, _ := runCLI("", "initiative", "update", initID, "--replace-old", "whole content", "--replace-new", "", "--unprotected", "--json")
+	if rc != 2 || muts.Load() != 0 {
+		t.Fatalf("replace to empty: expected exit 2 with 0 mutations, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
+	}
+	if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+		t.Fatalf("replace to empty: unexpected error envelope: %s", out)
+	}
+
+	// Clearing --description to "" works on Linear and must remain allowed.
+	rc, out, errOut := runCLI("", "initiative", "update", initID, "--description", "", "--unprotected", "--json")
+	if rc != 0 || muts.Load() != 1 || curDesc != "" {
+		t.Fatalf("clear description: expected exit 0 with 1 mutation and empty desc, got rc=%d muts=%d desc=%q out=%s err=%s", rc, muts.Load(), curDesc, out, errOut)
+	}
+}

@@ -108,3 +108,21 @@ linear initiative update init11111111 --content "Stale edit" --if-match content=
 6
 -- mutations.json --
 {}
+-- run --
+linear initiative update init11111111 --name "   " --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear initiative update init11111111 --content "" --unprotected --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --

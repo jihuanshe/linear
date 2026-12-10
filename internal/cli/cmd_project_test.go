@@ -168,3 +168,247 @@ func TestProjectUpdateDateValidation(t *testing.T) {
 		t.Fatalf("unexpected written dates: start=%q target=%q", gotStart, gotTarget)
 	}
 }
+
+func TestProjectUpdateEmptyNameAndEmptyContentValidation(t *testing.T) {
+	const projID = "30000000-0000-4000-8000-000000000001"
+	var reqs, muts atomic.Int32
+	curDesc := "short summary"
+	curContent := "whole content"
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		reqs.Add(1)
+		switch {
+		case strings.Contains(req.Query, "projectUpdate"):
+			muts.Add(1)
+			inp := req.Variables["input"].(map[string]any)
+			if v, ok := inp["description"].(string); ok {
+				curDesc = v
+			}
+			if v, ok := inp["content"].(string); ok {
+				curContent = v
+			}
+			db, _ := json.Marshal(curDesc)
+			_, _ = w.Write([]byte(`{"data":{"projectUpdate":{"success":true,"project":{"id":"` + projID + `","slugId":"p1","name":"P","description":` + string(db) + `}}}}`))
+		default:
+			db, _ := json.Marshal(curDesc)
+			cb, _ := json.Marshal(curContent)
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"project":{"id":"` + projID + `","slugId":"p1","name":"P","description":` + string(db) + `,"content":` + string(cb) + `}}}`))
+		}
+	})
+
+	emptyFile := writeTemp(t, "empty.md", "")
+	for _, args := range [][]string{
+		{"project", "update", projID, "--name", "", "--json"},
+		{"project", "update", projID, "--name", "   ", "--json"},
+		{"project", "update", projID, "--content", "", "--unprotected", "--json"},
+		{"project", "update", projID, "--content-file", emptyFile, "--unprotected", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || reqs.Load() != 0 {
+			t.Fatalf("%v: expected offline exit 2 with 0 requests, got rc=%d reqs=%d out=%s", args, rc, reqs.Load(), out)
+		}
+		if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+			t.Fatalf("%v: unexpected error envelope: %s", args, out)
+		}
+	}
+
+	// --replace-old removing all content fails before any mutation.
+	rc, out, _ := runCLI("", "project", "update", projID, "--replace-old", "whole content", "--replace-new", "", "--unprotected", "--json")
+	if rc != 2 || muts.Load() != 0 {
+		t.Fatalf("replace to empty: expected exit 2 with 0 mutations, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
+	}
+	if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+		t.Fatalf("replace to empty: unexpected error envelope: %s", out)
+	}
+
+	// Clearing --description to "" works on Linear and must remain allowed.
+	rc, out, errOut := runCLI("", "project", "update", projID, "--description", "", "--unprotected", "--json")
+	if rc != 0 || muts.Load() != 1 || curDesc != "" {
+		t.Fatalf("clear description: expected exit 0 with 1 mutation and empty desc, got rc=%d muts=%d desc=%q out=%s err=%s", rc, muts.Load(), curDesc, out, errOut)
+	}
+}
+
+func TestProjectUpdateAddRemoveOverlapAndLabelHint(t *testing.T) {
+	const projID = "30000000-0000-4000-8000-000000000001"
+	const teamEngID = "0c000000-0000-4000-8000-000000000001"
+	const lblPlatID = "32000000-0000-4000-8000-000000000001"
+	var reqs, muts atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		reqs.Add(1)
+		switch {
+		case strings.Contains(req.Query, "mutation "):
+			muts.Add(1)
+			w.WriteHeader(500)
+		case strings.Contains(req.Query, "LookupTeam"):
+			id, _ := req.Variables["id"].(string)
+			if id == teamEngID || strings.EqualFold(id, "ENG") {
+				_, _ = w.Write([]byte(`{"data":{"team":{"id":"` + teamEngID + `","key":"ENG"}}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"data":{"team":null}}`))
+			}
+		case strings.Contains(req.Query, "TeamsPage"):
+			_, _ = w.Write([]byte(`{"data":{"teams":{"nodes":[{"id":"` + teamEngID + `","key":"ENG","name":"Engineering"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "ProjectLabels"):
+			_, _ = w.Write([]byte(`{"data":{"projectLabels":{"nodes":[{"id":"` + lblPlatID + `","name":"Platform"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"project":{"id":"` + projID + `","slugId":"p1","name":"P","description":"","content":"","teams":{"nodes":[{"id":"` + teamEngID + `"}],"pageInfo":{"hasNextPage":false,"endCursor":null}},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		}
+	})
+
+	// Offline raw case-insensitive trimmed overlap checks (0 requests).
+	for _, args := range [][]string{
+		{"project", "update", projID, "--add-label", "Platform", "--remove-label", "platform", "--json"},
+		{"project", "update", projID, "--add-label", " Platform ", "--remove-label", "Platform", "--json"},
+		{"project", "update", projID, "--add-team", "ENG", "--remove-team", " eng ", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || reqs.Load() != 0 {
+			t.Fatalf("%v: expected offline exit 2 with 0 requests, got rc=%d reqs=%d out=%s", args, rc, reqs.Load(), out)
+		}
+		if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+			t.Fatalf("%v: unexpected error envelope: %s", args, out)
+		}
+	}
+
+	// Post-resolution UUID overlap checks (0 mutations).
+	for _, args := range [][]string{
+		{"project", "update", projID, "--add-label", "Platform", "--remove-label", lblPlatID, "--json"},
+		{"project", "update", projID, "--add-team", "ENG", "--remove-team", teamEngID, "--json"},
+		{"project", "update", projID, "--add-team", "ENG", "--remove-team", "Engineering", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || muts.Load() != 0 {
+			t.Fatalf("%v: expected exit 2 with 0 mutations, got rc=%d muts=%d out=%s", args, rc, muts.Load(), out)
+		}
+		if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+			t.Fatalf("%v: unexpected error envelope: %s", args, out)
+		}
+	}
+
+	// Project label not-found error explains project labels are separate from issue labels.
+	rc, out, _ := runCLI("", "project", "update", projID, "--add-label", "Missing", "--json")
+	if rc != 3 || muts.Load() != 0 {
+		t.Fatalf("missing label: expected exit 3 with 0 mutations, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
+	}
+	if !strings.Contains(out, "issue labels") {
+		t.Fatalf("missing label: expected hint mentioning issue labels, got %s", out)
+	}
+}
+
+func TestProjectUpdateDateRangeAndLastTeamValidation(t *testing.T) {
+	const projID = "30000000-0000-4000-8000-000000000001"
+	const teamEngID = "0c000000-0000-4000-8000-000000000001"
+	const teamOpsID = "0c000000-0000-4000-8000-000000000002"
+
+	var reqs, muts atomic.Int32
+	curStart := "2026-06-01"
+	curTarget := "2026-07-01"
+	curTeams := []string{teamEngID}
+
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		reqs.Add(1)
+		switch {
+		case strings.Contains(req.Query, "projectUpdate"):
+			muts.Add(1)
+			inp := req.Variables["input"].(map[string]any)
+			if v, ok := inp["startDate"]; ok {
+				if v == nil {
+					curStart = ""
+				} else {
+					curStart = v.(string)
+				}
+			}
+			if v, ok := inp["targetDate"]; ok {
+				if v == nil {
+					curTarget = ""
+				} else {
+					curTarget = v.(string)
+				}
+			}
+			if v, ok := inp["teamIds"]; ok {
+				raw := v.([]any)
+				curTeams = make([]string, 0, len(raw))
+				for _, item := range raw {
+					curTeams = append(curTeams, item.(string))
+				}
+			}
+			_, _ = w.Write([]byte(`{"data":{"projectUpdate":{"success":true,"project":{"id":"` + projID + `","slugId":"p1","name":"P"}}}}`))
+		case strings.Contains(req.Query, "LookupTeam"):
+			id, _ := req.Variables["id"].(string)
+			switch {
+			case id == teamEngID || strings.EqualFold(id, "ENG"):
+				_, _ = w.Write([]byte(`{"data":{"team":{"id":"` + teamEngID + `","key":"ENG"}}}`))
+			case id == teamOpsID || strings.EqualFold(id, "OPS"):
+				_, _ = w.Write([]byte(`{"data":{"team":{"id":"` + teamOpsID + `","key":"OPS"}}}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":{"team":null}}`))
+			}
+		default:
+			sd, td := "null", "null"
+			if curStart != "" {
+				sd = `"` + curStart + `"`
+			}
+			if curTarget != "" {
+				td = `"` + curTarget + `"`
+			}
+			nodes := make([]map[string]string, 0, len(curTeams))
+			for _, id := range curTeams {
+				nodes = append(nodes, map[string]string{"id": id})
+			}
+			tb, _ := json.Marshal(nodes)
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"k"},"project":{"id":"` + projID + `","slugId":"p1","name":"P","description":"","content":"","startDate":` + sd + `,"targetDate":` + td + `,"teams":{"nodes":` + string(tb) + `,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		}
+	})
+
+	// Offline date range & empty --team checks (0 requests).
+	for _, args := range [][]string{
+		{"project", "update", projID, "--start-date", "2026-06-02", "--target-date", "2026-06-01", "--json"},
+		{"project", "update", projID, "--team", "", "--unprotected", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || reqs.Load() != 0 {
+			t.Fatalf("%v: expected offline exit 2 with 0 requests, got rc=%d reqs=%d out=%s", args, rc, reqs.Load(), out)
+		}
+		if !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, `"effect":"none"`) {
+			t.Fatalf("%v: unexpected error envelope: %s", args, out)
+		}
+	}
+
+	// Against snapshot: --target-date before existing startDate (2026-06-01) fails with 0 mutations.
+	rc, out, _ := runCLI("", "project", "update", projID, "--target-date", "2026-05-31", "--json")
+	if rc != 2 || muts.Load() != 0 || !strings.Contains(out, `"code":"ValidationError"`) {
+		t.Fatalf("target before snap start: rc=%d muts=%d out=%s", rc, muts.Load(), out)
+	}
+	// Against snapshot: --start-date after existing targetDate (2026-07-01) fails with 0 mutations.
+	rc, out, _ = runCLI("", "project", "update", projID, "--start-date", "2026-07-02", "--json")
+	if rc != 2 || muts.Load() != 0 || !strings.Contains(out, `"code":"ValidationError"`) {
+		t.Fatalf("start after snap target: rc=%d muts=%d out=%s", rc, muts.Load(), out)
+	}
+	// Removing the last team fails (even with --unprotected) with 0 mutations.
+	for _, args := range [][]string{
+		{"project", "update", projID, "--remove-team", "ENG", "--json"},
+		{"project", "update", projID, "--remove-team", "ENG", "--unprotected", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || muts.Load() != 0 || !strings.Contains(out, "A project must belong to at least one team.") {
+			t.Fatalf("%v: expected exit 2 last-team error with 0 mutations, got rc=%d muts=%d out=%s", args, rc, muts.Load(), out)
+		}
+	}
+
+	// Positive controls: equal dates, clearing conflicting date, and swapping teams succeed.
+	rc, out, errOut := runCLI("", "project", "update", projID, "--start-date", "2026-06-15", "--target-date", "2026-06-15", "--json")
+	if rc != 0 {
+		t.Fatalf("equal dates failed: rc=%d out=%s err=%s", rc, out, errOut)
+	}
+	rc, out, errOut = runCLI("", "project", "update", projID, "--target-date", "2026-05-01", "--clear-start-date", "--json")
+	if rc != 0 {
+		t.Fatalf("target with clear-start-date failed: rc=%d out=%s err=%s", rc, out, errOut)
+	}
+	rc, out, errOut = runCLI("", "project", "update", projID, "--start-date", "2026-08-01", "--clear-target-date", "--json")
+	if rc != 0 {
+		t.Fatalf("start with clear-target-date failed: rc=%d out=%s err=%s", rc, out, errOut)
+	}
+	rc, out, errOut = runCLI("", "project", "update", projID, "--remove-team", "ENG", "--add-team", "OPS", "--json")
+	if rc != 0 || !slices.Equal(curTeams, []string{teamOpsID}) {
+		t.Fatalf("swap last team failed: rc=%d teams=%v out=%s err=%s", rc, curTeams, out, errOut)
+	}
+}

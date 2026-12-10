@@ -515,7 +515,7 @@ type DocumentUpdateCmd struct {
 	ClearIcon       bool     `name:"clear-icon" help:"Clear icon."`
 	Project         string   `name:"project" help:"Move document to project."`
 	AllowAnchorLoss bool     `name:"allow-anchor-loss" help:"Allow replacing content even when active inline comment anchors exist."`
-	IfMatch         []string `name:"if-match" help:"Opaque observed-value token (<field>=<token>; repeatable)."`
+	IfMatch         []string `name:"if-match" help:"Opaque observed-value token: field=token (e.g. content=v2:...; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
 	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
@@ -538,6 +538,9 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	hasIcon := rt.flagSet("icon")
 	hasProject := rt.flagSet("project")
 
+	if hasTitle && strings.TrimSpace(c.Title) == "" {
+		return clierr.Validation("`--title` must not be empty.", "")
+	}
 	if hasIcon && c.ClearIcon {
 		return clierr.Validation("Cannot combine a field flag with its matching `--clear-*` flag.", "")
 	}
@@ -559,6 +562,9 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	newCont, wantCont, err := readTextInput(rt, "body", hasBody, c.Body, hasBodyFile, c.BodyFile, false, "")
 	if err != nil {
 		return err
+	}
+	if wantCont && newCont == "" {
+		return clierr.Validation("Document `content` cannot be empty.", "Linear does not support clearing document `content` to empty.")
 	}
 	baseDoc, err := loadBaseFile(rt, c.BaseFile)
 	if err != nil {
@@ -592,6 +598,9 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		if err != nil {
 			return err
 		}
+		if edited == "" {
+			return clierr.Validation("Document `content` cannot be empty.", "Linear does not support clearing document `content` to empty.")
+		}
 		newCont = edited
 		wantCont = true
 		didSideStep = true
@@ -624,9 +633,12 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 	if wantCont && (snap.Content == nil || *snap.Content != newCont) {
 		contentWillChange = true
 	} else if hasRepOld {
-		_, changed, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
+		rep, changed, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
+		}
+		if rep == "" {
+			return clierr.Validation("Document `content` cannot be empty.", "Linear does not support clearing document `content` to empty.")
 		}
 		if changed {
 			contentWillChange = true
@@ -697,6 +709,9 @@ func (c *DocumentUpdateCmd) Run(rt *Runtime) error {
 		rep, _, err := applyReplaceOldNew(snap.Content, c.ReplaceOld, c.ReplaceNew, "content")
 		if err != nil {
 			return err
+		}
+		if rep == "" {
+			return clierr.Validation("Document `content` cannot be empty.", "Linear does not support clearing document `content` to empty.")
 		}
 		newCont = rep
 		wantCont = true

@@ -492,11 +492,11 @@
     {
       "name": "explicit link title dropped",
       "category": "link",
-      "criticalFalsePositiveGuard": true,
+      "criticalFalsePositiveGuard": false,
       "written": "[文档](https://example.com \"标题\")",
       "actual": "[文档](<https://example.com>)",
-      "expected": "different",
-      "source": "edge"
+      "expected": "normalized",
+      "source": "kadoraba live probe"
     },
     {
       "name": "image non-ASCII URL percent-encoded",
@@ -648,8 +648,8 @@
       "criticalFalsePositiveGuard": false,
       "written": "[文档][ref]\n\n[ref]: https://example.com/a",
       "actual": "[文档](<https://example.com/a>)",
-      "expected": "different",
-      "source": "edge"
+      "expected": "normalized",
+      "source": "kadoraba live probe"
     },
     {
       "name": "explicit www link dropped to bare text",
@@ -1389,6 +1389,267 @@
       "written": "- [x] lower x\n- [X] upper X\n- [ ] unchecked",
       "actual": "- [X] lower x\n- [X] upper X\n- [ ] unchecked",
       "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "italic text split around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "*斜体里的 `inline_code` 文字*",
+      "actual": "*斜体里的* `inline_code` *文字*",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bold-italic text split around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "***粗斜体里的 `bi_code` 文字***",
+      "actual": "***粗斜体里的*** `bi_code` ***文字***",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "italic text holding only inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "*`inline_code`*",
+      "actual": "`inline_code`",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bold-italic text holding only inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "***`bi_code`***",
+      "actual": "`bi_code`",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "nested strong and italic split around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": false,
+      "written": "**outer *inner `code` end* tail**",
+      "actual": "**outer *inner*** `code` ***end* tail**",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "lost italic text around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": true,
+      "written": "*斜体里的 `inline_code` 文字*",
+      "actual": "斜体里的 `inline_code` 文字",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "italic turned into bold around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": true,
+      "written": "*斜体里的 `inline_code` 文字*",
+      "actual": "**斜体里的** `inline_code` **文字**",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bold-italic downgraded to bold around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": true,
+      "written": "***粗斜体里的 `bi_code` 文字***",
+      "actual": "**粗斜体里的** `bi_code` **文字**",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "bold-italic downgraded to italic around inline code",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": true,
+      "written": "***粗斜体里的 `bi_code` 文字***",
+      "actual": "*粗斜体里的* `bi_code` *文字*",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "edited code inside split italic text",
+      "category": "strong-code",
+      "criticalFalsePositiveGuard": true,
+      "written": "*斜体里的 `inline_code` 文字*",
+      "actual": "*斜体里的* `other_code` *文字*",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "reference-style link inlined by Linear",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "[Ref Link][r1]\n\n[r1]: https://example.com/ref-target",
+      "actual": "[Ref Link](<https://example.com/ref-target>)",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "reference-style link with title inlined and title stripped",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "[Ref Link][r1]\n\n[r1]: https://example.com/ref-target \"Ref Title\"",
+      "actual": "[Ref Link](<https://example.com/ref-target>)",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "reference-style link defined before paragraph inlined",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "[r1]: https://example.com/ref-target\n\nSee [Ref Link][r1].",
+      "actual": "See [Ref Link](<https://example.com/ref-target>).",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "collapsed reference-style link inlined",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "[Ref Link][]\n\n[ref link]: https://example.com/ref-target",
+      "actual": "[Ref Link](<https://example.com/ref-target>)",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "inline link rewritten to reference-style link",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[Ref Link](https://example.com/ref-target)",
+      "actual": "[Ref Link][r1]\n\n[r1]: https://example.com/ref-target",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "reference-style link label changed",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[Ref Link][r1]\n\n[r1]: https://example.com/ref-target",
+      "actual": "[Other Link](<https://example.com/ref-target>)",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "unused reference definition dropped",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "正文\n\n[unused]: https://example.com/unused",
+      "actual": "正文",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "email autolink rewritten to mailto link",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "Email <user@example.com> now.",
+      "actual": "Email [user@example.com](<mailto:user@example.com>) now.",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "explicit mailto link rewritten to email autolink",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Email [user@example.com](mailto:user@example.com) now.",
+      "actual": "Email <user@example.com> now.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "email autolink rewritten with different email address",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Email <user@example.com> now.",
+      "actual": "Email [other@example.com](<mailto:other@example.com>) now.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "email autolink rewritten with different link text",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Email <user@example.com> now.",
+      "actual": "Email [contact](<mailto:user@example.com>) now.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "email autolink rewritten with mismatched mailto destination",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Email <user@example.com> now.",
+      "actual": "Email [user@example.com](<mailto:other@example.com>) now.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "email autolink rewritten with unexpected title attribute",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Email <user@example.com> now.",
+      "actual": "Email [user@example.com](<mailto:user@example.com> \"Mail\") now.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "email autolink dropped to bare text",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "Email <user@example.com> now.",
+      "actual": "Email user@example.com now.",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "titled link stripped of title attribute",
+      "category": "link",
+      "criticalFalsePositiveGuard": false,
+      "written": "[Titled](https://example.com/titled \"My Title\")",
+      "actual": "[Titled](<https://example.com/titled>)",
+      "expected": "normalized",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "untitled link gained title attribute",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[Titled](https://example.com/titled)",
+      "actual": "[Titled](<https://example.com/titled> \"My Title\")",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "titled link stripped of title with changed URL",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[Titled](https://example.com/titled \"My Title\")",
+      "actual": "[Titled](<https://example.com/other>)",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "titled link stripped of title with changed text",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "[Titled](https://example.com/titled \"My Title\")",
+      "actual": "[Other](<https://example.com/titled>)",
+      "expected": "different",
+      "source": "kadoraba live probe"
+    },
+    {
+      "name": "image title attribute dropped",
+      "category": "link",
+      "criticalFalsePositiveGuard": true,
+      "written": "![Alt](https://example.com/img.png \"My Title\")",
+      "actual": "![Alt](<https://example.com/img.png>)",
+      "expected": "different",
       "source": "kadoraba live probe"
     }
   ]

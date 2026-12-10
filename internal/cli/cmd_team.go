@@ -289,7 +289,7 @@ type LabelCmd struct {
 }
 
 type LabelListCmd struct {
-	Team            string `name:"team" help:"Filter by team key, name, or UUID."`
+	Team            string `name:"team" help:"Filter by team key, name, or UUID (returns team-specific issue labels only, excluding workspace labels)."`
 	IncludeArchived bool   `name:"include-archived" help:"Include archived labels."`
 	Limit           int    `name:"limit" default:"50" help:"Maximum labels to return."`
 	All             bool   `name:"all" help:"Fetch all pages."`
