@@ -1,13 +1,31 @@
-Without --project, a child issue inherits its parent's project.
+Without --project, a child issue inherits its parent's project when it belongs to the target team, skips inheriting an incompatible cross-team project, and rejects an explicit incompatible --project without mentioning --clear-project.
 -- seed.json --
 {"Project": [
   {"id": "1e000000-0000-4000-8000-000000000001", "name": "Dashboard", "slugId": "a1b2c3d4e5f6", "teams": ["0c000000-0000-4000-8000-000000000001"]},
   {"id": "1e000000-0000-4000-8000-000000000002", "name": "Parent project", "slugId": "b1b2c3d4e5f6", "teams": ["0c000000-0000-4000-8000-000000000001"]},
   {"id": "1e000000-0000-4000-8000-000000000003", "name": "Other team project", "slugId": "c1b2c3d4e5f6", "teams": ["0c000000-0000-4000-8000-000000000002"]}],
- "Team": [{"id": "0c000000-0000-4000-8000-000000000002", "key": "OPS", "name": "Operations"}], "Issue": [{"id": "1a000000-0000-4000-8000-000000000123", "identifier": "ENG-123", "title": "Parent issue", "project": "1e000000-0000-4000-8000-000000000002"}]}
+ "Team": [{"id": "0c000000-0000-4000-8000-000000000002", "key": "OPS", "name": "Operations"}],
+ "WorkflowState": [{"id": "0d000000-0000-4000-8000-000000000021", "team": "0c000000-0000-4000-8000-000000000002", "name": "Backlog", "type": "backlog", "position": 0}],
+ "Issue": [{"id": "1a000000-0000-4000-8000-000000000123", "identifier": "ENG-123", "title": "Parent issue", "project": "1e000000-0000-4000-8000-000000000002"}]}
 -- run --
 linear issue create --title "Child issue" --team ENG --parent ENG-123
 -- stdout --
 Created ENG-124: Child issue
 -- state.json --
 {"Issue": [{"identifier": "ENG-123"}, {"title": "Child issue", "parent": "1a000000-0000-4000-8000-000000000123", "project": "1e000000-0000-4000-8000-000000000002"}]}
+-- run --
+linear issue create --title "Cross-team child" --team OPS --parent ENG-123
+-- stdout --
+Created OPS-1: Cross-team child
+-- state.json --
+{"Issue": [{"identifier": "ENG-123"}, {"identifier": "ENG-124"}, {"title": "Cross-team child", "parent": "1a000000-0000-4000-8000-000000000123", "project": null}]}
+-- run --
+linear issue create --title "Bad explicit project" --team OPS --project "Parent project" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}does not belong to target team{{*}}", "suggestion": "Choose a project associated with `--team`, or omit `--project`."}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- mutations.json --
+{}

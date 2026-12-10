@@ -157,10 +157,19 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		if err != nil {
 			return err
 		}
+		if err := checkArchivedWritable("parent issue", ps.Record.ArchivedAt, ps.Record.Trashed); err != nil {
+			return err
+		}
 		inp.ParentID = types.Some(ps.Record.ID)
 		if c.Project == "" && ps.Record.Project != nil {
-			projectID = ps.Record.Project.ID
-			inp.ProjectID = types.Some(projectID)
+			belongs, err := projectBelongsToTeam(rt.InflightCtx, client, ps.Record.Project.ID, teamID)
+			if err != nil {
+				return err
+			}
+			if belongs {
+				projectID = ps.Record.Project.ID
+				inp.ProjectID = types.Some(projectID)
+			}
 		}
 	}
 	if c.Project != "" {
@@ -168,15 +177,18 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		if err := verifyProjectTeamMembership(rt.InflightCtx, client, pid, teamID); err != nil {
+		belongs, err := projectBelongsToTeam(rt.InflightCtx, client, pid, teamID)
+		if err != nil {
 			return err
+		}
+		if !belongs {
+			return clierr.Validation(
+				fmt.Sprintf("Project %q does not belong to target team %q.", pid, teamID),
+				"Choose a project associated with `--team`, or omit `--project`.",
+			)
 		}
 		projectID = pid
 		inp.ProjectID = types.Some(pid)
-	} else if projectID != "" {
-		if err := verifyProjectTeamMembership(rt.InflightCtx, client, projectID, teamID); err != nil {
-			return err
-		}
 	}
 	if c.Milestone != "" {
 		if projectID == "" {
