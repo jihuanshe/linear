@@ -37,7 +37,7 @@ type SchemaCmd struct {
 }
 
 func (c *SchemaCmd) Run(rt *Runtime) error {
-	hasRef, hasSearch := c.Ref != nil, hasFlag(rt.Args, "--search")
+	hasRef, hasSearch := c.Ref != nil, rt.flagSet("search")
 	switch {
 	case hasRef && *c.Ref == "":
 		return clierr.Validation("Type or field reference must not be empty.", "Example: `linear schema Issue` or `linear schema Query.issues`.")
@@ -49,7 +49,7 @@ func (c *SchemaCmd) Run(rt *Runtime) error {
 		return clierr.Validation("`--live` only prints the whole SDL; omit the reference and `--search`.", "")
 	case c.Unauthenticated && !c.Live:
 		return clierr.Validation("`--unauthenticated` requires `--live`.", "")
-	case hasFlag(rt.Args, "--limit") && !hasSearch:
+	case rt.flagSet("limit") && !hasSearch:
 		return clierr.Validation("`--limit` requires `--search`.", "")
 	}
 	switch {

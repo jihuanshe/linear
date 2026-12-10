@@ -211,7 +211,7 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 	}
 	var parentFolderID string
 	var matchedFolders []string
-	if hasFlag(rt.Args, "--folder") && strings.TrimSpace(c.Folder) == "" {
+	if rt.flagSet("folder") && strings.TrimSpace(c.Folder) == "" {
 		return clierr.Validation("`--folder` cannot be empty.", "")
 	}
 	if c.Folder != "" {

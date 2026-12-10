@@ -35,7 +35,7 @@ func (c *TeamListCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func (c *TeamStatesCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (c *LabelListCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
 	}

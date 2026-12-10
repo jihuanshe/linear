@@ -81,7 +81,7 @@ type Runtime struct {
 	Backend     keyring.Backend
 	Root        *Root
 	KongApp     *kong.Node
-	HasWSFlag   bool
+	flags       map[string]bool // long names of flags given on the command line
 	Timeout     time.Duration
 	Fields      []string
 	DispatchCtx context.Context
@@ -148,7 +148,7 @@ func (rt *Runtime) resolvePrincipal(forDisplay bool) (*auth.Principal, error) {
 	p, err := auth.Resolve(rt.InflightCtx, auth.Options{
 		Env:             rt.mergedEnv,
 		CLIWorkspace:    rt.Root.Workspace,
-		HasCLIWorkspace: rt.HasWSFlag,
+		HasCLIWorkspace: rt.flagSet("workspace"),
 		ConfigWorkspace: cfg.Workspace,
 		Endpoint:        cfg.Endpoint,
 		Backend:         rt.Backend,
@@ -333,7 +333,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 				BaseEnv:     os.LookupEnv,
 				Root:        root,
 				KongApp:     parser.Model.Node,
-				HasWSFlag:   hasFlag(args, "--workspace"),
+				flags:       givenFlags(pe.Context),
 				Timeout:     graphql.DefaultTimeout,
 				DispatchCtx: dispatchCtx,
 				InflightCtx: inflightCtx,
@@ -374,7 +374,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		BaseEnv:     os.LookupEnv,
 		Root:        root,
 		KongApp:     parser.Model.Node,
-		HasWSFlag:   hasFlag(args, "--workspace"),
+		flags:       givenFlags(kctx),
 		Timeout:     graphql.DefaultTimeout,
 		DispatchCtx: dispatchCtx,
 		InflightCtx: inflightCtx,
@@ -568,18 +568,24 @@ func normalizeLiteralFlagValues(args []string) []string {
 	return out
 }
 
-func hasFlag(args []string, name string) bool {
-	prefix := name + "="
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if a == name || strings.HasPrefix(a, prefix) {
-			return true
+// givenFlags returns the long names of the flags Kong parsed from the command
+// line. Defaults and environment values are not included, so a flag set to its
+// zero value (`--limit 0`, `--title=`, `-p0`) still counts as given.
+func givenFlags(kctx *kong.Context) map[string]bool {
+	flags := map[string]bool{}
+	if kctx == nil {
+		return flags
+	}
+	for _, p := range kctx.Path {
+		if p.Flag != nil {
+			flags[p.Flag.Name] = true
 		}
 	}
-	return false
+	return flags
 }
+
+// flagSet reports whether the flag with this long name was given.
+func (rt *Runtime) flagSet(name string) bool { return rt.flags[name] }
 
 func osName() string {
 	if v := os.Getenv("LINEAR_TEST_OS"); v != "" {

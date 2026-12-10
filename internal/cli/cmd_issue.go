@@ -682,12 +682,12 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 }
 
 func (c *IssueUpdateCmd) runBatch(rt *Runtime) error {
-	hasBody := hasFlag(rt.Args, "--body")
-	hasBodyFile := hasFlag(rt.Args, "--body-file")
-	hasReplaceOld := hasFlag(rt.Args, "--replace-old")
-	hasReplaceNew := hasFlag(rt.Args, "--replace-new")
-	hasLabel := hasFlag(rt.Args, "--label")
-	hasBaseFile := hasFlag(rt.Args, "--base-file")
+	hasBody := rt.flagSet("body")
+	hasBodyFile := rt.flagSet("body-file")
+	hasReplaceOld := rt.flagSet("replace-old")
+	hasReplaceNew := rt.flagSet("replace-new")
+	hasLabel := rt.flagSet("label")
+	hasBaseFile := rt.flagSet("base-file")
 	if hasBody || hasBodyFile || c.Edit || hasReplaceOld || hasReplaceNew || hasLabel || hasBaseFile || len(c.IfMatch) > 0 || len(c.Expect) > 0 || len(c.ExpectField) > 0 {
 		return clierr.Validation(
 			"Multi-ID `issue update` only supports idempotent discrete assignments and incremental `--add-label`/`--remove-label`.",
@@ -801,25 +801,25 @@ func (c *IssueUpdateCmd) executeOne(rt *Runtime, id string) (map[string]any, cli
 }
 
 func (c *IssueUpdateCmd) runSingleStandard(rt *Runtime, targetID string) error {
-	hasTitle := hasFlag(rt.Args, "--title")
-	hasBody := hasFlag(rt.Args, "--body")
-	hasBodyFile := hasFlag(rt.Args, "--body-file")
-	hasReplaceOld := hasFlag(rt.Args, "--replace-old")
-	hasReplaceNew := hasFlag(rt.Args, "--replace-new")
-	hasPriority := hasFlag(rt.Args, "--priority") || hasFlag(rt.Args, "-p")
-	hasEstimate := hasFlag(rt.Args, "--estimate")
-	hasDueDate := hasFlag(rt.Args, "--due-date")
-	hasState := hasFlag(rt.Args, "--state")
-	hasAssignee := hasFlag(rt.Args, "--assignee")
-	hasTeam := hasFlag(rt.Args, "--team")
-	hasProject := hasFlag(rt.Args, "--project")
-	hasParent := hasFlag(rt.Args, "--parent")
-	hasMilestone := hasFlag(rt.Args, "--milestone")
-	hasCycle := hasFlag(rt.Args, "--cycle")
-	hasLabel := hasFlag(rt.Args, "--label")
+	hasTitle := rt.flagSet("title")
+	hasBody := rt.flagSet("body")
+	hasBodyFile := rt.flagSet("body-file")
+	hasReplaceOld := rt.flagSet("replace-old")
+	hasReplaceNew := rt.flagSet("replace-new")
+	hasPriority := rt.flagSet("priority")
+	hasEstimate := rt.flagSet("estimate")
+	hasDueDate := rt.flagSet("due-date")
+	hasState := rt.flagSet("state")
+	hasAssignee := rt.flagSet("assignee")
+	hasTeam := rt.flagSet("team")
+	hasProject := rt.flagSet("project")
+	hasParent := rt.flagSet("parent")
+	hasMilestone := rt.flagSet("milestone")
+	hasCycle := rt.flagSet("cycle")
+	hasLabel := rt.flagSet("label")
 	hasAddLabel := len(c.AddLabel) > 0
 	hasRemoveLabel := len(c.RemoveLabel) > 0
-	hasBaseFile := hasFlag(rt.Args, "--base-file")
+	hasBaseFile := rt.flagSet("base-file")
 
 	// 1. Validate all local flag mutex rules before claiming auth or network.
 	bodyModes := 0

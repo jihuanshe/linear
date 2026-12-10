@@ -60,7 +60,7 @@ func (c *InitiativeListCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
 	}
@@ -361,18 +361,18 @@ func (c *InitiativeUpdateCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
 	}
-	hasName := hasFlag(rt.Args, "--name")
-	hasDesc := hasFlag(rt.Args, "--description")
-	hasDescFile := hasFlag(rt.Args, "--description-file")
-	hasCont := hasFlag(rt.Args, "--content")
-	hasContFile := hasFlag(rt.Args, "--content-file")
-	hasRepOld := hasFlag(rt.Args, "--replace-old")
-	hasRepNew := hasFlag(rt.Args, "--replace-new")
-	hasStatus := hasFlag(rt.Args, "--status")
-	hasTarget := hasFlag(rt.Args, "--target-date")
-	hasColor := hasFlag(rt.Args, "--color")
-	hasIcon := hasFlag(rt.Args, "--icon")
-	hasOwner := hasFlag(rt.Args, "--owner")
+	hasName := rt.flagSet("name")
+	hasDesc := rt.flagSet("description")
+	hasDescFile := rt.flagSet("description-file")
+	hasCont := rt.flagSet("content")
+	hasContFile := rt.flagSet("content-file")
+	hasRepOld := rt.flagSet("replace-old")
+	hasRepNew := rt.flagSet("replace-new")
+	hasStatus := rt.flagSet("status")
+	hasTarget := rt.flagSet("target-date")
+	hasColor := rt.flagSet("color")
+	hasIcon := rt.flagSet("icon")
+	hasOwner := rt.flagSet("owner")
 
 	if (hasTarget && c.ClearTargetDate) || (hasColor && c.ClearColor) || (hasIcon && c.ClearIcon) || (hasOwner && c.ClearOwner) {
 		return clierr.Validation("Cannot combine a field flag with its matching `--clear-*` flag.", "")

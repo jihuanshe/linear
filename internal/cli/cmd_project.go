@@ -51,7 +51,7 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, true, true); err != nil {
 		return err
 	}
-	limit, fetchAll, err := parseLimitArgs(c.Limit, hasFlag(rt.Args, "--limit"), c.All)
+	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
 	}
@@ -610,21 +610,21 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	if err := requireSupportedOutput(rt, true, false, true); err != nil {
 		return err
 	}
-	hasName := hasFlag(rt.Args, "--name")
-	hasDesc := hasFlag(rt.Args, "--description")
-	hasDescFile := hasFlag(rt.Args, "--description-file")
-	hasCont := hasFlag(rt.Args, "--content")
-	hasContFile := hasFlag(rt.Args, "--content-file")
-	hasRepOld := hasFlag(rt.Args, "--replace-old")
-	hasRepNew := hasFlag(rt.Args, "--replace-new")
-	hasStart := hasFlag(rt.Args, "--start-date")
-	hasTarget := hasFlag(rt.Args, "--target-date")
-	hasStatus := hasFlag(rt.Args, "--status")
-	hasLead := hasFlag(rt.Args, "--lead")
-	hasTeam := hasFlag(rt.Args, "--team")
+	hasName := rt.flagSet("name")
+	hasDesc := rt.flagSet("description")
+	hasDescFile := rt.flagSet("description-file")
+	hasCont := rt.flagSet("content")
+	hasContFile := rt.flagSet("content-file")
+	hasRepOld := rt.flagSet("replace-old")
+	hasRepNew := rt.flagSet("replace-new")
+	hasStart := rt.flagSet("start-date")
+	hasTarget := rt.flagSet("target-date")
+	hasStatus := rt.flagSet("status")
+	hasLead := rt.flagSet("lead")
+	hasTeam := rt.flagSet("team")
 	hasAddTeam := len(c.AddTeam) > 0
 	hasRemTeam := len(c.RemoveTeam) > 0
-	hasLabel := hasFlag(rt.Args, "--label")
+	hasLabel := rt.flagSet("label")
 	hasAddLabel := len(c.AddLabel) > 0
 	hasRemLabel := len(c.RemoveLabel) > 0
 
