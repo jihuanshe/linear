@@ -96,7 +96,7 @@ jobs:
         run: |
           dprint check
           mise run check-types
-          node --test --test-concurrency=1 test/conformance/*.test.ts test/install.test.ts test/toolchain-version.test.ts
+          mise run test:harness
           mise exec -- prek validate-config prek.toml
           mise run lint:markdown
           mise run lint:copy
@@ -282,9 +282,6 @@ jobs:
 
       - name: Install locked npm dependencies
         run: npm ci --no-audit --no-fund
-
-      - name: Test fake-linear harness
-        run: node --test conformance/fake-linear/server_test.ts
 
       - name: Build v2 Go executable
         run: |
