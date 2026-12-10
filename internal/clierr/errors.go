@@ -3,6 +3,7 @@
 package clierr
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -218,8 +219,15 @@ func (e *Error) FormatStderr(debug bool) string {
 	if e.Suggestion != "" {
 		msg += fmt.Sprintf("Hint: %s\n", e.Suggestion)
 	}
-	if debug && e.Cause != nil {
-		msg += fmt.Sprintf("Debug: %v\n", e.Cause)
+	if debug {
+		if e.Cause != nil {
+			msg += fmt.Sprintf("Debug: %v\n", e.Cause)
+		}
+		if len(e.Details) > 0 {
+			if b, err := json.Marshal(e.Details); err == nil {
+				msg += fmt.Sprintf("Debug details: %s\n", b)
+			}
+		}
 	}
 	return msg
 }

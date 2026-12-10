@@ -23,7 +23,8 @@ type Options struct {
 	Fields       []string
 	OutputPath   string
 	SpillDir     string
-	DisallowDisk bool // True for credentials, signed URLs, and failure receipts.
+	SpillExt     string // File extension for --spill files (e.g. ".json", ".jsonl", ".txt").
+	DisallowDisk bool   // True for credentials, signed URLs, and failure receipts.
 }
 
 // IsTTY reports whether f is attached to a character terminal.
@@ -76,6 +77,9 @@ func EmitJSON(stdout io.Writer, v any, opts Options) error {
 	if err != nil {
 		return clierr.Wrap(clierr.InternalError, "Failed to serialize JSON output.", "", err)
 	}
+	if opts.SpillExt == "" {
+		opts.SpillExt = ".json"
+	}
 	return EmitBytes(stdout, data, opts)
 }
 
@@ -115,7 +119,11 @@ func EmitBytes(stdout io.Writer, data []byte, opts Options) error {
 		} else if statErr != nil {
 			return clierr.Wrap(clierr.InternalError, fmt.Sprintf("Failed to inspect spill directory %s.", opts.SpillDir), "", statErr)
 		}
-		f, err := os.CreateTemp(opts.SpillDir, "linear-*.json")
+		ext := opts.SpillExt
+		if ext == "" {
+			ext = ".txt"
+		}
+		f, err := os.CreateTemp(opts.SpillDir, "linear-*"+ext)
 		if err != nil {
 			return clierr.Wrap(clierr.InternalError, "Failed to create spill file.", "", err)
 		}

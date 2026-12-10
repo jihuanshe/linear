@@ -88,13 +88,50 @@ type Runtime struct {
 	InflightCtx context.Context
 	SignalCode  func() int
 
-	cfg       *config.Config
-	dotEnv    map[string]string
-	principal *auth.Principal
-	client    *graphql.Client
-	effect    clierr.Effect
-	jsonMode  bool
-	debug     bool
+	cfg         *config.Config
+	dotEnv      map[string]string
+	principal   *auth.Principal
+	client      *graphql.Client
+	effect      clierr.Effect
+	jsonMode    bool
+	debug       bool
+	rawStdout   io.Writer
+	captureOut  *bytes.Buffer
+	diskHandled bool
+}
+
+func (rt *Runtime) realStdout() io.Writer {
+	if rt.rawStdout != nil {
+		return rt.rawStdout
+	}
+	return rt.Stdout
+}
+
+func (rt *Runtime) enableOutputCapture() {
+	if rt.Root.Output == "" && rt.Root.Spill == "" {
+		return
+	}
+	rt.captureOut = &bytes.Buffer{}
+	rt.Stdout = rt.captureOut
+}
+
+func (rt *Runtime) flushCapturedOutput() error {
+	if rt.captureOut == nil {
+		return nil
+	}
+	if rt.diskHandled {
+		if rt.captureOut.Len() > 0 {
+			_, err := rt.rawStdout.Write(rt.captureOut.Bytes())
+			return err
+		}
+		return nil
+	}
+	return output.EmitBytes(rt.rawStdout, rt.captureOut.Bytes(), output.Options{
+		Pretty:     rt.StdoutTTY,
+		OutputPath: rt.Root.Output,
+		SpillDir:   rt.Root.Spill,
+		SpillExt:   ".txt",
+	})
 }
 
 func (rt *Runtime) recordEffect(eff clierr.Effect) {
@@ -102,6 +139,9 @@ func (rt *Runtime) recordEffect(eff clierr.Effect) {
 }
 
 func (rt *Runtime) outputOptions(disallowDisk bool) output.Options {
+	if !disallowDisk && (rt.Root.Output != "" || rt.Root.Spill != "") {
+		rt.diskHandled = true
+	}
 	return output.Options{
 		Pretty:       rt.StdoutTTY,
 		Fields:       rt.Fields,
@@ -204,6 +244,12 @@ func (rt *Runtime) validateGlobalFlags() error {
 			"Flags `--json`, `--jsonl`, and `--quiet` are mutually exclusive.",
 			"Specify at most one output mode flag.",
 		)
+	}
+	if rt.flagSet("output") && strings.TrimSpace(rt.Root.Output) == "" {
+		return clierr.Validation("`--output` must not be empty.", "Provide a destination file path.")
+	}
+	if rt.flagSet("spill") && strings.TrimSpace(rt.Root.Spill) == "" {
+		return clierr.Validation("`--spill` must not be empty.", "Provide a destination directory path.")
 	}
 	if rt.Root.Output != "" && rt.Root.Spill != "" {
 		return clierr.Validation("Cannot combine `--output` and `--spill`.", "Choose one output target.")
@@ -322,6 +368,7 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 			effect:      clierr.EffectNone,
 			jsonMode:    jsonMode,
 			debug:       debug,
+			rawStdout:   stdout,
 		}
 	}
 
@@ -355,7 +402,12 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		if sErr := requireSupportedOutput(rt, true, false, false); sErr != nil {
 			return emitError(stdout, stderr, clierr.As(sErr), rt.jsonMode, stdoutTTY, debug)
 		}
-		if err := (&VersionCmd{}).Run(rt); err != nil {
+		rt.enableOutputCapture()
+		err := (&VersionCmd{}).Run(rt)
+		if err == nil {
+			err = rt.flushCapturedOutput()
+		}
+		if err != nil {
 			return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, debug)
 		}
 		return 0
@@ -376,7 +428,12 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 				if sErr := requireSupportedOutput(rt, true, false, false); sErr != nil {
 					return emitError(stdout, stderr, clierr.As(sErr), rt.jsonMode, stdoutTTY, debug)
 				}
-				if err := emitUsageForPath(rt, groupPath); err != nil {
+				rt.enableOutputCapture()
+				err := emitUsageForPath(rt, groupPath)
+				if err == nil {
+					err = rt.flushCapturedOutput()
+				}
+				if err != nil {
 					return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, debug)
 				}
 				return 0
@@ -406,7 +463,13 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		}
 	}
 
+	if nodePath(kctx.Selected()) != "linear download" {
+		rt.enableOutputCapture()
+	}
 	runErr := kctx.Run(rt)
+	if runErr == nil {
+		runErr = rt.flushCapturedOutput()
+	}
 
 	// Always revoke temporary OAuth tokens on exit (success, failure, or signal).
 	var revokeErr error

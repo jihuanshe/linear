@@ -376,7 +376,7 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 		if !isQuery && raw.StatusCode != http.StatusUnauthorized && raw.StatusCode != http.StatusForbidden && raw.StatusCode != http.StatusTooManyRequests {
 			effect = clierr.EffectUnknown
 		}
-		return nil, httpStatusError(raw.StatusCode, effect)
+		return nil, httpStatusError(raw.StatusCode, raw.RawBody, effect)
 	}
 	return raw, nil
 }
@@ -509,7 +509,7 @@ func (c *Client) doWithRetries(
 				if validEnvelope {
 					return parsed, nil
 				}
-				return nil, httpStatusError(resp.StatusCode, clierr.EffectNone)
+				return nil, httpStatusError(resp.StatusCode, body, clierr.EffectNone)
 			}
 			waitCtx, cancelWait := mergeCancel(budgetCtx, c.DispatchCtx)
 			sErr := c.sleep(waitCtx, wait)
@@ -535,16 +535,17 @@ func (c *Client) doWithRetries(
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			// HTTP 429 indicates the request was rejected before execution.
-			return nil, httpStatusError(resp.StatusCode, clierr.EffectNone)
+			return nil, httpStatusError(resp.StatusCode, body, clierr.EffectNone)
 		}
 		if !isQuery {
-			return nil, clierr.New(
+			return nil, clierr.Wrap(
 				clierr.NetworkError,
 				fmt.Sprintf("Invalid GraphQL response envelope (HTTP %d).", resp.StatusCode),
 				"Inspect remote state before retrying this mutation.",
+				httpBodyDebugError(resp.StatusCode, body),
 			).WithEffect(clierr.EffectUnknown)
 		}
-		return nil, httpStatusError(resp.StatusCode, clierr.EffectNone)
+		return nil, httpStatusError(resp.StatusCode, body, clierr.EffectNone)
 	}
 	return nil, clierr.New(clierr.NetworkError, "GraphQL query exhausted retry attempts.", "")
 }
@@ -663,15 +664,55 @@ func allMatch(items []GraphQLErrorItem, fn func(GraphQLErrorItem) bool) bool {
 	return true
 }
 
-func httpStatusError(status int, effect clierr.Effect) *clierr.Error {
+func httpStatusError(status int, body []byte, effect clierr.Effect) *clierr.Error {
+	cause := httpBodyDebugError(status, body)
 	switch status {
 	case 401, 403:
-		return clierr.Auth(fmt.Sprintf("Authentication failed (HTTP %d).", status), "").WithEffect(effect)
+		return clierr.Wrap(clierr.AuthError, fmt.Sprintf("Authentication failed (HTTP %d).", status), "", cause).WithEffect(effect)
 	case 429:
-		return clierr.New(clierr.RateLimited, "Rate limited by Linear API (HTTP 429).", "").WithEffect(effect)
+		return clierr.Wrap(clierr.RateLimited, "Rate limited by Linear API (HTTP 429).", "", cause).WithEffect(effect)
 	default:
-		return clierr.New(clierr.NetworkError, fmt.Sprintf("Unexpected HTTP %d from Linear API.", status), "").WithEffect(effect)
+		return clierr.Wrap(clierr.NetworkError, fmt.Sprintf("Unexpected HTTP %d from Linear API.", status), "", cause).WithEffect(effect)
 	}
+}
+
+func httpBodyDebugError(status int, body []byte) error {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 512 {
+		trimmed = append(append([]byte(nil), trimmed[:512]...), "..."...)
+	}
+	if len(trimmed) == 0 {
+		return fmt.Errorf("http_status=%d", status)
+	}
+	return fmt.Errorf("http_status=%d body=%s", status, trimmed)
+}
+
+// DebugError summarizes HTTP status and GraphQL errors (including extensions,
+// path, and locations) for LINEAR_DEBUG=1 stderr output without altering stdout
+// JSON envelopes.
+func (r *RawResponse) DebugError() error {
+	if r == nil {
+		return nil
+	}
+	var parts []string
+	if r.StatusCode != 0 {
+		parts = append(parts, fmt.Sprintf("http_status=%d", r.StatusCode))
+	}
+	if len(r.Errors) > 0 {
+		if b, err := json.Marshal(r.Errors); err == nil {
+			parts = append(parts, fmt.Sprintf("errors=%s", b))
+		}
+	} else if len(r.RawBody) > 0 {
+		trimmed := bytes.TrimSpace(r.RawBody)
+		if len(trimmed) > 512 {
+			trimmed = append(append([]byte(nil), trimmed[:512]...), "..."...)
+		}
+		parts = append(parts, fmt.Sprintf("body=%s", trimmed))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return errors.New("graphql: " + strings.Join(parts, " "))
 }
 
 func parseRetryAfter(val string) (time.Duration, bool) {
