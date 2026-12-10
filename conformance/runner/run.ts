@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { API_KEY, FakeLinear, type FaultRule } from "../fake-linear/server.ts"
-import { type Seed, Store, WORLD_NOW } from "../fake-linear/store.ts"
+import { type Seed, Store } from "../fake-linear/store.ts"
 import { type Case, formatTxtar, type Section, type Step } from "./case.ts"
 import { collect, exitCode } from "./process.ts"
 import {
@@ -195,8 +195,6 @@ function childEnv(
     NO_COLOR: "1",
     TERM: "dumb",
     LINEAR_GRAPHQL_ENDPOINT: endpoint,
-    // Relative dates count from the fake world's current time.
-    LINEAR_NOW: WORLD_NOW,
   }
   const hasExplicitAuth = "LINEAR_API_KEY" in extra ||
     "LINEAR_CLIENT_ID" in extra ||

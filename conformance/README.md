@@ -13,13 +13,12 @@ mise run conformance -- --binary "$PWD/outputs/conformance/linear"
 
 Each run gets a fresh `HOME` (and `XDG_CONFIG_HOME`), a fresh working directory, and only these variables, plus any from the case's `env` sections:
 
-| Variable                  | Meaning                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------ |
-| `LINEAR_API_KEY`          | The credential to send in the `Authorization` header.                          |
-| `LINEAR_GRAPHQL_ENDPOINT` | The GraphQL endpoint to use instead of api.linear.app.                         |
-| `LINEAR_NOW`              | The current time for relative dates such as "3 days ago"; invalid values fail. |
-| `NO_COLOR`, `TERM=dumb`   | No terminal styling.                                                           |
-| `TZ=UTC`, `LANG=C.UTF-8`  | Fixed time zone and locale.                                                    |
+| Variable                  | Meaning                                                |
+| ------------------------- | ------------------------------------------------------ |
+| `LINEAR_API_KEY`          | The credential to send in the `Authorization` header.  |
+| `LINEAR_GRAPHQL_ENDPOINT` | The GraphQL endpoint to use instead of api.linear.app. |
+| `NO_COLOR`, `TERM=dumb`   | No terminal styling.                                   |
+| `TZ=UTC`, `LANG=C.UTF-8`  | Fixed time zone and locale.                            |
 
 ## Fake Linear
 
