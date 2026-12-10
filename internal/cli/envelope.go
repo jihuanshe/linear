@@ -96,6 +96,19 @@ type linearNode struct {
 	ToProject         linearRef `json:"toProject"`
 }
 
+// objectStatusNode is a node whose `status` is an object (projects).
+type objectStatusNode struct {
+	linearNode
+	Status linearRef `json:"status"`
+}
+
+// enumStatusNode is a node whose `status` is a string enum (initiatives,
+// project milestones).
+type enumStatusNode struct {
+	linearNode
+	Status string `json:"status"`
+}
+
 // passNode is a Linear object that is emitted exactly as decoded (Raw) while
 // the CLI reads the fields it needs from a typed View of the same JSON. A View
 // field of the wrong JSON type stays zero, as a missing field does.

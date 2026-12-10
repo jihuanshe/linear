@@ -79,21 +79,21 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 		filter["lead"] = map[string]any{"id": map[string]any{"eq": uid}}
 	}
 	var org orgMeta
-	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, pi, err := fetchAllPages(rt.InflightCtx, limit, fetchAll, 50, func(ctx context.Context, after *string, first int) (Connection[passNode[objectStatusNode]], error) {
 		vars := map[string]any{"first": first, "after": after, "includeArchived": c.IncludeArchived}
 		if len(filter) > 0 {
 			vars["filter"] = filter
 		}
 		raw, err := queryExec(ctx, client, projectListQuery, vars)
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[objectStatusNode]]{}, err
 		}
 		var d struct {
-			Organization orgMeta                    `json:"organization"`
-			Projects     Connection[map[string]any] `json:"projects"`
+			Organization orgMeta                                `json:"organization"`
+			Projects     Connection[passNode[objectStatusNode]] `json:"projects"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid projects response.", "", err)
+			return Connection[passNode[objectStatusNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid projects response.", "", err)
 		}
 		org = d.Organization
 		return d.Projects, nil
@@ -102,21 +102,22 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 		return err
 	}
 	for _, n := range nodes {
-		if err := paginateSubConnection(rt.InflightCtx, client, "project", strField(n, "id"), "teams", subConnectionQuery("project", "teams", "id key name"), n); err != nil {
+		if err := paginateSubConnection(rt.InflightCtx, client, "project", n.View.ID, "teams", subConnectionQuery("project", "teams", "id key name"), n.Raw); err != nil {
 			return err
 		}
 	}
-	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n map[string]any) string {
-		return strField(n, "id")
+	return emitList(rt, nodes, pi, &listMeta{Organization: org}, func(n passNode[objectStatusNode]) string {
+		return n.View.ID
 	}, func(s ui.Style, w io.Writer) {
 		rows := make([][]string, 0, len(nodes))
-		for _, n := range nodes {
-			st := s.StatusBadge(nestedStr(n, "status", "type"), nestedStr(n, "status", "name"))
-			lead := nestedStr(n, "lead", "displayName")
+		for _, node := range nodes {
+			n := &node.View
+			st := s.StatusBadge(n.Status.Type, n.Status.Name)
+			lead := n.Lead.DisplayName
 			if lead == "" {
-				lead = nestedStr(n, "lead", "name")
+				lead = n.Lead.Name
 			}
-			rows = append(rows, []string{strField(n, "slugId"), strField(n, "name"), st, lead, strField(n, "targetDate")})
+			rows = append(rows, []string{n.SlugID, n.Name, st, lead, n.TargetDate})
 		}
 		s.RenderTable(w, []string{"SLUG", "NAME", "STATUS", "LEAD", "TARGET"}, rows, []int{14, 36, 18, 18, 12})
 	})
@@ -170,12 +171,12 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 			return err
 		}
 		var d struct {
-			Project map[string]any `json:"project"`
+			Project *passNode[linearNode] `json:"project"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Project == nil {
 			return clierr.NotFound(fmt.Sprintf("Project %q not found.", c.ID), "")
 		}
-		u := strField(d.Project, "url")
+		u := d.Project.View.URL
 		if err := openBrowser(u); err != nil {
 			return err
 		}
@@ -225,7 +226,9 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 		return clierr.Wrap(clierr.GraphQLError, "Invalid project payload.", "", err)
 	}
 	proj := decodeRawMap(d.Project)
-	pid := strField(proj, "id")
+	var view objectStatusNode
+	_ = json.Unmarshal(d.Project, &view)
+	pid := view.ID
 	// Paginate requested sub-connections individually without re-fetching content.
 	type subSpec struct{ key, field, sel string }
 	for _, sub := range []subSpec{
@@ -255,59 +258,65 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 	return emitSingleEntity(rt, proj, meta, pid, func(s ui.Style, w io.Writer) {
 		fields := [][2]string{
 			{"ID", pid},
-			{"Slug", strField(proj, "slugId")},
-			{"Status", s.StatusBadge(nestedStr(proj, "status", "type"), nestedStr(proj, "status", "name"))},
-			{"Lead", nestedStr(proj, "lead", "displayName")},
-			{"Start", strField(proj, "startDate")},
-			{"Target", strField(proj, "targetDate")},
-			{"Summary", strField(proj, "description")},
+			{"Slug", view.SlugID},
+			{"Status", s.StatusBadge(view.Status.Type, view.Status.Name)},
+			{"Lead", view.Lead.DisplayName},
+			{"Start", view.StartDate},
+			{"Target", view.TargetDate},
+			{"Summary", view.Description},
 		}
-		s.RenderCard(w, strField(proj, "name"), strField(proj, "url"), fields, strField(proj, "content"))
+		s.RenderCard(w, view.Name, view.URL, fields, view.Content)
 		renderIncludedSections(s, w, proj, inc, []includedSection{
 			{
 				key: "teams", connField: "teams", title: "Teams",
 				headers: []string{"KEY", "NAME", "ID"}, maxWidths: []int{10, 32, 38},
-				row: func(_ ui.Style, n map[string]any) []string {
-					return []string{strField(n, "key"), strField(n, "name"), strField(n, "id")}
+				row: func(_ ui.Style, m map[string]any) []string {
+					n := viewOf[linearNode](m)
+					return []string{n.Key, n.Name, n.ID}
 				},
 			},
 			{
 				key: "updates", connField: "projectUpdates", title: "Updates",
 				headers: []string{"CREATED", "HEALTH", "AUTHOR", "BODY"}, maxWidths: []int{24, 12, 18, 60},
-				row: func(_ ui.Style, n map[string]any) []string {
-					author := nestedStr(n, "user", "displayName")
+				row: func(_ ui.Style, m map[string]any) []string {
+					n := viewOf[linearNode](m)
+					author := n.User.DisplayName
 					if author == "" {
-						author = nestedStr(n, "user", "name")
+						author = n.User.Name
 					}
-					return []string{strField(n, "createdAt"), strField(n, "health"), author, strField(n, "body")}
+					return []string{n.CreatedAt, n.Health, author, n.Body}
 				},
 			},
 			{
 				key: "issues", connField: "issues", title: "Issues",
 				headers: []string{"KEY", "STATE", "TITLE"}, maxWidths: []int{12, 18, 56},
-				row: func(st ui.Style, n map[string]any) []string {
-					return []string{strField(n, "identifier"), st.StatusBadge(nestedStr(n, "state", "type"), nestedStr(n, "state", "name")), strField(n, "title")}
+				row: func(st ui.Style, m map[string]any) []string {
+					n := viewOf[linearNode](m)
+					return []string{n.Identifier, st.StatusBadge(n.State.Type, n.State.Name), n.Title}
 				},
 			},
 			{
 				key: "labels", connField: "labels", title: "Labels",
 				headers: []string{"NAME", "COLOR", "ID"}, maxWidths: []int{28, 10, 38},
-				row: func(_ ui.Style, n map[string]any) []string {
-					return []string{strField(n, "name"), strField(n, "color"), strField(n, "id")}
+				row: func(_ ui.Style, m map[string]any) []string {
+					n := viewOf[linearNode](m)
+					return []string{n.Name, n.Color, n.ID}
 				},
 			},
 			{
 				key: "milestones", connField: "projectMilestones", title: "Milestones",
 				headers: []string{"NAME", "STATUS", "TARGET", "ID"}, maxWidths: []int{30, 14, 12, 38},
-				row: func(_ ui.Style, n map[string]any) []string {
-					return []string{strField(n, "name"), strField(n, "status"), strField(n, "targetDate"), strField(n, "id")}
+				row: func(_ ui.Style, m map[string]any) []string {
+					n := viewOf[enumStatusNode](m)
+					return []string{n.Name, n.Status, n.TargetDate, n.ID}
 				},
 			},
 			{
 				key: "documents", connField: "documents", title: "Documents",
 				headers: []string{"SLUG", "TITLE", "UPDATED"}, maxWidths: []int{14, 44, 24},
-				row: func(_ ui.Style, n map[string]any) []string {
-					return []string{strField(n, "slugId"), strField(n, "title"), strField(n, "updatedAt")}
+				row: func(_ ui.Style, m map[string]any) []string {
+					n := viewOf[linearNode](m)
+					return []string{n.SlugID, n.Title, n.UpdatedAt}
 				},
 			},
 		})
@@ -439,13 +448,11 @@ func fetchProjectSnapshot(ctx context.Context, client *graphql.Client, id string
 
 func extractConnIDs(m map[string]any, field string) []string {
 	conn, _ := m[field].(map[string]any)
-	nodes, _ := conn["nodes"].([]any)
+	nodes := viewOf[Connection[linearRef]](conn).Nodes
 	out := make([]string, 0, len(nodes))
-	for _, item := range nodes {
-		if nm, ok := item.(map[string]any); ok {
-			if id := strField(nm, "id"); id != "" {
-				out = append(out, id)
-			}
+	for _, n := range nodes {
+		if n.ID != "" {
+			out = append(out, n.ID)
 		}
 	}
 	return out
@@ -455,7 +462,7 @@ func resolveProjectStatusID(ctx context.Context, client *graphql.Client, ref str
 	if uuidRe.MatchString(ref) {
 		return ref, nil
 	}
-	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearRef]], error) {
 		raw, err := queryExec(ctx, client, `query ProjectStatuses($first: Int, $after: String) {
   projectStatuses(first: $first, after: $after) {
     nodes { id name type }
@@ -463,13 +470,13 @@ func resolveProjectStatusID(ctx context.Context, client *graphql.Client, ref str
   }
 }`, map[string]any{"first": first, "after": after})
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearRef]]{}, err
 		}
 		var d struct {
-			ProjectStatuses Connection[map[string]any] `json:"projectStatuses"`
+			ProjectStatuses Connection[passNode[linearRef]] `json:"projectStatuses"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearRef]]{}, err
 		}
 		return d.ProjectStatuses, nil
 	})
@@ -478,8 +485,8 @@ func resolveProjectStatusID(ctx context.Context, client *graphql.Client, ref str
 	}
 	var matched []string
 	for _, n := range nodes {
-		if strings.EqualFold(strField(n, "name"), ref) {
-			matched = append(matched, strField(n, "id"))
+		if strings.EqualFold(n.View.Name, ref) {
+			matched = append(matched, n.View.ID)
 		}
 	}
 	if len(matched) == 0 {
@@ -505,7 +512,7 @@ func resolveProjectLabelIDs(ctx context.Context, client *graphql.Client, refs []
 	if allUUID {
 		return append([]string(nil), refs...), nil
 	}
-	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearRef]], error) {
 		raw, err := queryExec(ctx, client, `query ProjectLabels($first: Int, $after: String) {
   projectLabels(first: $first, after: $after) {
     nodes { id name }
@@ -513,13 +520,13 @@ func resolveProjectLabelIDs(ctx context.Context, client *graphql.Client, refs []
   }
 }`, map[string]any{"first": first, "after": after})
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearRef]]{}, err
 		}
 		var d struct {
-			ProjectLabels Connection[map[string]any] `json:"projectLabels"`
+			ProjectLabels Connection[passNode[linearRef]] `json:"projectLabels"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearRef]]{}, err
 		}
 		return d.ProjectLabels, nil
 	})
@@ -534,8 +541,8 @@ func resolveProjectLabelIDs(ctx context.Context, client *graphql.Client, refs []
 		}
 		var hits []string
 		for _, n := range nodes {
-			if strings.EqualFold(strField(n, "name"), ref) {
-				hits = append(hits, strField(n, "id"))
+			if strings.EqualFold(n.View.Name, ref) {
+				hits = append(hits, n.View.ID)
 			}
 		}
 		if len(hits) == 0 {
@@ -1008,27 +1015,27 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 	if len(input) == 0 && len(labelsToAdd) == 0 && len(labelsToRemove) == 0 {
 		return emitUpdateResult(rt, clierr.EffectNone, map[string]any{"id": snap.ID, "slugId": snap.SlugID, "name": snap.Name}, changes, "", readBackDiff{}, snap.ID, fmt.Sprintf("No changes for project %s.", snap.Name))
 	}
-	var updatedProj map[string]any
+	var updatedProj passNode[linearNode]
 	if len(input) > 0 {
 		var rcpt struct {
-			Project map[string]any `json:"project"`
+			Project passNode[linearNode] `json:"project"`
 		}
 		if err := mutate(rt, client, projectUpdateMutation, map[string]any{"id": snap.ID, "input": input}, "projectUpdate", "Project update", &rcpt); err != nil {
 			return err
 		}
-		if strField(rcpt.Project, "id") == "" {
+		if rcpt.Project.View.ID == "" {
 			return receiptMismatch("Project update")
 		}
 		updatedProj = rcpt.Project
 	}
 	runLabelMut := func(query, field, labelID string) error {
 		var rcpt struct {
-			Project map[string]any `json:"project"`
+			Project passNode[linearNode] `json:"project"`
 		}
 		if err := mutate(rt, client, query, map[string]any{"id": snap.ID, "labelId": labelID}, field, field, &rcpt); err != nil {
 			return err
 		}
-		if strField(rcpt.Project, "id") == "" {
+		if rcpt.Project.View.ID == "" {
 			return receiptMismatch(field)
 		}
 		updatedProj = rcpt.Project
@@ -1114,5 +1121,5 @@ func (c *ProjectUpdateCmd) Run(rt *Runtime) error {
 		}
 		return d.status(), d
 	})
-	return emitUpdateResult(rt, clierr.EffectApplied, updatedProj, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated project %s.", strField(updatedProj, "name")))
+	return emitUpdateResult(rt, clierr.EffectApplied, updatedProj, changes, verStatus, rb, snap.ID, fmt.Sprintf("Updated project %s.", updatedProj.View.Name))
 }
