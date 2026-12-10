@@ -768,3 +768,26 @@ func TestIssueExpectFieldComparesPresenceAndJSONType(t *testing.T) {
 		t.Fatalf("mutations = %d, want 0", n)
 	}
 }
+
+// TestIssueExpectReportsUnknownFieldFirstAndAllConflicts asserts --expect
+// results do not depend on map order: an unsupported field always exits 2,
+// and several stale fields are all reported in sorted order.
+func TestIssueExpectReportsUnknownFieldFirstAndAllConflicts(t *testing.T) {
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		if strings.Contains(req.Query, "mutation ") {
+			w.WriteHeader(500)
+			return
+		}
+		_, _ = w.Write([]byte(issueSnapJSON(testIssueUUID, "ENG-1", "d", 2)))
+	})
+	for i := 0; i < 30; i++ {
+		rc, out, _ := runCLI("", "issue", "update", "ENG-1", "--title", "X", "--expect", "title=Old", "--expect", "typo=x", "--json")
+		if rc != 2 {
+			t.Fatalf("run %d: rc=%d stdout=%s, want 2 for the unsupported field", i, rc, out)
+		}
+	}
+	rc, out, _ := runCLI("", "issue", "update", "ENG-1", "--title", "X", "--expect", "title=Old", "--expect", "priority=1", "--json")
+	if rc != 6 || !strings.Contains(out, `"fields":["priority","title"]`) {
+		t.Fatalf("rc=%d stdout=%s, want 6 naming priority and title", rc, out)
+	}
+}

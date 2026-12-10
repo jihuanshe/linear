@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -317,20 +318,32 @@ func checkBaseExpectFields(baseDoc *basis.BaseDocument, fields []string, lookup 
 	return nil
 }
 
+// checkExpectValues rejects any unsupported field first (exit 2), then
+// reports every stale field in name order in one conflict.
 func checkExpectValues(expects map[string]string, lookup func(string) (string, bool)) error {
-	for k, want := range expects {
-		got, ok := lookup(k)
+	keys := slices.Sorted(maps.Keys(expects))
+	got := make(map[string]string, len(keys))
+	for _, k := range keys {
+		v, ok := lookup(k)
 		if !ok {
 			return clierr.Validation(fmt.Sprintf("Unknown field %q in `--expect`/`--expect-field`.", k), "")
 		}
-		if got != want {
-			return clierr.Conflict(
-				fmt.Sprintf("Expected field %q to be %q, but observed %q.", k, want, got),
-				"Re-read the object with `--json` and retry.",
-			).WithDetails(map[string]any{"fields": []string{k}})
+		got[k] = v
+	}
+	var stale, parts []string
+	for _, k := range keys {
+		if got[k] != expects[k] {
+			stale = append(stale, k)
+			parts = append(parts, fmt.Sprintf("%q expected %q, observed %q", k, expects[k], got[k]))
 		}
 	}
-	return nil
+	if len(stale) == 0 {
+		return nil
+	}
+	return clierr.Conflict(
+		fmt.Sprintf("Expected field values changed: %s.", strings.Join(parts, "; ")),
+		"Re-read the object with `--json` and retry.",
+	).WithDetails(map[string]any{"fields": stale})
 }
 
 var readBackWaits = []time.Duration{
@@ -410,7 +423,7 @@ func emitUpdateResult(
 }
 
 func validateAllowedIfMatch(ifMatch map[string]string, allowed ...string) error {
-	for field := range ifMatch {
+	for _, field := range slices.Sorted(maps.Keys(ifMatch)) {
 		if !slices.Contains(allowed, field) {
 			return clierr.Validation(
 				fmt.Sprintf("Unsupported `--if-match` field %q.", field),
