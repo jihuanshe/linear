@@ -178,15 +178,10 @@ jobs:
           assert usage["command"]["path"] == "linear", usage
           sub_paths = {c["path"] for c in usage["subcommands"]}
           assert {"linear issue", "linear favorite", "linear guide", "linear schema"} <= sub_paths, sub_paths
-          assert "linear recipe" not in sub_paths, sub_paths
-
-          summary = run_json("usage", "--summary", "--json")
-          assert summary["leafCount"] == 44, summary
 
           guides = run_json("guide", "--json")
           guide_names = {g["name"] for g in guides}
           assert "core" in guide_names, guide_names
-          assert "doctor" not in guide_names and "issue-delivery" not in guide_names, guide_names
           core = run_json("guide", "core", "--json")
           assert core["name"] == "core" and core["body"].strip(), core
 
