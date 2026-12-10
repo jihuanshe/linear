@@ -59,7 +59,7 @@ func TestEmbeddedGraphQLQueriesValidateAgainstSchema(t *testing.T) {
   organization { id name urlKey }
   issue(id: $id) { ` + buildIssueSelection(map[string]bool{
 			"comments": true, "history": true, "relations": true,
-			"attachments": true, "documents": true, "children": true, "context": true,
+			"attachments": true, "documents": true, "children": true,
 		}) + ` }
 }`,
 		"projectGetFull": `query GetProject($id: String!) {
@@ -451,6 +451,9 @@ func TestUploadNoAuthHeaderAndNoRedirect(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "/put-slot") {
 		t.Fatalf("upload output leaked presigned uploadUrl: %s", out.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) || !strings.Contains(out.String(), `"effect":"applied"`) || !strings.Contains(out.String(), `"assetUrl"`) {
+		t.Fatalf("upload --json must emit write receipt envelope, got: %s", out.String())
 	}
 
 	// Redirect on PUT must be refused with effect=unknown (exit 7).

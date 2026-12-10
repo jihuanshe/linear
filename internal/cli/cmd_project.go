@@ -188,23 +188,25 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 	}
 	if c.Web {
 		raw, err := queryExec(rt.InflightCtx, client, `query ProjectWeb($id: String!) {
+  organization { id name urlKey }
   project(id: $id) { id slugId name url }
 }`, map[string]any{"id": ref})
 		if err != nil {
 			return err
 		}
 		var d struct {
-			Project *passNode[linearNode] `json:"project"`
+			Organization orgMeta               `json:"organization"`
+			Project      *passNode[linearNode] `json:"project"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Project == nil {
 			return clierr.NotFound(fmt.Sprintf("Project %q not found.", c.ID), "")
 		}
-		u := d.Project.View.URL
-		if err := openBrowser(u); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(rt.Stdout, u)
-		return err
+		return emitWebOpen(rt, d.Project.View.URL, map[string]any{
+			"id":     d.Project.View.ID,
+			"slugId": d.Project.View.SlugID,
+			"name":   d.Project.View.Name,
+			"url":    d.Project.View.URL,
+		}, d.Organization)
 	}
 	var extra strings.Builder
 	if inc["teams"] {
@@ -611,11 +613,11 @@ type ProjectUpdateCmd struct {
 	Label           []string `name:"label" help:"Replace full project label set (protected; repeatable)."`
 	AddLabel        []string `name:"add-label" help:"Add project label(s) incrementally (repeatable)."`
 	RemoveLabel     []string `name:"remove-label" help:"Remove project label(s) incrementally (repeatable)."`
-	IfMatch         []string `name:"if-match" help:"Opaque observed-value token: field=token (e.g. description=v2:..., content=v2:...; repeatable)."`
+	IfMatch         []string `name:"if-match" help:"Basis token for observed-value check: field=token (e.g. description=v2:..., content=v2:...; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
 	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
-	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (keeps domain guards)."`
+	Unprotected     bool     `name:"unprotected" help:"Skip observed-value check (keeps domain guards)."`
 }
 
 const projectUpdateMutation = `mutation UpdateProject($id: String!, $input: ProjectUpdateInput!) {

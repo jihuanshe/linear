@@ -157,7 +157,7 @@ var initiativeIncludeAllowed = []string{"projects", "updates", "documents"}
 
 type InitiativeGetCmd struct {
 	ID      string `arg:"" help:"Initiative UUID, slug, or URL."`
-	Include string `name:"include" help:"Comma-separated connections: projects,updates,documents."`
+	Include string `name:"include" help:"Comma-separated connections: projects,updates (JSON: initiativeUpdates),documents."`
 	Full    bool   `name:"full" help:"Include all optional sub-connections."`
 	Web     bool   `name:"web" help:"Open initiative URL in browser (skips content fetch)."`
 }
@@ -183,23 +183,25 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 	}
 	if c.Web {
 		raw, err := queryExec(rt.InflightCtx, client, `query InitiativeWeb($id: String!) {
+  organization { id name urlKey }
   initiative(id: $id) { id slugId name url }
 }`, map[string]any{"id": ref})
 		if err != nil {
 			return err
 		}
 		var d struct {
-			Initiative *passNode[linearNode] `json:"initiative"`
+			Organization orgMeta               `json:"organization"`
+			Initiative   *passNode[linearNode] `json:"initiative"`
 		}
 		if err := raw.DecodeData(&d); err != nil || d.Initiative == nil {
 			return clierr.NotFound(fmt.Sprintf("Initiative %q not found.", c.ID), "")
 		}
-		u := d.Initiative.View.URL
-		if err := openBrowser(u); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(rt.Stdout, u)
-		return err
+		return emitWebOpen(rt, d.Initiative.View.URL, map[string]any{
+			"id":     d.Initiative.View.ID,
+			"slugId": d.Initiative.View.SlugID,
+			"name":   d.Initiative.View.Name,
+			"url":    d.Initiative.View.URL,
+		}, d.Organization)
 	}
 	var extra strings.Builder
 	if inc["projects"] {
@@ -397,11 +399,11 @@ type InitiativeUpdateCmd struct {
 	ClearIcon       bool     `name:"clear-icon" help:"Clear icon."`
 	Owner           string   `name:"owner" help:"Owner user email, name, UUID, or 'self'."`
 	ClearOwner      bool     `name:"clear-owner" help:"Clear owner."`
-	IfMatch         []string `name:"if-match" help:"Opaque observed-value token: field=token (e.g. description=v2:..., content=v2:...; repeatable)."`
+	IfMatch         []string `name:"if-match" help:"Basis token for observed-value check: field=token (e.g. description=v2:..., content=v2:...; repeatable)."`
 	BaseFile        string   `name:"base-file" help:"Saved v2 get --json file or '-'."`
 	Expect          []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
 	ExpectField     []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
-	Unprotected     bool     `name:"unprotected" help:"Skip observed-value basis checks (keeps domain guards)."`
+	Unprotected     bool     `name:"unprotected" help:"Skip observed-value check (keeps domain guards)."`
 }
 
 const initiativeUpdateMutation = `mutation UpdateInitiative($id: String!, $input: InitiativeUpdateInput!) {

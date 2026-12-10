@@ -42,9 +42,7 @@ fi
 
 默认下限为 `0.0.1794558300-g5800a29`。`LINEAR_VERSION=<tag>` 或 `bash install.sh --version <tag>` 跳过 `latest` 解析并直接安装指定 tag（支持预发布版与不低于下限的回滚版本）；`LINEAR_MIN_VERSION=<tag>` 或 `bash install.sh --min-version <tag>` 可以提高下限。成功时向 stderr 输出一行版本、实际重试次数和耗时；失败时输出一行 `WARN`，包含 `phase`（`resolve-version`、`download`、`checksum`、`unpack`、`install`）、具体 `stage`、最近一次 `curl_exit`（未调用时为 `none`）、累计 `retries` 和 `elapsed` 秒数，保留旧入口并返回 0。`--strict` 使失败返回 1。
 
-这段代码先把安装器完整下载到临时文件再执行，临时文件创建或清理失败时也只输出一行 `WARN`，避免半截脚本被执行。下载失败时 curl 最多重试 2 次、单次最长 120 秒，只在开始后的 60 秒内发起重试（服务端 `Retry-After` 超出这个预算时直接放弃，不会等待），之后只输出一行带 `curl_exit` 和 `http_status` 的 `WARN`；curl 退出 0 但最终状态不是 2xx（新版 curl 在 `Retry-After` 超出预算时会这样）也按下载失败处理，不输出 curl 的原始诊断；安装器自身失败时由它输出一行 `WARN` 并返回 0。两种情况下 setup 都继续执行。
-
-下游同步时整体复制上面的代码块，放在 `.agents/setup` 的其他 PATH 初始化之后。
+下载或安装失败时只向 stderr 输出一行 `WARN`（含 `curl_exit`／`http_status` 或 `phase`／`stage`）并继续执行 setup，避免半截脚本被执行。下游同步时整体复制上面的代码块，放在 `.agents/setup` 的其他 PATH 初始化之后。
 
 安装事务使用 `~/.local/bin/.linear-install.lock` 目录锁，重叠调用在 `lock` 阶段失败。PATH 文件与二进制在同一锁内验收，失败时恢复两者。进程被 SIGKILL 等强制终止后，先确认没有安装器仍在运行，再检查遗留的 `.linear-install.*`、login 文件旁的 `.linear-profile.*` 中的 `previous` 备份，恢复需要的文件，最后用 `rmdir ~/.local/bin/.linear-install.lock` 解除锁并重试。
 
@@ -55,7 +53,7 @@ Release 同时提供 `install.sh.sha256`；需要独立检查脚本时，从同�
 在 Linear 的 Settings > Account > Security & Access 创建 Personal API key，再登录并核对身份：
 
 ```bash
-linear auth login
+linear auth login           # 交互式隐藏输入 API key；无交互环境改用 --key-stdin
 linear auth whoami --json
 ```
 
@@ -80,21 +78,13 @@ CLI 按以下顺序选择凭据：
 3. 打开 Client credentials，保存后记下 Client ID 和 Client secret。
 4. 令牌默认只能访问公开团队；需要私有团队时，在应用详情页调整团队访问范围。
 
-运行环境用密钥管理器注入 `LINEAR_CLIENT_ID` 和 `LINEAR_CLIENT_SECRET` 并移除 `LINEAR_API_KEY`，先运行 `linear auth whoami --json`，确认输出 `"app": true`、应用名称和预期的 `organization.urlKey`，再读写目标工作区。
+运行环境用密钥管理器注入 `LINEAR_CLIENT_ID` 和 `LINEAR_CLIENT_SECRET` 并移除 `LINEAR_API_KEY`，无需 `auth login`。先运行 `linear auth whoami --json`，确认输出 `"app": true`、应用名称和预期的 `organization.urlKey`，再读写目标工作区。
 
-Client credentials 要求 Linear OAuth 应用开启 Client credentials，身份为 `actor=app`。在没有已保存登录凭据的运行环境中，通过密钥管理器注入 `LINEAR_CLIENT_ID` 和 `LINEAR_CLIENT_SECRET` 后直接运行命令，无需 `auth login`。选中此模式后，两者缺一或为空时报错。`LINEAR_CLIENT_SCOPE` 默认 `read`，可设为逗号分隔的 scope（如 `read,write`）；同一应用、工作区的进程应保持 scope 一致，改变 scope 会使已有应用令牌失效。App 身份读取 Initiative 还需要 `initiative:read`，`read` 不包含它。读取因 scope 不足被拒时，错误码为 `AuthError`，建议指向 `LINEAR_CLIENT_SCOPE`。
-
-App 身份的 mutation 失败时，stderr 会说明身份来自 `LINEAR_CLIENT_ID`；只有 `read` scope 时标明只读，并提示在 `LINEAR_CLIENT_SCOPE` 中加入 Linear 要求的 scope，或设置 `LINEAR_API_KEY`、运行 `linear auth login` 切换为个人身份。JSON 错误、原生 GraphQL 回执与写入效果仍保留在 stdout。
-
-CLI 在首次认证请求时向 `https://api.linear.app/oauth/token` 换取一个令牌，同一命令的请求共用它；结束时向 `https://api.linear.app/oauth/revoke` 吊销。成功、失败、SIGINT 和 Unix 上的 SIGTERM 都会等待吊销；Windows 强制终止进程和 SIGKILL 无法执行清理。换取与吊销请求各有 10 秒期限，不自动重试。吊销失败时保留命令结果，向 stderr 报告并以非零状态退出；令牌可能仍有效，需要在 Linear 应用页面轮换 Client secret 才能作废该应用的全部 client credentials 令牌。网络中断导致无法取得已签发令牌时也需这样处理。
-
-该应用的另一个令牌刚被吊销时，Linear 可能签发一个从一开始就无法认证的令牌：请求返回 HTTP 401，部分查询返回 HTTP 400 的 `Entity not found: User`。CLI 遇到不含非空 `data` 的 HTTP 401，或在 query 遇到仅含 `INPUT_ERROR` 的 `Entity not found: User` 且用同一令牌单次查询 `viewer` 确认令牌被拒时，换取新令牌并重发 query；新令牌仍被拒时等待后再换，最多换 3 次，核验、等待、换票与重发共用该逻辑请求的 60 秒期限。被拒的 mutation 不重发，之后的请求使用新令牌；缺失 GraphQL 信封的 HTTP 401/403 直接转为 `AuthError`（退出码 4）。被替换的令牌在命令结束时一并尝试吊销，这一步失败不影响退出状态。
-
-收到 SIGINT 或 SIGTERM 后立即停止派发新请求，包括分页、查询重试和后续写入；已发出的请求在进程退出前仍可接收回执。
-
-Linear 的 GraphQL 鉴权可能延迟反映吊销结果；吊销成功后，旧令牌仍可能短暂通过查询。
-
-Client secret 和临时令牌不写入凭据文件、命令参数或诊断输出；`auth key` 在此模式下报错。已有 OAuth access token 仍可通过 `LINEAR_API_KEY` 传入，其吊销由调用方负责。
+- `LINEAR_CLIENT_SCOPE` 默认 `read`，多 scope 用逗号分隔（如 `read,write`）；读取 Initiative 需额外加 `initiative:read`。同一应用应保持 scope 一致，修改 scope 会吊销该应用已有的全部令牌。
+- App 身份的 mutation 失败时，stderr 会注明凭据来源与所需 scope，stdout 仍保留 JSON 错误、原生 GraphQL 回执与写入效果。
+- CLI 在首次请求时换取临时令牌、退出时吊销（SIGINT／SIGTERM 也会等待吊销，Windows 强杀与 SIGKILL 除外）；换票与吊销各限 10 秒，不自动重试。若因吊销失败或网络中断无法作废已签发令牌，需在 Linear 应用页面轮换 Client secret。
+- 若应用令牌因竞态吊销被拒，CLI 对 query 最多自动换票重试 3 次，对 mutation 绝不重发，细节见 [SPEC.md](../SPEC.md#73-传输与-oauth-不变量)。Linear 的鉴权缓存可能短暂延迟反映吊销结果。
+- Client secret 与临时令牌不写入文件、命令行参数或日志，`auth key` 在此模式下拒绝执行；已有 OAuth access token 可直接通过 `LINEAR_API_KEY` 传入，由调用方自行管理吊销。
 
 默认凭据存入系统密钥环（macOS Keychain、Linux Secret Service `secret-tool`、Windows Credential Manager `wincred`）；工作区列表和默认值存入凭据文件：
 

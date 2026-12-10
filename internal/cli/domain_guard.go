@@ -448,11 +448,10 @@ func emitUpdateResult(
 	if effect == clierr.EffectApplied && verStatus != "verified" {
 		msg := "Write was confirmed, but read-back verification could not confirm final state."
 		if verStatus == "different" {
+			slices.Sort(rb.different)
 			msg = fmt.Sprintf("Write was confirmed, but read-back differed on: %s.", strings.Join(rb.different, ", "))
 		}
-		return clierr.New(clierr.VerificationError, msg, "Inspect the object with `--json` to reconcile.").
-			WithEffect(clierr.EffectApplied).
-			WithDetails(map[string]any{"verification": verStatus, "fields": rb.different})
+		return verificationFailureError(msg, "Inspect the object with `--json` to reconcile.", verStatus, rb.different, nil)
 	}
 	if rt.Root.JSON {
 		r := writeReceipt{Effect: effect, Data: data, Changes: changes}
@@ -462,8 +461,11 @@ func emitUpdateResult(
 		return emitReceipt(rt, r)
 	}
 	if rt.Root.Quiet {
-		_, err := fmt.Fprintln(rt.Stdout, quietVal)
-		return err
+		if effect == clierr.EffectApplied {
+			_, err := fmt.Fprintln(rt.Stdout, quietVal)
+			return err
+		}
+		return nil
 	}
 	_, err := fmt.Fprintln(rt.Stdout, textMsg)
 	return err

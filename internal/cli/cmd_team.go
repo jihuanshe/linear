@@ -198,14 +198,20 @@ type UserCmd struct {
 	List UserListCmd `cmd:"" outputs:"text,json,jsonl,quiet" help:"List workspace users."`
 }
 
+var userIncludeAllowed = []string{"teams"}
+
 type UserListCmd struct {
-	IncludeDisabled bool `name:"include-disabled" help:"Include disabled/deactivated users."`
-	WithTeams       bool `name:"with-teams" help:"Include each user's team memberships."`
-	Limit           int  `name:"limit" default:"50" help:"Maximum users to return."`
-	All             bool `name:"all" help:"Fetch all pages."`
+	IncludeDisabled bool   `name:"include-disabled" help:"Include disabled/deactivated users."`
+	Include         string `name:"include" help:"Comma-separated connections: teams."`
+	Limit           int    `name:"limit" default:"50" help:"Maximum users to return."`
+	All             bool   `name:"all" help:"Fetch all pages."`
 }
 
 func (c *UserListCmd) Run(rt *Runtime) error {
+	inc, err := parseIncludeSet(c.Include, false, userIncludeAllowed)
+	if err != nil {
+		return err
+	}
 	limit, fetchAll, err := parseLimitArgs(c.Limit, rt.flagSet("limit"), c.All)
 	if err != nil {
 		return err
@@ -214,8 +220,9 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	withTeams := inc["teams"]
 	extra := ""
-	if c.WithTeams {
+	if withTeams {
 		extra = "\n      teams(first: 50) { nodes { id key name } pageInfo { hasNextPage endCursor } }"
 	}
 	q := fmt.Sprintf(`query ListUsers($first: Int, $after: String, $includeDisabled: Boolean) {
@@ -262,7 +269,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 			if n.View.IsAssignable {
 				assignable = "yes"
 			}
-			if c.WithTeams {
+			if withTeams {
 				teamNames := make([]string, 0, len(n.View.Teams.Nodes))
 				for _, t := range n.View.Teams.Nodes {
 					if t.Key != "" {
@@ -276,7 +283,7 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 				rows = append(rows, []string{n.View.DisplayName, n.View.Name, n.View.Email, active, assignable, n.View.LastSeen})
 			}
 		}
-		if c.WithTeams {
+		if withTeams {
 			s.RenderTable(w, []string{"DISPLAY", "NAME", "EMAIL", "STATUS", "ASSIGNABLE", "TEAMS", "LAST SEEN"}, rows, []int{18, 22, 28, 20, 10, 24, 24})
 		} else {
 			s.RenderTable(w, []string{"DISPLAY", "NAME", "EMAIL", "STATUS", "ASSIGNABLE", "LAST SEEN"}, rows, []int{18, 22, 28, 20, 10, 24})

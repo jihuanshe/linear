@@ -18,7 +18,7 @@ linear document get doc222222222 --json > base.json
 - 第一步
 - 第二步：见 [反馈](https://example.com/反馈)
 -- run --
-linear document update doc222222222 --body-file last.md --base-file base.json --json
+linear document update doc222222222 --content-file last.md --base-file base.json --json
 -- stdout.json --
 {
   "ok": true,

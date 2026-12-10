@@ -44,7 +44,7 @@ func TestDocumentAnchorGuardRunsAfterFinalNarrowRead(t *testing.T) {
 	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
 
 	var out, errBuf bytes.Buffer
-	rc := Run([]string{"document", "update", docID, "--body", "same", "--project", projID, "--unprotected", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+	rc := Run([]string{"document", "update", docID, "--content", "same", "--project", projID, "--unprotected", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
 	if rc != 6 || muts.Load() != 0 {
 		t.Fatalf("expected conflict exit 6 with 0 mutations, got rc=%d muts=%d stdout=%s", rc, muts.Load(), out.String())
 	}
@@ -229,8 +229,8 @@ func TestDocumentUpdateEmptyTitleAndEmptyContentValidation(t *testing.T) {
 	for _, args := range [][]string{
 		{"document", "update", docID, "--title", "", "--json"},
 		{"document", "update", docID, "--title", "   \t ", "--json"},
-		{"document", "update", docID, "--body", "", "--unprotected", "--json"},
-		{"document", "update", docID, "--body-file", emptyFile, "--unprotected", "--json"},
+		{"document", "update", docID, "--content", "", "--unprotected", "--json"},
+		{"document", "update", docID, "--content-file", emptyFile, "--unprotected", "--json"},
 	} {
 		rc, out, _ := runCLI("", args...)
 		if rc != 2 || reqs.Load() != 0 {
@@ -251,8 +251,8 @@ func TestDocumentUpdateEmptyTitleAndEmptyContentValidation(t *testing.T) {
 	}
 
 	// Whitespace-only content is accepted by Linear (normalizes to "") and succeeds.
-	rc, out, errOut := runCLI("", "document", "update", docID, "--body", "   ", "--unprotected", "--json")
+	rc, out, errOut := runCLI("", "document", "update", docID, "--content", "   ", "--unprotected", "--json")
 	if rc != 0 || muts.Load() != 1 {
-		t.Fatalf("whitespace body: expected exit 0 with 1 mutation, got rc=%d muts=%d out=%s err=%s", rc, muts.Load(), out, errOut)
+		t.Fatalf("whitespace content: expected exit 0 with 1 mutation, got rc=%d muts=%d out=%s err=%s", rc, muts.Load(), out, errOut)
 	}
 }

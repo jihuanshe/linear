@@ -11,13 +11,13 @@
 | 事实                                   | 唯一事实来源                                                                                            |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | 命令、参数和单命令语义                 | `cmd/linear/`、`internal/cli/`，Kong 实时命令树                                                         |
-| 渐进发现、能力元数据和机器契约         | `internal/cli/usage.go`                                                                                 |
+| 渐进发现、能力元数据和机器契约         | `internal/cli/cmd_tools.go`                                                                             |
 | 契约规范（`contract: 2`）              | `SPEC.md`                                                                                               |
 | 跨命令工作流指南                       | `docs/guides/*.md`（经 `docs/guides/embed.go` 嵌入二进制）                                              |
 | Linear GraphQL schema 与内嵌查询校验   | `graphql/schema.graphql`、`graphql/embed.go`、`internal/schemautil/`                                    |
 | 认证、配置、OAuth 与系统密钥环         | `internal/config/`、`internal/auth/`、`internal/keyring/`；用户说明在 `docs/setup.md`                   |
 | GraphQL 传输、请求期限、重试与错误分类 | `internal/graphql/`、`internal/clierr/`                                                                 |
-| 原始依据比较与 Markdown 往返等价       | `internal/basis/`、`internal/markdown/`                                                                 |
+| 原值比较与 Markdown 往返等价           | `internal/basis/`、`internal/markdown/`                                                                 |
 | 结构化输出、`--spill` 与终端渲染       | `internal/output/`、`internal/ui/`、`internal/editor/`                                                  |
 | 语言无关的行为用例与 fake Linear       | `conformance/`（格式见 `conformance/README.md`）                                                        |
 | 开发工具版本与任务                     | `go.mod`、`mise.toml`、`mise.lock`、`package.json`、`package-lock.json`、`tsconfig.json`、`dprint.json` |
@@ -33,14 +33,14 @@
 - 全局 `--json`／`-j`、`--jsonl`、`--quiet` 选择机器输出；命令不支持或选项互斥时在任何副作用前拒绝。机器输出的 stdout 不混入进度、诊断或提示。
 - 内嵌指南的元数据头只用 `name`、`description`、`commands`；`TestBundledGuidesMatchLiveCommandTree` 证明文件、名称、命令引用与实时命令树一致。`internal/cli/` 中所有嵌入的 GraphQL 文档都由测试对照 `graphql/schema.graphql` 校验。
 - 保留 GraphQL 字段名称和嵌套结构。分页 JSON 保留 `{nodes,pageInfo}` 连接并拼接 `nodes`；`hasNextPage: true` 但 `endCursor` 为空或重复时报错，不静默截断或死循环。
-- 保留 Issue 与 Project URL 中的工作区 slug，读写前与当前凭据对应组织的 `urlKey` 核对；跨工作区链接不得命中当前工作区的同号对象。
+- 保留 Issue、Project、Initiative 与 Document URL 中的工作区 slug，读写前与当前凭据对应组织的 `urlKey` 核对；跨工作区链接不得命中当前工作区的同号对象。
 - 显式无效输入必须失败，不回退或静默忽略。错误由 `internal/clierr` 分类：JSON 错误只在 stdout 输出一份结果，人类诊断写 stderr；写入错误保留 `none`、`applied`、`unknown` 效果及对应退出码（见 SPEC）。堆栈与底层调试信息只在 `LINEAR_DEBUG=1` 时显示。
 - 专用命令与原生 `api` 共用 `internal/graphql` 的请求期限与查询重试，按实际选中的操作分类，不重试 mutation。重试条件和期限以 SPEC 为准。
-- 系统密钥环在 macOS 用 `security -q -i -X`、Linux 用 `secret-tool`、Windows 用纯 Go `wincred`，不引入 CGO 依赖。
+- 系统密钥环在 macOS 用 `security -q -i`（经 stdin 传 `-X` 写入，密钥不进 argv）、Linux 用 `secret-tool`、Windows 用纯 Go `wincred`，不引入 CGO 依赖。
 
 ## 原始读取与写入
 
-- Issue、Comment、Project、Initiative、Document 的字段替换通过 `internal/basis` 共用原值比较；读取保留 `{organization, <API 对象>}`、稳定 ID，以及字段缺失与显式 `null` 的区别。透传给用户的 Linear 数据、GraphQL 变量与过滤条件保持原始 JSON，不为读取方便改成结构体。
+- Issue、Comment、Project、Initiative、Document 的字段替换通过 `internal/basis` 共用原值比较；读取保留 `{data, meta}`（含 `meta.organization` 与 `meta.hashes`）、稳定 ID，以及字段缺失与显式 `null` 的区别。透传给用户的 Linear 数据、GraphQL 变量与过滤条件保持原始 JSON，不为读取方便改成结构体。
 - 原始读取在讨论或编辑前保存，提交前再做最终窄读，不能临时读取新值冒充原值。只提交判定为写入的字段，一个字段冲突就拒绝整个更新。写前对受保护的长文本按原始字节比较，引用字段只比较 ID，其余字段按 SPEC 第 6.1 节的类型规则比较；写后读回才对 Markdown 字段按 `internal/markdown` 的往返等价验证（SPEC 第 6.2 节）。不要把 Markdown 等价比较用在写前，否则会覆盖并发编辑。
 - 默认缺依据就拒绝；`--unprotected` 只跳过原值比较，保留领域校验。Document 行内评论锚点检查是独立守卫，只有 `--allow-anchor-loss` 能放行。原生增量 mutation（如 `projectAddLabel`）不改成整集合替换，读回按目标成员关系核验。
 - 实际 mutation 使用解析后的同一 UUID；按名解析里程碑或团队作用域字段后，最终窄读核验所依赖的项目或团队没有漂移。

@@ -15,6 +15,7 @@ import (
 	"github.com/jihuanshe/linear/internal/graphql"
 	"github.com/jihuanshe/linear/internal/keyring"
 	"github.com/jihuanshe/linear/internal/output"
+	"golang.org/x/term"
 )
 
 // ---------------------------------------------------------------------------
@@ -273,7 +274,7 @@ func (c *AuthDefaultCmd) Run(rt *Runtime) error {
 		return clierr.Wrap(clierr.InternalError, "Failed to save credentials file.", "", err)
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"default": cf.Default}})
+		return output.EmitJSON(rt.Stdout, map[string]any{"default": cf.Default}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Default workspace set to %s\n", cf.Default)
@@ -349,7 +350,7 @@ func (c *AuthLogoutCmd) Run(rt *Runtime) error {
 		newDef = cf.Default
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"removed": target, "default": newDef}})
+		return output.EmitJSON(rt.Stdout, map[string]any{"removed": target, "default": newDef}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Removed credentials for %s\n", target)
@@ -369,19 +370,34 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 			"Remove `--workspace`; the workspace slug is detected automatically from the provided credential.",
 		)
 	}
-	if !c.KeyStdin {
-		return clierr.Validation(
-			"Non-interactive `auth login` requires `--key-stdin`.",
-			"Pipe your key via `printf '%s' \"$KEY\" | linear auth login --key-stdin`.",
-		)
-	}
-	rawKey, err := rt.StdinGuard.Read("--key-stdin")
-	if err != nil {
-		return err
-	}
-	secret := strings.TrimSpace(string(rawKey))
-	if secret == "" {
-		return clierr.Validation("API key read from stdin is empty.", "")
+	var secret string
+	if c.KeyStdin {
+		rawKey, err := rt.StdinGuard.Read("--key-stdin")
+		if err != nil {
+			return err
+		}
+		secret = strings.TrimSpace(string(rawKey))
+		if secret == "" {
+			return clierr.Validation("API key read from stdin is empty.", "")
+		}
+	} else {
+		f, isFile := rt.Stdin.(*os.File)
+		if !isFile || !term.IsTerminal(int(f.Fd())) {
+			return clierr.Validation(
+				"Non-interactive `auth login` requires `--key-stdin`.",
+				"Pipe your key via `printf '%s' \"$KEY\" | linear auth login --key-stdin`.",
+			)
+		}
+		_, _ = fmt.Fprint(rt.Stderr, "Linear API key: ")
+		rawKey, err := term.ReadPassword(int(f.Fd()))
+		_, _ = fmt.Fprintln(rt.Stderr)
+		if err != nil {
+			return clierr.Validation(fmt.Sprintf("Failed to read API key from terminal: %v", err), "Or pass `--key-stdin` to read from stdin.")
+		}
+		secret = strings.TrimSpace(string(rawKey))
+		if secret == "" {
+			return clierr.Validation("API key must not be empty.", "")
+		}
 	}
 	cfg, err := rt.loadConfig()
 	if err != nil {
@@ -445,12 +461,12 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		storage = "plaintext"
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{
+		return output.EmitJSON(rt.Stdout, map[string]any{
 			"workspace":    ws,
 			"default":      cf.Default,
 			"storage":      storage,
 			"organization": data.Organization,
-		}})
+		}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Logged in to %s (%s, %s)\n", data.Organization.Name, ws, storage)
@@ -462,7 +478,7 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 // api (raw GraphQL passthrough)
 
 type APICmd struct {
-	Document      string `arg:"" optional:"" help:"GraphQL query/mutation document, or '-' to read from stdin."`
+	Document      string `arg:"" optional:"" help:"GraphQL query or mutation document (required), or '-' to read from stdin."`
 	Vars          string `name:"vars" help:"Variables as inline JSON object, @file, or '-' (stdin)."`
 	OperationName string `name:"operation-name" help:"Operation name when document defines multiple operations."`
 	Paginate      bool   `name:"paginate" help:"Auto-paginate a single connection using optional $after or $before."`

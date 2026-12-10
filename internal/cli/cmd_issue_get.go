@@ -20,7 +20,7 @@ import (
 
 type IssueGetCmd struct {
 	ID      string `arg:"" help:"Issue UUID, identifier (e.g. ENG-42), or Linear URL."`
-	Include string `name:"include" help:"Comma-separated connections: comments,history,relations,attachments,documents,children,context."`
+	Include string `name:"include" help:"Comma-separated connections: comments,history,relations (JSON: relations + inverseRelations),attachments,documents,children, or preset context (all except documents)."`
 	Full    bool   `name:"full" help:"Include all optional nested connections."`
 	Web     bool   `name:"web" help:"Open the issue in the default browser without fetching body/connections."`
 }
@@ -191,14 +191,15 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	}
 	if c.Web {
 		raw, err := queryExec(rt.InflightCtx, client,
-			`query IssueURL($id: String!) { issue(id: $id) { id identifier url } }`,
+			`query IssueURL($id: String!) { organization { id name urlKey } issue(id: $id) { id identifier url } }`,
 			map[string]any{"id": normID},
 		)
 		if err != nil {
 			return err
 		}
 		var d struct {
-			Issue *struct {
+			Organization orgMeta `json:"organization"`
+			Issue        *struct {
 				ID         string `json:"id"`
 				Identifier string `json:"identifier"`
 				URL        string `json:"url"`
@@ -207,16 +208,11 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		if err := raw.DecodeData(&d); err != nil || d.Issue == nil {
 			return clierr.NotFound(fmt.Sprintf("Issue %q not found.", c.ID), "")
 		}
-		if err := openBrowser(d.Issue.URL); err != nil {
-			return err
-		}
-		if rt.Root.JSON {
-			return output.EmitJSON(rt.Stdout, map[string]any{"url": d.Issue.URL, "identifier": d.Issue.Identifier}, rt.outputOptions(false))
-		}
-		if !rt.Root.Quiet {
-			_, _ = fmt.Fprintln(rt.Stdout, d.Issue.URL)
-		}
-		return nil
+		return emitWebOpen(rt, d.Issue.URL, map[string]any{
+			"id":         d.Issue.ID,
+			"identifier": d.Issue.Identifier,
+			"url":        d.Issue.URL,
+		}, d.Organization)
 	}
 
 	raw, err := queryExec(rt.InflightCtx, client, issueGetQuery(inc), map[string]any{"id": normID})

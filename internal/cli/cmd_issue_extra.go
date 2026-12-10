@@ -94,7 +94,7 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 }
 
 // ---------------------------------------------------------------------------
-// issue attach & issue link
+// issue attach
 
 type IssueAttachCmd struct {
 	ID          string `arg:"" help:"Issue UUID, identifier, or URL."`
@@ -620,9 +620,9 @@ type CommentUpdateCmd struct {
 	Edit        bool     `name:"edit" help:"Edit comment body in configured editor."`
 	ReplaceOld  string   `name:"replace-old" help:"Unique literal substring to replace inside body."`
 	ReplaceNew  string   `name:"replace-new" help:"Replacement text paired with --replace-old."`
-	IfMatch     []string `name:"if-match" help:"Opaque observed-value token: body=<token>."`
-	BaseFile    string   `name:"base-file" help:"v2 comment get --json snapshot path or '-' (stdin)."`
-	Unprotected bool     `name:"unprotected" help:"Skip observed-value comparison."`
+	IfMatch     []string `name:"if-match" help:"Basis token for observed-value check: body=<token>."`
+	BaseFile    string   `name:"base-file" help:"Saved v2 comment get --json snapshot path or '-' (stdin)."`
+	Unprotected bool     `name:"unprotected" help:"Skip observed-value check."`
 }
 
 func (c *CommentUpdateCmd) Run(rt *Runtime) error {
@@ -763,14 +763,16 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		if rb.err != nil {
 			msg = fmt.Sprintf("Comment updated, but read-back verification failed: %v", rb.err)
 		}
-		return clierr.New(clierr.VerificationError, msg, "").WithEffect(clierr.EffectApplied)
+		return verificationFailureError(msg, "Re-read the comment to inspect the stored body before retrying.", verStatus, rb.different, rb.err)
 	}
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment, Changes: []changeEntry{{Field: "body", Verdict: "write"}}, Verification: &verification{Status: "verified", NormalizedFields: rb.normalized}})
 	}
-	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Updated comment %s\n", cs.ID)
+	if rt.Root.Quiet {
+		_, err = fmt.Fprintln(rt.Stdout, cs.ID)
+		return err
 	}
+	_, _ = fmt.Fprintf(rt.Stdout, "Updated comment %s\n", cs.ID)
 	return nil
 }
 
@@ -909,14 +911,14 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		return err
 	}
 	if rcpt.Comment.Raw == nil || rcpt.Comment.View.ResolvedAt == "" {
-		return clierr.New(clierr.VerificationError, "Comment resolve succeeded, but returned comment lacked `resolvedAt`.", "").WithEffect(clierr.EffectApplied)
+		return verificationFailureError("Comment resolve succeeded, but returned comment lacked `resolvedAt`.", "Re-read the comment before retrying.", "different", []string{"resolvedAt"}, nil)
 	}
 	if cid := rcpt.Comment.View.ID; cid != "" && !strings.EqualFold(cid, cs.ID) {
-		return clierr.New(clierr.VerificationError, "Comment resolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
+		return verificationFailureError("Comment resolve returned a different comment ID.", "Re-read the comment before retrying.", "different", []string{"id"}, nil)
 	}
 	if resolvingID != "" {
 		if gotRC := rcpt.Comment.View.ResolvingComment.ID; gotRC != "" && !strings.EqualFold(gotRC, resolvingID) {
-			return clierr.New(clierr.VerificationError, "Comment resolve returned a different `resolvingComment` ID.", "").WithEffect(clierr.EffectApplied)
+			return verificationFailureError("Comment resolve returned a different `resolvingComment` ID.", "Re-read the comment before retrying.", "different", []string{"resolvingComment"}, nil)
 		}
 	}
 	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, true, resolvingID); err != nil {
@@ -959,10 +961,10 @@ func reopenComment(rt *Runtime, id string) error {
 		return err
 	}
 	if rcpt.Comment.Raw == nil || rcpt.Comment.View.ResolvedAt != "" {
-		return clierr.New(clierr.VerificationError, "Comment unresolve succeeded, but comment still reports `resolvedAt`.", "").WithEffect(clierr.EffectApplied)
+		return verificationFailureError("Comment unresolve succeeded, but comment still reports `resolvedAt`.", "Re-read the comment before retrying.", "different", []string{"resolvedAt"}, nil)
 	}
 	if cid := rcpt.Comment.View.ID; cid != "" && !strings.EqualFold(cid, cs.ID) {
-		return clierr.New(clierr.VerificationError, "Comment unresolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
+		return verificationFailureError("Comment unresolve returned a different comment ID.", "Re-read the comment before retrying.", "different", []string{"id"}, nil)
 	}
 	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, false, ""); err != nil {
 		return err
@@ -977,20 +979,31 @@ func reopenComment(rt *Runtime, id string) error {
 }
 
 func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, commentID string, wantResolved bool, wantResolvingID string) error {
-	status, lastErr := readBackWithBackoff(parentCtx, func(ctx context.Context) (string, error) {
+	type resCheck struct {
+		fields []string
+		err    error
+	}
+	status, res := readBackWithBackoff(parentCtx, func(ctx context.Context) (string, resCheck) {
 		after, err := fetchCommentSnap(ctx, client, commentID)
 		if err != nil {
-			return "unavailable", err
+			return "unavailable", resCheck{err: err}
 		}
 		isResolved := after.ResolvedAt != nil && *after.ResolvedAt != ""
+		var diff []string
 		if wantResolved {
-			if isResolved && (wantResolvingID == "" || (after.ResolvingComment != nil && strings.EqualFold(*after.ResolvingComment, wantResolvingID))) {
-				return "verified", nil
+			if !isResolved {
+				diff = append(diff, "resolvedAt")
 			}
-		} else if !isResolved {
-			return "verified", nil
+			if wantResolvingID != "" && (after.ResolvingComment == nil || !strings.EqualFold(*after.ResolvingComment, wantResolvingID)) {
+				diff = append(diff, "resolvingComment")
+			}
+		} else if isResolved {
+			diff = append(diff, "resolvedAt")
 		}
-		return "different", nil
+		if len(diff) == 0 {
+			return "verified", resCheck{}
+		}
+		return "different", resCheck{fields: diff}
 	})
 	if status == "verified" {
 		return nil
@@ -1000,14 +1013,14 @@ func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, 
 		action = "unresolve"
 	}
 	msg := fmt.Sprintf("Comment %s applied, but read-back verification did not observe the updated resolution state.", action)
-	if lastErr != nil {
-		msg = fmt.Sprintf("Comment %s applied, but read-back verification failed: %v", action, lastErr)
+	if res.err != nil {
+		msg = fmt.Sprintf("Comment %s applied, but read-back verification failed: %v", action, res.err)
 	}
-	return clierr.New(clierr.VerificationError, msg, "Re-read the comment before retrying.").WithEffect(clierr.EffectApplied)
+	return verificationFailureError(msg, "Re-read the comment before retrying.", status, res.fields, res.err)
 }
 
 // ---------------------------------------------------------------------------
-// issue relation (3 leaves: list, add, delete)
+// issue relation (2 leaves: add, delete)
 
 type IssueRelationCmd struct {
 	Add    RelationAddCmd    `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Add a typed relation between two issues (idempotent; conflicting existing relations on the pair return ConflictError)."`
@@ -1260,7 +1273,7 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 		return err
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": match.ID}})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": match.ID, "deleted": true}})
 	}
 	if !rt.Root.Quiet {
 		_, _ = fmt.Fprintf(rt.Stdout, "Deleted relation %s\n", match.ID)

@@ -278,7 +278,7 @@ func (c *GuideCmd) Run(rt *Runtime) error {
 					"commands":    g.Commands,
 				})
 			}
-			return output.EmitJSON(rt.Stdout, items, rt.outputOptions(false))
+			return output.EmitJSON(rt.Stdout, map[string]any{"guides": items}, rt.outputOptions(false))
 		}
 		s := ui.NewStyle(rt.StdoutTTY)
 		rows := make([][]string, 0, len(guides))
@@ -331,7 +331,7 @@ func (c *GuideCmd) Run(rt *Runtime) error {
 }
 
 // ---------------------------------------------------------------------------
-// usage (1 leaf) + live Kong tree capability discovery (53 leaves total)
+// usage + live Kong tree capability discovery
 
 type cmdCapability struct {
 	Writes      bool
@@ -729,14 +729,14 @@ func (c *UploadCmd) Run(rt *Runtime) error {
 		return err
 	}
 	if rt.Root.JSON {
-		return output.EmitJSON(rt.Stdout, res, rt.outputOptions(true))
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: res})
 	}
 	_, err = fmt.Fprintln(rt.Stdout, res.AssetURL)
 	return err
 }
 
 // ---------------------------------------------------------------------------
-// download (1 leaf)
+// download
 
 type DownloadCmd struct {
 	URL string `arg:"" help:"Asset URL to download (use -o/--output <path> to save to disk)."`

@@ -99,8 +99,8 @@ func TestMarkdownReadBackAcceptsLinearNormalization(t *testing.T) {
 		name, initial, field, want string
 		args                       []string
 	}{
-		{"document update body-file base-file", "旧正文", "content", releaseChecklist,
-			[]string{"document", "update", "obj-1", "--body-file", bodyFile, "--base-file", baseFile}},
+		{"document update content-file base-file", "旧正文", "content", releaseChecklist,
+			[]string{"document", "update", "obj-1", "--content-file", bodyFile, "--base-file", baseFile}},
 		{"document update replace", "- 第一步\n- 第二步", "content", "- 第一步\n- 第二步：见 [反馈](https://example.com/反馈)",
 			[]string{"document", "update", "obj-1", "--replace-old", "第二步", "--replace-new", "第二步：见 [反馈](https://example.com/反馈)", "--unprotected"}},
 		{"project update content", "旧正文", "content", releaseChecklist,
@@ -149,8 +149,8 @@ func TestMarkdownReadBackRejectsRealChanges(t *testing.T) {
 		name, detail string
 		args         []string
 	}{
-		{"document update", `"fields":["content"]`, []string{"document", "update", "obj-1", "--body-file", bodyFile, "--unprotected"}},
-		{"comment update", "", []string{"issue", "comment", "update", "obj-1", "--body-file", bodyFile, "--unprotected"}},
+		{"document update", `"fields":["content"]`, []string{"document", "update", "obj-1", "--content-file", bodyFile, "--unprotected"}},
+		{"comment update", `"fields":["body"]`, []string{"issue", "comment", "update", "obj-1", "--body-file", bodyFile, "--unprotected"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serveMarkdownObject(t, "旧正文", func(s string) string { return linearStoredMarkdown(dropLastLine(s)) })
@@ -230,7 +230,7 @@ func TestMarkdownReadBackAcceptsObservedLinearRewrites(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"document update", []string{"document", "update", "obj-1", "--body-file", bodyFile, "--unprotected", "--json"}},
+		{"document update", []string{"document", "update", "obj-1", "--content-file", bodyFile, "--unprotected", "--json"}},
 		{"project update", []string{"project", "update", "obj-1", "--content-file", bodyFile, "--unprotected", "--json"}},
 		{"initiative update", []string{"initiative", "update", "obj-1", "--content-file", bodyFile, "--unprotected", "--json"}},
 	} {
@@ -307,7 +307,7 @@ func TestReadBackBudgetExhaustionPreservesDifferentStatus(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"document":{"id":"obj-1","slugId":"d1","title":"Doc","content":"旧正文"}}}`))
 		})
-		rc, stdout, stderr := runCLI("", "document", "update", "obj-1", "--body", "新正文", "--unprotected", "--json")
+		rc, stdout, stderr := runCLI("", "document", "update", "obj-1", "--content", "新正文", "--unprotected", "--json")
 		if rc != 8 {
 			t.Fatalf("rc=%d, want 8\nstdout=%s\nstderr=%s", rc, stdout, stderr)
 		}
@@ -355,8 +355,8 @@ func TestReadBackBudgetExhaustionPreservesDifferentStatus(t *testing.T) {
 			Error  struct {
 				Code    string `json:"code"`
 				Details struct {
-					Status          string   `json:"status"`
-					DifferentFields []string `json:"differentFields"`
+					Verification string   `json:"verification"`
+					Fields       []string `json:"fields"`
 				} `json:"details"`
 			} `json:"error"`
 		}
@@ -364,8 +364,8 @@ func TestReadBackBudgetExhaustionPreservesDifferentStatus(t *testing.T) {
 			t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
 		}
 		if env.Effect != "applied" || env.Error.Code != "VerificationError" ||
-			env.Error.Details.Status != "different" || !slices.Equal(env.Error.Details.DifferentFields, []string{"description"}) {
-			t.Fatalf("want applied VerificationError status=different differentFields=[description], got %s", stdout)
+			env.Error.Details.Verification != "different" || !slices.Equal(env.Error.Details.Fields, []string{"description"}) {
+			t.Fatalf("want applied VerificationError verification=different fields=[description], got %s", stdout)
 		}
 	})
 
@@ -388,7 +388,7 @@ func TestReadBackBudgetExhaustionPreservesDifferentStatus(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"document":{"id":"obj-1","slugId":"d1","title":"Doc","content":"旧正文"}}}`))
 		})
-		rc, stdout, stderr := runCLI("", "document", "update", "obj-1", "--body", "新正文", "--unprotected", "--json")
+		rc, stdout, stderr := runCLI("", "document", "update", "obj-1", "--content", "新正文", "--unprotected", "--json")
 		if rc != 8 {
 			t.Fatalf("rc=%d, want 8\nstdout=%s\nstderr=%s", rc, stdout, stderr)
 		}

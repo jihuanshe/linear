@@ -169,23 +169,23 @@ func TestUserListAppFieldAssignableColumnAndWithTeamsText(t *testing.T) {
 		t.Fatalf("unexpected second user flags: %+v", jsonOut.Nodes[1])
 	}
 
-	// Text mode without --with-teams shows ASSIGNABLE column and yes/no values.
+	// Text mode without --include teams shows ASSIGNABLE column and yes/no values.
 	rc, out, errOut = runCLI("", "user", "list")
 	if rc != 0 {
 		t.Fatalf("user list text failed: rc=%d out=%s err=%s", rc, out, errOut)
 	}
 	if !strings.Contains(out, "ASSIGNABLE") || strings.Contains(out, "TEAMS") {
-		t.Fatalf("unexpected headers without --with-teams:\n%s", out)
+		t.Fatalf("unexpected headers without --include teams:\n%s", out)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 3 || !strings.Contains(lines[1], "yes") || !strings.Contains(lines[2], "no") {
 		t.Fatalf("expected assignable yes/no rows:\n%s", out)
 	}
 
-	// Text mode with --with-teams shows ASSIGNABLE and TEAMS columns with team keys.
-	rc, out, errOut = runCLI("", "user", "list", "--with-teams")
+	// Text mode with --include teams shows ASSIGNABLE and TEAMS columns with team keys.
+	rc, out, errOut = runCLI("", "user", "list", "--include", "teams")
 	if rc != 0 {
-		t.Fatalf("user list --with-teams text failed: rc=%d out=%s err=%s", rc, out, errOut)
+		t.Fatalf("user list --include teams text failed: rc=%d out=%s err=%s", rc, out, errOut)
 	}
 	if !strings.Contains(out, "ASSIGNABLE") || !strings.Contains(out, "TEAMS") || !strings.Contains(out, "ENG, OPS") {
 		t.Fatalf("expected ASSIGNABLE and TEAMS column with 'ENG, OPS':\n%s", out)

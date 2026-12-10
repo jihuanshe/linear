@@ -21,7 +21,7 @@ type IssueUpdateCmd struct {
 	IDs []string `arg:"" name:"id" help:"One or more issue UUIDs, identifiers (e.g. ENG-42), or Linear URLs."`
 
 	Title      string `name:"title" help:"Replace issue title."`
-	Body       string `name:"body" help:"Replace issue description verbatim (never expands @file or -)."`
+	Body       string `name:"body" help:"Replace issue description verbatim (maps to description; never expands @file or -)."`
 	BodyFile   string `name:"body-file" help:"Read replacement issue description from file path or '-' (stdin)."`
 	Edit       bool   `name:"edit" help:"Edit issue description in configured editor (single ID, non-JSON only)."`
 	ReplaceOld string `name:"replace-old" help:"Unique literal substring to replace inside description."`
@@ -31,17 +31,17 @@ type IssueUpdateCmd struct {
 	DueDate    string `name:"due-date" help:"Set due date (YYYY-MM-DD)."`
 	State      string `name:"state" help:"Set workflow state by UUID or name."`
 	Assignee   string `name:"assignee" help:"Set assignee by UUID, email, displayName, name, or 'self'."`
-	Team       string `name:"team" help:"Move issue to another team by UUID or key."`
+	Team       string `name:"team" help:"Move issue to another team by UUID, key, or name."`
 	Project    string `name:"project" help:"Set project by UUID, slugId, or name."`
 	Parent     string `name:"parent" help:"Set parent issue by UUID, identifier, or URL."`
 	Milestone  string `name:"milestone" help:"Set project milestone by UUID or name."`
-	Cycle      string `name:"cycle" help:"Set cycle by UUID or number."`
+	Cycle      string `name:"cycle" help:"Set cycle by UUID, number, name, or 'active'."`
 
 	Label       []string `name:"label" help:"Replace full label set (requires --base-file or --unprotected)."`
 	AddLabel    []string `name:"add-label" help:"Incrementally add label(s) by UUID or name."`
 	RemoveLabel []string `name:"remove-label" help:"Incrementally remove label(s) by UUID or name."`
 
-	Unassign       bool `name:"unassign" help:"Clear assignee."`
+	ClearAssignee  bool `name:"clear-assignee" help:"Clear assignee."`
 	ClearEstimate  bool `name:"clear-estimate" help:"Clear estimate."`
 	ClearDueDate   bool `name:"clear-due-date" help:"Clear due date."`
 	ClearProject   bool `name:"clear-project" help:"Clear project."`
@@ -49,16 +49,16 @@ type IssueUpdateCmd struct {
 	ClearMilestone bool `name:"clear-milestone" help:"Clear project milestone."`
 	ClearCycle     bool `name:"clear-cycle" help:"Clear cycle."`
 
-	IfMatch       []string `name:"if-match" help:"Opaque observed-value token: field=token (e.g. description=v2:...)."`
-	BaseFile      string   `name:"base-file" help:"v2 get --json snapshot file path or '-' (stdin)."`
+	IfMatch       []string `name:"if-match" help:"Basis token for observed-value check: field=token (e.g. description=v2:...)."`
+	BaseFile      string   `name:"base-file" help:"Saved v2 get --json snapshot file path or '-' (stdin)."`
 	Expect        []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
 	ExpectField   []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
-	Unprotected   bool     `name:"unprotected" help:"Skip observed-value guards (keeps domain checks)."`
+	Unprotected   bool     `name:"unprotected" help:"Skip observed-value check (keeps domain checks)."`
 	IncludeValues bool     `name:"include-values" help:"Include written values in change summary."`
 }
 
 func (c *IssueUpdateCmd) Help() string {
-	return "Multi-ID mode accepts idempotent discrete field assignments (--title, --priority, --estimate, --due-date, --state, --assignee, --team, --project, --parent, --milestone, --cycle), clear flags (--unassign, --clear-*), and incremental label updates (--add-label, --remove-label); description edits, full --label replacement, and observed-value guards require a single ID."
+	return "Multi-ID mode accepts idempotent discrete field assignments (--title, --priority, --estimate, --due-date, --state, --assignee, --team, --project, --parent, --milestone, --cycle), clear flags (--clear-*), and incremental label updates (--add-label, --remove-label); description edits, full --label replacement, and observed-value checks require a single ID."
 }
 
 // issueUpdateInput is strictly typed with Optional/Nullable four-state fields
@@ -239,8 +239,8 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 	if p.hasLabel && (p.hasAddLabel || p.hasRemoveLabel) {
 		return nil, clierr.Validation("Cannot combine `--label` (full replacement) with `--add-label` or `--remove-label`.", "")
 	}
-	if p.hasAssignee && c.Unassign {
-		return nil, clierr.Validation("Cannot combine `--assignee` and `--unassign`.", "")
+	if p.hasAssignee && c.ClearAssignee {
+		return nil, clierr.Validation("Cannot combine `--assignee` and `--clear-assignee`.", "")
 	}
 	if p.hasEstimate && c.ClearEstimate {
 		return nil, clierr.Validation("Cannot combine `--estimate` and `--clear-estimate`.", "")
@@ -269,7 +269,7 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 		{p.hasCycle, "--cycle", c.Cycle},
 	} {
 		if pair.set && strings.TrimSpace(pair.val) == "" {
-			return nil, clierr.Validation(fmt.Sprintf("`%s` cannot be empty.", pair.flag), "Provide a non-empty value or use the corresponding `--clear-*` / `--unassign` flag.")
+			return nil, clierr.Validation(fmt.Sprintf("`%s` cannot be empty.", pair.flag), "Provide a non-empty value or use the corresponding `--clear-*` flag.")
 		}
 	}
 	if p.hasParent && c.ClearParent {
@@ -307,6 +307,12 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 		if n, err := parsePriority(pr); err == nil {
 			expectMap["priority"] = strconv.Itoa(n)
 		}
+	}
+	if v, ok := expectMap["milestone"]; ok {
+		if _, hasPM := expectMap["projectMilestone"]; !hasPM {
+			expectMap["projectMilestone"] = v
+		}
+		delete(expectMap, "milestone")
 	}
 	for i, f := range expectFields {
 		if f == "milestone" {
@@ -366,7 +372,7 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 	}
 
 	anyChange := p.hasTitle || p.fullBodyChange || p.hasReplaceOld || p.hasPriority || p.hasEstimate || c.ClearEstimate ||
-		p.hasDueDate || c.ClearDueDate || p.hasState || p.hasAssignee || c.Unassign || p.hasTeam ||
+		p.hasDueDate || c.ClearDueDate || p.hasState || p.hasAssignee || c.ClearAssignee || p.hasTeam ||
 		p.hasProject || c.ClearProject || p.hasParent || c.ClearParent || p.hasMilestone || c.ClearMilestone ||
 		p.hasCycle || c.ClearCycle || p.hasLabel || p.hasAddLabel || p.hasRemoveLabel
 	if !anyChange {
@@ -592,7 +598,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 				return nil, clierr.Conflict(
 					"Issue moved to a different project while resolving `--milestone`.",
 					"Re-run the update against the issue's current project.",
-				).WithDetails(map[string]any{"fields": []string{"project", "milestone"}})
+				).WithDetails(map[string]any{"fields": []string{"project", "projectMilestone"}})
 			}
 		}
 		if !hasTeam && (hasEstimate || hasState || hasCycle || hasLabel || hasAddLabel || hasRemoveLabel || checkedTeamID != "") {
@@ -753,7 +759,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("team", !same, resolvedTeamID)
 		if !same {
 			input.TeamID = types.Some(resolvedTeamID)
-			expectedScalars["teamId"] = resolvedTeamID
+			expectedScalars["team"] = resolvedTeamID
 		}
 	}
 	if hasState {
@@ -765,7 +771,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("state", !same, resolvedStateID)
 		if !same {
 			input.StateID = types.Some(resolvedStateID)
-			expectedScalars["stateId"] = resolvedStateID
+			expectedScalars["state"] = resolvedStateID
 		}
 	}
 	if hasAssignee {
@@ -777,14 +783,14 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("assignee", !same, resolvedAssigneeID)
 		if !same {
 			input.AssigneeID = types.ValueOf(resolvedAssigneeID)
-			expectedScalars["assigneeId"] = resolvedAssigneeID
+			expectedScalars["assignee"] = resolvedAssigneeID
 		}
-	} else if c.Unassign {
+	} else if c.ClearAssignee {
 		same := snap.Record.Assignee == nil
 		recordChange("assignee", !same, nil)
 		if !same {
 			input.AssigneeID = types.NullOf[string]()
-			expectedScalars["assigneeId"] = nil
+			expectedScalars["assignee"] = nil
 		}
 	}
 	if hasProject {
@@ -796,19 +802,19 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("project", !same, resolvedProjectID)
 		if !same {
 			input.ProjectID = types.ValueOf(resolvedProjectID)
-			expectedScalars["projectId"] = resolvedProjectID
+			expectedScalars["project"] = resolvedProjectID
 		}
 	} else if c.ClearProject {
 		same := snap.Record.Project == nil
 		recordChange("project", !same, nil)
 		if !same {
 			input.ProjectID = types.NullOf[string]()
-			expectedScalars["projectId"] = nil
+			expectedScalars["project"] = nil
 		}
 		if snap.Record.ProjectMilestone != nil && !c.ClearMilestone {
-			recordChange("milestone", true, nil)
+			recordChange("projectMilestone", true, nil)
 			input.ProjectMilestoneID = types.NullOf[string]()
-			expectedScalars["projectMilestoneId"] = nil
+			expectedScalars["projectMilestone"] = nil
 		}
 	}
 	if hasParent {
@@ -820,14 +826,14 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("parent", !same, resolvedParentID)
 		if !same {
 			input.ParentID = types.ValueOf(resolvedParentID)
-			expectedScalars["parentId"] = resolvedParentID
+			expectedScalars["parent"] = resolvedParentID
 		}
 	} else if c.ClearParent {
 		same := snap.Record.Parent == nil
 		recordChange("parent", !same, nil)
 		if !same {
 			input.ParentID = types.NullOf[string]()
-			expectedScalars["parentId"] = nil
+			expectedScalars["parent"] = nil
 		}
 	}
 	if hasMilestone {
@@ -836,17 +842,17 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 			cur = snap.Record.ProjectMilestone.ID
 		}
 		same := cur == resolvedMilestoneID
-		recordChange("milestone", !same, resolvedMilestoneID)
+		recordChange("projectMilestone", !same, resolvedMilestoneID)
 		if !same {
 			input.ProjectMilestoneID = types.ValueOf(resolvedMilestoneID)
-			expectedScalars["projectMilestoneId"] = resolvedMilestoneID
+			expectedScalars["projectMilestone"] = resolvedMilestoneID
 		}
 	} else if c.ClearMilestone {
 		same := snap.Record.ProjectMilestone == nil
-		recordChange("milestone", !same, nil)
+		recordChange("projectMilestone", !same, nil)
 		if !same {
 			input.ProjectMilestoneID = types.NullOf[string]()
-			expectedScalars["projectMilestoneId"] = nil
+			expectedScalars["projectMilestone"] = nil
 		}
 	}
 	if hasCycle {
@@ -858,14 +864,14 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("cycle", !same, resolvedCycleID)
 		if !same {
 			input.CycleID = types.ValueOf(resolvedCycleID)
-			expectedScalars["cycleId"] = resolvedCycleID
+			expectedScalars["cycle"] = resolvedCycleID
 		}
 	} else if c.ClearCycle {
 		same := snap.Record.Cycle == nil
 		recordChange("cycle", !same, nil)
 		if !same {
 			input.CycleID = types.NullOf[string]()
-			expectedScalars["cycleId"] = nil
+			expectedScalars["cycle"] = nil
 		}
 	}
 	if hasLabel {
@@ -873,7 +879,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("labels", !same, resolvedLabels)
 		if !same {
 			input.LabelIDs = types.Some(resolvedLabels)
-			expectedScalars["labelIds"] = types.UniqueSorted(resolvedLabels)
+			expectedScalars["labels"] = types.UniqueSorted(resolvedLabels)
 		}
 	}
 	if hasAddLabel {
@@ -887,7 +893,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("addedLabels", len(missing) > 0, missing)
 		if len(missing) > 0 {
 			input.AddedLabelIDs = types.Some(missing)
-			expectedScalars["addedLabelIds"] = missing
+			expectedScalars["addedLabels"] = missing
 		}
 	}
 	if hasRemoveLabel {
@@ -901,7 +907,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		recordChange("removedLabels", len(present) > 0, present)
 		if len(present) > 0 {
 			input.RemovedLabelIDs = types.Some(present)
-			expectedScalars["removedLabelIds"] = present
+			expectedScalars["removedLabels"] = present
 		}
 	}
 
@@ -936,19 +942,16 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 	})
 	if verStatus != "verified" {
 		msg := fmt.Sprintf("Issue update applied, but read-back verification returned %q.", verStatus)
-		details := map[string]any{
-			"status":          verStatus,
-			"differentFields": rb.different,
-		}
 		if rb.err != nil {
 			msg = fmt.Sprintf("Issue update applied, but read-back verification returned %q: %v", verStatus, rb.err)
-			details["cause"] = rb.err.Error()
 		}
-		return nil, clierr.New(
-			clierr.VerificationError,
+		return nil, verificationFailureError(
 			msg,
 			"Re-read the issue to inspect the stored fields before retrying.",
-		).WithEffect(clierr.EffectApplied).WithDetails(details)
+			verStatus,
+			rb.different,
+			rb.err,
+		)
 	}
 
 	summary := map[string]any{
@@ -1016,38 +1019,38 @@ func matchesExpectedIssueField(r *issueRecord, key string, want any) bool {
 			return r.DueDate == nil
 		}
 		return r.DueDate != nil && *r.DueDate == want
-	case "teamId":
+	case "team":
 		return r.Team != nil && r.Team.ID == want
-	case "stateId":
+	case "state":
 		return r.State != nil && r.State.ID == want
-	case "assigneeId":
+	case "assignee":
 		if want == nil {
 			return r.Assignee == nil
 		}
 		return r.Assignee != nil && r.Assignee.ID == want
-	case "projectId":
+	case "project":
 		if want == nil {
 			return r.Project == nil
 		}
 		return r.Project != nil && r.Project.ID == want
-	case "parentId":
+	case "parent":
 		if want == nil {
 			return r.Parent == nil
 		}
 		return r.Parent != nil && r.Parent.ID == want
-	case "projectMilestoneId":
+	case "projectMilestone":
 		if want == nil {
 			return r.ProjectMilestone == nil
 		}
 		return r.ProjectMilestone != nil && r.ProjectMilestone.ID == want
-	case "cycleId":
+	case "cycle":
 		if want == nil {
 			return r.Cycle == nil
 		}
 		return r.Cycle != nil && r.Cycle.ID == want
-	case "labelIds":
+	case "labels":
 		return types.SetEqual(r.labelIDs(), want.([]string))
-	case "addedLabelIds":
+	case "addedLabels":
 		cur := r.labelIDs()
 		for _, id := range want.([]string) {
 			if !slices.Contains(cur, id) {
@@ -1055,7 +1058,7 @@ func matchesExpectedIssueField(r *issueRecord, key string, want any) bool {
 			}
 		}
 		return true
-	case "removedLabelIds":
+	case "removedLabels":
 		cur := r.labelIDs()
 		for _, id := range want.([]string) {
 			if slices.Contains(cur, id) {

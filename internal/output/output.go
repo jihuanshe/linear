@@ -178,7 +178,7 @@ func ParseFields(spec string) ([]string, error) {
 }
 
 // ValidateEnvelopedFields rejects --fields paths whose first segment is an
-// envelope key (`data`, `nodes`, or `meta`) on enveloped commands.
+// envelope key on enveloped commands.
 func ValidateEnvelopedFields(fields []string) error {
 	for _, p := range fields {
 		first, rest, hasDot := strings.Cut(p, ".")
@@ -192,10 +192,10 @@ func ValidateEnvelopedFields(fields []string) error {
 				fmt.Sprintf("Invalid `--fields` path %q: envelope key %q must not be used as a prefix.", p, first),
 				suggestion,
 			)
-		case "meta":
+		case "meta", "ok", "effect", "pageInfo", "changes", "verification", "resolutions", "reconciliation":
 			return clierr.Validation(
-				fmt.Sprintf("Invalid `--fields` path %q: envelope key `meta` is always preserved and cannot be projected.", p),
-				"Remove `meta` from `--fields`; paths select fields inside the payload object and envelope keys (`meta`, `ok`, `effect`, `pageInfo`, etc.) are always preserved.",
+				fmt.Sprintf("Invalid `--fields` path %q: envelope key %q is always preserved and cannot be projected.", p, first),
+				fmt.Sprintf("Remove %q from `--fields`; paths select fields inside the payload object and envelope keys (`meta`, `ok`, `effect`, `pageInfo`, etc.) are always preserved.", first),
 			)
 		}
 	}
@@ -301,6 +301,28 @@ func copyPath(src, dst map[string]any, segs []string) {
 	}
 	if len(segs) == 1 {
 		dst[key] = val
+		return
+	}
+	if arrSrc, ok := val.([]any); ok {
+		arrDst, ok := dst[key].([]any)
+		if !ok || len(arrDst) != len(arrSrc) {
+			arrDst = make([]any, len(arrSrc))
+			for i, item := range arrSrc {
+				if _, isObj := item.(map[string]any); isObj {
+					arrDst[i] = make(map[string]any)
+				} else {
+					arrDst[i] = item
+				}
+			}
+			dst[key] = arrDst
+		}
+		for i, item := range arrSrc {
+			if mSrc, isObj := item.(map[string]any); isObj {
+				if mDst, isDstObj := arrDst[i].(map[string]any); isDstObj {
+					copyPath(mSrc, mDst, segs[1:])
+				}
+			}
+		}
 		return
 	}
 	childSrc, ok := val.(map[string]any)

@@ -38,7 +38,7 @@ linear issue get ENG-1 --json > base.json
     "hashes": {
       "description": "{{=TOK1}}"
     },
-    "omitted": ["comments", "history", "relations", "attachments", "documents", "children", "context"]
+    "omitted": ["comments", "history", "relations", "attachments", "documents", "children"]
   }
 }
 -- run --

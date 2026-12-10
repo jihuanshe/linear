@@ -1,6 +1,6 @@
 ---
 name: automation
-description: 保存原始依据、比较原始值并解释 JSON 写入效果与分页
+description: 保存原值快照、执行原值比较并解释 JSON 写入效果与分页
 commands:
   - api
   - version
@@ -34,7 +34,7 @@ v2 契约（`contract: 2`）统一了 JSON 信封、写入效果与退出码。�
 
 ## 保存讨论开始时的依据
 
-单对象读取统一返回 `{data, meta}`，其中 `meta.organization` 保存稳定工作区身份，`meta.hashes` 保存各受保护长文本字段的不透明令牌（`v2:...`），`meta.omitted` 列出默认省略的子连接。
+单对象读取统一返回 `{data, meta}`，其中 `meta.organization` 保存稳定工作区身份，`meta.hashes` 保存各受保护长文本字段的依据令牌（`v2:...`），`meta.omitted` 列出默认省略的子连接。
 
 | 读取入口                               | 受保护长文本字段         | 对应更新入口           |
 | -------------------------------------- | ------------------------ | ---------------------- |
@@ -52,7 +52,7 @@ linear issue update ENG-123 \
   --base-file original.json --body-file desired.md --json > result.json
 ```
 
-也可以直接传递不透明令牌 `--if-match description=<token>`，或对唯一片段做免 `base-file` 的局部替换（若同时显式传了 `--if-match` 或 `--base-file`，仍会按最终快照严格校验）：
+也可以直接传递依据令牌 `--if-match description=<token>`，或对唯一片段做免 `base-file` 的局部替换（若同时显式传了 `--if-match` 或 `--base-file`，仍会按最终快照严格校验）：
 
 ```bash
 linear issue update ENG-123 \
@@ -63,10 +63,10 @@ linear issue update ENG-123 \
 
 ## CLI 能检查什么
 
-Linear API 不提供服务端条件写入、锁或事务，所有写前比较都是基于**最终窄读**的最后观察值校验：只要初读后经过按名 lookup、外部编辑器、文件上传或 Document 锚点分页，派发 mutation 前都会再读一次目标对象检测并发漂移。
+Linear API 不提供服务端条件写入、锁或事务，所有写前比较都是基于**最终窄读**的原值比较：只要初读后经过按名 lookup、外部编辑器、文件上传或 Document 锚点分页，派发 mutation 前都会再读一次目标对象检测并发漂移。
 
 - 全量替换长文本或集合字段（`--label` 与 `project update --team`）默认要求 `--if-match`／`--base-file` 或 `--unprotected`（`issue update --team` 是单引用字段，按需用 `--expect-field team` 校验）；发现冲突返回 `ConflictError`（退出码 `6`）且不发 mutation。
-- `--unprotected` 仅跳过原始值比较，不跳过身份、归档拒写、跨工作区 URL 核对等校验。**`document update` 修改 `content` 时的开放行内评论锚点守卫只能由 `--allow-anchor-loss` 放行，`--unprotected` 不会跳过。**
+- `--unprotected` 仅跳过原值比较，不跳过身份、归档拒写、跨工作区 URL 核对等校验。**`document update` 修改 `content` 时的开放行内评论锚点守卫只能由 `--allow-anchor-loss` 放行，`--unprotected` 不会跳过。**
 - `issue update` 与 `project update` 的 `--add-label`／`--remove-label` 均使用原生增量 mutation，不覆盖他人并发添加的标签。
 - `issue relation add` 检查唯一性与非自指；`issue relation delete <issue> <type> <related>` 按边三元组幂等删除，边不存在时返回 `effect: "none"`。
 - `issue comment resolve` 校验 `--resolving-comment` 是同一根评论的回复；已按同一结论解决时返回 `effect: "none"`，尝试更换已结案线程结论会被拒绝。
@@ -74,7 +74,7 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 
 ## 机器输出、写入效果与退出码
 
-- 单 ID 专用更新返回 `{ok, effect, data, changes, verification?}`，默认不回显多份长文本全文；创建、关系与评论解决等单动作写入返回 `{ok, effect, data}`（无 `changes`，且 `issue create` 的 `data` 仅含最小字段，核对写入属性请再读回）。
+- 单 ID 专用更新返回 `{ok, effect, data, changes, verification?}`，默认不回显多份长文本全文；创建、上传（`upload`）、关系与评论解决等单动作写入返回 `{ok, effect, data}`（无 `changes`，且 `issue create` 的 `data` 仅含最小字段，核对写入属性请再读回）。所有更新类命令在 `--quiet` 下仅当 `effect == "applied"` 时输出主标识，无变更时静默。
 - 多 ID 幂等批写（`issue update K1 K2 ...`、`favorite add K1 K2 ...`、`favorite remove K1 K2 ...`）在 `--jsonl` 下流式输出 NDJSON（拒绝 `--json`、`--output`、`--spill` 与 `--fields`），并在派发下一条 mutation 前立即 `flush` stdout；每行格式为 `{"id":"...","status":"completed|failed|unknown|unattempted","effect":"applied|none|unknown","data":...,"error":...}`（无 `ok`，按 `.status` 判断）。遇 `unknown` 立即停止后续派发，将剩余 ID 记为 `unattempted` 并以退出码 `7` 退出；至少有一项实际写入生效（`effect: "applied"`）且存在失败时返回退出码 `8`，全部效果为 `none` 时返回首个失败对应的退出码。
 - `--json` 永不自动落盘；需要写盘时显式传 `--output <path>`（stdout 留空）或 `--spill <dir>`（stdout 输出 `{path, bytes, sha256}`，文件权限 `0600`，不改动已有目录权限）。`auth key`、`upload`、多 ID 批写与失败回执禁止 `--output`/`--spill`。
 - 单次调用最多允许 1 个 stdin 消费者；正文参数的字面语义见 `linear guide markdown`。
@@ -87,7 +87,7 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 
 退出码 `5` 看失败那次输出本身：专用命令看 `error.code`，`RateLimited` 是限流，`NetworkError` 是网络故障；`linear api` 收到 GraphQL 响应时原样透传，看 `errors[]` 是否标明限流：`extensions.code` 为 `RATELIMITED`、`extensions.type` 为 `ratelimited`，或像搜索接口那样只在 `message` 里写 rate limit；没收到合法响应时输出 CLI 失败信封，同样看 `error.code`。不要事后用 `linear rate-limit --json` 归因：它查的是查询当时的额度，还会再消耗一次请求。
 
-写后读回对长文本按 Markdown 等价比较（规则见 `linear guide markdown`），Linear 的等价改写列入 `verification.normalizedFields`，其余字段做精确比较；遇到短暂旧值按 `[250ms, 500ms, 1000ms, 2000ms]` 退避重读（总上限 `10s`）。
+写后读回对长文本按 Markdown 等价比较（规则见 `linear guide markdown`），Linear 的等价改写列入 `verification.normalizedFields`，其余字段做精确比较；遇到短暂旧值按 `[250ms, 500ms, 1000ms, 2000ms]` 退避重读（总上限 `10s`），仍失败时返回 `VerificationError`（退出码 `8`，`error.details` 含 `verification` 与按实体字段名排序的 `fields`）。
 
 ## 限流与重试
 
@@ -97,6 +97,6 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 
 ## 分页与批量读取
 
-列表命令默认 `--limit 50`，返回 `{nodes, pageInfo, meta?}`；全量翻页传 `--all`。使用完整集合前检查 `.pageInfo.hasNextPage == false`。
+列表命令默认 `--limit 50`，返回 `{nodes, pageInfo, meta}`（含 `meta.organization`）；全量翻页传 `--all`。使用完整集合前检查 `.pageInfo.hasNextPage == false`。
 
-已知一批 Issue 编号时用 `issue list --id` 或 `--id-file <path|->`（每行一个编号，不可与筛选或 `--limit` 混用），即使只传 1 个 ID 也返回 `{nodes, pageInfo, resolutions, reconciliation}`，自动处理迁移前旧编号并逐项对账缺失项；仅对无部分数据的 GraphQL complexity 错误拆批并同步收紧 `first`，绝不对 HTTP 429 拆批。
+已知一批 Issue 编号时用 `issue list --id` 或 `--id-file <path|->`（每行一个编号，不可与筛选或 `--limit` 混用），即使只传 1 个 ID 也返回 `{nodes, pageInfo, meta, resolutions, reconciliation}`（`pageInfo` 游标固定为 `null`），自动处理迁移前旧编号并逐项对账缺失项；仅对无部分数据的 GraphQL complexity 错误拆批并同步收紧 `first`，绝不对 HTTP 429 拆批。
