@@ -145,7 +145,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 		attInp["subtitle"] = c.Subtitle
 	}
 	var att struct {
-		Attachment map[string]any `json:"attachment"`
+		Attachment passNode[linearNode] `json:"attachment"`
 	}
 	err = mutate(rt, client, `mutation AttachFile($input: AttachmentCreateInput!) {
   attachmentCreate(input: $input) {
@@ -153,7 +153,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
     attachment { id title subtitle url sourceType createdAt updatedAt }
   }
 }`, map[string]any{"input": attInp}, "attachmentCreate", "Attachment creation", &att)
-	if err == nil && strField(att.Attachment, "id") == "" {
+	if err == nil && att.Attachment.View.ID == "" {
 		err = receiptMismatch("Attachment creation")
 	}
 	if err != nil {
@@ -165,7 +165,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att.Attachment})
 	}
 	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(att.Attachment, "id"))
+		_, err = fmt.Fprintln(rt.Stdout, att.Attachment.View.ID)
 		return err
 	}
 	_, err = fmt.Fprintf(rt.Stdout, "Attached %s to %s (%s)\n", title, snap.Record.Identifier, uploaded.AssetURL)
@@ -221,20 +221,20 @@ func (c *IssueAttachCmd) linkURL(rt *Runtime) error {
 		vars = map[string]any{"input": inp}
 	}
 	var linked struct {
-		Attachment map[string]any `json:"attachment"`
+		Attachment passNode[linearNode] `json:"attachment"`
 	}
 	if err := mutate(rt, client, query, vars, field, "Attachment link", &linked); err != nil {
 		return err
 	}
 	att := linked.Attachment
-	if strField(att, "id") == "" {
+	if att.View.ID == "" {
 		return receiptMismatch("Attachment link")
 	}
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att})
 	}
 	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(att, "id"))
+		_, err = fmt.Fprintln(rt.Stdout, att.View.ID)
 		return err
 	}
 	_, err = fmt.Fprintf(rt.Stdout, "Linked %s on %s\n", c.Target, snap.Record.Identifier)
@@ -351,10 +351,12 @@ func (c *CommentGetCmd) Run(rt *Runtime) error {
 	if cs.Body != nil {
 		body = *cs.Body
 	}
-	st.RenderCard(rt.Stdout, fmt.Sprintf("Comment %s", cs.ID), strField(dataObj, "url"), [][2]string{
-		{"Author", nestedStr(dataObj, "user", "name")},
-		{"Issue", nestedStr(dataObj, "issue", "identifier")},
-		{"Created", strField(dataObj, "createdAt")},
+	var view linearNode
+	_ = json.Unmarshal(cs.Raw, &view)
+	st.RenderCard(rt.Stdout, fmt.Sprintf("Comment %s", cs.ID), view.URL, [][2]string{
+		{"Author", view.User.Name},
+		{"Issue", view.Issue.Identifier},
+		{"Created", view.CreatedAt},
 	}, body)
 	return nil
 }
@@ -412,22 +414,22 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 		inp["quotedText"] = c.QuotedText
 	}
 	var rcpt struct {
-		Comment map[string]any `json:"comment"`
+		Comment passNode[linearNode] `json:"comment"`
 	}
 	if err := mutate(rt, client, `mutation AddComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id url createdAt updatedAt issue { id identifier } parent { id } } } }`, map[string]any{"input": inp}, "commentCreate", "Comment creation", &rcpt); err != nil {
 		return err
 	}
-	if strField(rcpt.Comment, "id") == "" {
+	if rcpt.Comment.View.ID == "" {
 		return receiptMismatch("Comment creation")
 	}
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
 	}
 	if rt.Root.Quiet {
-		_, err = fmt.Fprintln(rt.Stdout, strField(rcpt.Comment, "id"))
+		_, err = fmt.Fprintln(rt.Stdout, rcpt.Comment.View.ID)
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Added comment %s on %s\n", strField(rcpt.Comment, "id"), snap.Record.Identifier)
+	_, err = fmt.Fprintf(rt.Stdout, "Added comment %s on %s\n", rcpt.Comment.View.ID, snap.Record.Identifier)
 	return err
 }
 
@@ -698,19 +700,19 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 		vars["resolvingCommentId"] = resolvingID
 	}
 	var rcpt struct {
-		Comment map[string]any `json:"comment"`
+		Comment passNode[linearNode] `json:"comment"`
 	}
 	if err := mutate(rt, client, `mutation ResolveComment($id: String!, $resolvingCommentId: String) { commentResolve(id: $id, resolvingCommentId: $resolvingCommentId) { success comment { id resolvedAt resolvingComment { id } } } }`, vars, "commentResolve", "Comment resolve", &rcpt); err != nil {
 		return err
 	}
-	if rcpt.Comment == nil || strField(rcpt.Comment, "resolvedAt") == "" {
+	if rcpt.Comment.Raw == nil || rcpt.Comment.View.ResolvedAt == "" {
 		return clierr.New(clierr.VerificationError, "Comment resolve succeeded, but returned comment lacked `resolvedAt`.", "").WithEffect(clierr.EffectApplied)
 	}
-	if cid := strField(rcpt.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
+	if cid := rcpt.Comment.View.ID; cid != "" && !strings.EqualFold(cid, cs.ID) {
 		return clierr.New(clierr.VerificationError, "Comment resolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
 	}
 	if resolvingID != "" {
-		if gotRC := nestedStr(rcpt.Comment, "resolvingComment", "id"); gotRC != "" && !strings.EqualFold(gotRC, resolvingID) {
+		if gotRC := rcpt.Comment.View.ResolvingComment.ID; gotRC != "" && !strings.EqualFold(gotRC, resolvingID) {
 			return clierr.New(clierr.VerificationError, "Comment resolve returned a different `resolvingComment` ID.", "").WithEffect(clierr.EffectApplied)
 		}
 	}
@@ -745,15 +747,15 @@ func reopenComment(rt *Runtime, id string) error {
 		return nil
 	}
 	var rcpt struct {
-		Comment map[string]any `json:"comment"`
+		Comment passNode[linearNode] `json:"comment"`
 	}
 	if err := mutate(rt, client, `mutation UnresolveComment($id: String!) { commentUnresolve(id: $id) { success comment { id resolvedAt } } }`, map[string]any{"id": cs.ID}, "commentUnresolve", "Comment unresolve", &rcpt); err != nil {
 		return err
 	}
-	if rcpt.Comment == nil || strField(rcpt.Comment, "resolvedAt") != "" {
+	if rcpt.Comment.Raw == nil || rcpt.Comment.View.ResolvedAt != "" {
 		return clierr.New(clierr.VerificationError, "Comment unresolve succeeded, but comment still reports `resolvedAt`.", "").WithEffect(clierr.EffectApplied)
 	}
-	if cid := strField(rcpt.Comment, "id"); cid != "" && !strings.EqualFold(cid, cs.ID) {
+	if cid := rcpt.Comment.View.ID; cid != "" && !strings.EqualFold(cid, cs.ID) {
 		return clierr.New(clierr.VerificationError, "Comment unresolve returned a different comment ID.", "").WithEffect(clierr.EffectApplied)
 	}
 	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, false, ""); err != nil {
@@ -812,10 +814,13 @@ type relationEdge struct {
 	Direction    string         `json:"direction"`
 	Issue        map[string]any `json:"issue,omitempty"`
 	RelatedIssue map[string]any `json:"relatedIssue,omitempty"`
+	// issueID and relatedIssueID are the typed reads of Issue.id and
+	// RelatedIssue.id; unexported, so the JSON output is unchanged.
+	issueID, relatedIssueID string
 }
 
 func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID string) ([]relationEdge, error) {
-	out, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	out, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
 		raw, err := queryExec(ctx, client, `query OutRelations($id: String!, $first: Int, $after: String) {
   issue(id: $id) {
     relations(first: $first, after: $after) {
@@ -825,25 +830,25 @@ func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID
   }
 }`, map[string]any{"id": issueID, "first": first, "after": after})
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearNode]]{}, err
 		}
 		var d struct {
 			Issue *struct {
-				Relations Connection[map[string]any] `json:"relations"`
+				Relations Connection[passNode[linearNode]] `json:"relations"`
 			} `json:"issue"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
+			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
 		}
 		if d.Issue == nil {
-			return Connection[map[string]any]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
+			return Connection[passNode[linearNode]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
 		}
 		return d.Issue.Relations, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	inc, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[map[string]any], error) {
+	inc, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[linearNode]], error) {
 		raw, err := queryExec(ctx, client, `query InRelations($id: String!, $first: Int, $after: String) {
   issue(id: $id) {
     inverseRelations(first: $first, after: $after) {
@@ -853,18 +858,18 @@ func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID
   }
 }`, map[string]any{"id": issueID, "first": first, "after": after})
 		if err != nil {
-			return Connection[map[string]any]{}, err
+			return Connection[passNode[linearNode]]{}, err
 		}
 		var d struct {
 			Issue *struct {
-				InverseRelations Connection[map[string]any] `json:"inverseRelations"`
+				InverseRelations Connection[passNode[linearNode]] `json:"inverseRelations"`
 			} `json:"issue"`
 		}
 		if err := raw.DecodeData(&d); err != nil {
-			return Connection[map[string]any]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
+			return Connection[passNode[linearNode]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
 		}
 		if d.Issue == nil {
-			return Connection[map[string]any]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
+			return Connection[passNode[linearNode]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
 		}
 		return d.Issue.InverseRelations, nil
 	})
@@ -872,15 +877,17 @@ func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID
 		return nil, err
 	}
 	edges := make([]relationEdge, 0, len(out)+len(inc))
+	edge := func(n passNode[linearNode], direction string) relationEdge {
+		im, _ := n.Raw["issue"].(map[string]any)
+		rm, _ := n.Raw["relatedIssue"].(map[string]any)
+		return relationEdge{ID: n.View.ID, Type: n.View.Type, Direction: direction, Issue: im, RelatedIssue: rm,
+			issueID: n.View.Issue.ID, relatedIssueID: n.View.RelatedIssue.ID}
+	}
 	for _, n := range out {
-		im, _ := n["issue"].(map[string]any)
-		rm, _ := n["relatedIssue"].(map[string]any)
-		edges = append(edges, relationEdge{ID: strField(n, "id"), Type: strField(n, "type"), Direction: "outgoing", Issue: im, RelatedIssue: rm})
+		edges = append(edges, edge(n, "outgoing"))
 	}
 	for _, n := range inc {
-		im, _ := n["issue"].(map[string]any)
-		rm, _ := n["relatedIssue"].(map[string]any)
-		edges = append(edges, relationEdge{ID: strField(n, "id"), Type: strField(n, "type"), Direction: "incoming", Issue: im, RelatedIssue: rm})
+		edges = append(edges, edge(n, "incoming"))
 	}
 	return edges, nil
 }
@@ -940,8 +947,7 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 		return err
 	}
 	for _, e := range edges {
-		eidFrom := strField(e.Issue, "id")
-		eidTo := strField(e.RelatedIssue, "id")
+		eidFrom, eidTo := e.issueID, e.relatedIssueID
 		betweenPair := (eidFrom == src.Record.ID && eidTo == dst.Record.ID) || (eidFrom == dst.Record.ID && eidTo == src.Record.ID)
 		if !betweenPair {
 			continue
@@ -959,15 +965,15 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 		)
 	}
 	var rcpt struct {
-		IssueRelation map[string]any `json:"issueRelation"`
+		IssueRelation passNode[linearNode] `json:"issueRelation"`
 	}
 	if err := mutate(rt, client, `mutation AddRelation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } } } }`, map[string]any{"input": map[string]any{"issueId": fromID, "relatedIssueId": toID, "type": apiType}}, "issueRelationCreate", "Relation creation", &rcpt); err != nil {
 		return err
 	}
-	if rcpt.IssueRelation == nil ||
-		strField(rcpt.IssueRelation, "id") == "" ||
-		!strings.EqualFold(nestedStr(rcpt.IssueRelation, "issue", "id"), fromID) ||
-		!strings.EqualFold(nestedStr(rcpt.IssueRelation, "relatedIssue", "id"), toID) {
+	if rel := rcpt.IssueRelation.View; rcpt.IssueRelation.Raw == nil ||
+		rel.ID == "" ||
+		!strings.EqualFold(rel.Issue.ID, fromID) ||
+		!strings.EqualFold(rel.RelatedIssue.ID, toID) {
 		return clierr.New(clierr.VerificationError, "Relation was created, but returned receipt did not match.", "").WithEffect(clierr.EffectApplied)
 	}
 	if rt.Root.JSON {
@@ -1013,8 +1019,7 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 	var match *relationEdge
 	for i := range edges {
 		e := &edges[i]
-		eidFrom := strField(e.Issue, "id")
-		eidTo := strField(e.RelatedIssue, "id")
+		eidFrom, eidTo := e.issueID, e.relatedIssueID
 		if e.Type == apiType && ((eidFrom == fromID && eidTo == toID) || ((apiType == "related" || apiType == "similar") && eidFrom == toID && eidTo == fromID)) {
 			match = e
 			break

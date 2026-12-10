@@ -472,6 +472,17 @@ func decodeRawMap(raw json.RawMessage) map[string]any {
 	return m
 }
 
+// viewOf decodes the typed view of a pass-through node already held as a map,
+// such as a sub-connection node after paginateSubConnection appended later
+// pages. A field missing from m or of the wrong JSON type stays zero.
+func viewOf[V any](m map[string]any) V {
+	var v V
+	if b, err := json.Marshal(m); err == nil {
+		_ = json.Unmarshal(b, &v)
+	}
+	return v
+}
+
 func parseIncludeSet(spec string, full bool, allowed []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if full {
