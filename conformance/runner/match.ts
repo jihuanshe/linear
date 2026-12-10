@@ -1,7 +1,7 @@
 /**
  * Expectation matching.
  *
- * `{{NAME}}` inserts a variable (`{{NAME|lower}}` lowercased), `{{*}}` matches anything, and `{{=NAME}}`
+ * `{{NAME}}` inserts a variable, `{{*}}` matches anything, and `{{=NAME}}`
  * matches anything and binds it to NAME for later steps. In JSON expectations
  * these work inside string values; an object entry `"...": true` allows keys
  * that the expectation does not list. Everything else must match exactly.
@@ -9,24 +9,20 @@
 
 export type Vars = Record<string, string>
 
-const TOKEN = /\{\{(=?)([A-Za-z_][A-Za-z0-9_]*|\*)(\|lower)?\}\}/g
+const TOKEN = /\{\{(=?)([A-Za-z_][A-Za-z0-9_]*|\*)\}\}/g
 
-function lookupVar(
-  vars: Vars,
-  name: string,
-  filter: string | undefined,
-): string {
+function lookupVar(vars: Vars, name: string): string {
   const value = vars[name]
   if (value == null) throw new Error(`undefined variable {{${name}}}`)
-  return filter === "|lower" ? value.toLowerCase() : value
+  return value
 }
 
 export function substitute(text: string, vars: Vars): string {
   return text.replace(
     TOKEN,
-    (token, bind: string, name: string, filter?: string) => {
+    (token, bind: string, name: string) => {
       if (bind !== "" || name === "*") return token
-      return lookupVar(vars, name, filter)
+      return lookupVar(vars, name)
     },
   )
 }
@@ -46,13 +42,13 @@ export function matchText(
   let last = 0
   for (const token of pattern.matchAll(TOKEN)) {
     source += escapeRegExp(pattern.slice(last, token.index))
-    const [, bind, name, filter] = token
+    const [, bind, name] = token
     if (name === "*") source += "[\\s\\S]*?"
     else if (bind === "=") {
       names.push(name)
       source += "([^\\n]*?)"
     } else {
-      source += escapeRegExp(lookupVar(vars, name, filter))
+      source += escapeRegExp(lookupVar(vars, name))
     }
     last = token.index + token[0].length
   }

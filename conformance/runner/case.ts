@@ -21,20 +21,10 @@ export interface Step {
   /** Workdir-relative file that receives stdout instead of the stdout check. */
   redirect?: string
   stdin?: string
-  /** expect/send script: run on a pseudo-terminal instead of pipes. */
-  tty?: string
   env: Record<string, string>
   /** Environment variable names to remove from the default child env (`!KEY`). */
   unsetEnv: string[]
   files: Record<string, string>
-  /** JSON merge patches (RFC 7386) for existing workdir files. */
-  patches: Record<string, string>
-  /** Workdir files to make executable after writing. */
-  executables: string[]
-  /** Workdir files with base64-encoded binary content. */
-  binaryFiles: Record<string, string>
-  /** Base64-encoded binary standard input. */
-  stdinBytes?: string
   faults?: unknown[]
   stdout?: Section
   stderr?: Section
@@ -53,17 +43,8 @@ export interface Case {
   name: string
   comment: string
   description: string
-  /** Also run against the real API (`live: true` in the description). */
-  live: boolean
-  /** Runs only with --slow (`slow: true` in the description). */
-  slow: boolean
-  /** Per-step timeout for this case (`timeout: <ms>` in the description). */
-  timeoutMs?: number
   seed?: string
   steps: Step[]
-  cleanup: string[][]
-  /** Commands that check what cleanup left; only stdout, stderr and exit. */
-  readbacks: Step[]
   sections: Section[]
 }
 
@@ -173,60 +154,25 @@ export function parseCase(path: string, name: string, text: string): Case {
   const { comment, sections } = parseTxtar(text)
   const description = comment.split("\n").filter((l) => !/^\w+:/.test(l))
     .join("\n").trim()
-  const live = /^live:\s*true\s*$/m.test(comment)
-  const slow = /^slow:\s*true\s*$/m.test(comment)
-  const timeout = /^timeout:\s*(\d+)\s*$/m.exec(comment)?.[1]
-  const result: Case = {
-    path,
-    name,
-    comment,
-    description,
-    live,
-    slow,
-    timeoutMs: timeout == null ? undefined : Number(timeout),
-    steps: [],
-    cleanup: [],
-    readbacks: [],
-    sections,
-  }
+  const result: Case = { path, name, comment, description, steps: [], sections }
   let env: Record<string, string> = {}
   let unsetEnv: string[] = []
   let pending: Omit<
     Step,
     "command" | "argv" | "exit" | "noRequests" | "filesAfter"
-  > = {
-    env,
-    unsetEnv,
-    files: {},
-    patches: {},
-    executables: [],
-    binaryFiles: {},
-  }
+  > = { env, unsetEnv, files: {} }
   let step: Step | undefined
-  let readback: Step | undefined
   const expect = (section: Section) => {
-    if (readback != null) {
-      throw new Error(
-        `${path}: "${section.name}" cannot check a readback; use stdout, stderr or exit`,
-      )
-    }
     if (step == null) {
       throw new Error(`${path}: "${section.name}" must follow a run section`)
     }
     return step
   }
-  const output = (section: Section) => readback ?? expect(section)
   for (const section of sections) {
     const where = `${path}: ${section.name}`
-    // Sections after a readback belong to it, not to a run step.
-    section.step = readback != null
-      ? -1
-      : section.name === "run"
+    section.step = section.name === "run"
       ? result.steps.length
       : result.steps.length - 1
-    if (readback != null && section.name === "run") {
-      throw new Error(`${where}: run sections must come before readbacks`)
-    }
     switch (section.name) {
       case "seed.json":
         if (result.steps.length > 0) throw new Error(`${where} must come first`)
@@ -235,27 +181,8 @@ export function parseCase(path: string, name: string, text: string): Case {
       case "file":
         pending.files[section.arg ?? ""] = section.content
         break
-      case "file.b64":
-        pending.binaryFiles[section.arg ?? ""] = section.content.replace(
-          /\s+/g,
-          "",
-        )
-        break
-      case "stdin.b64":
-        pending.stdinBytes = section.content.replace(/\s+/g, "")
-        break
-      case "exec":
-        pending.files[section.arg ?? ""] = section.content
-        pending.executables.push(section.arg ?? "")
-        break
-      case "patch.json":
-        pending.patches[section.arg ?? ""] = section.content
-        break
       case "stdin":
         pending.stdin = section.content
-        break
-      case "tty":
-        pending.tty = section.content
         break
       case "env":
         env = { ...env }
@@ -291,25 +218,18 @@ export function parseCase(path: string, name: string, text: string): Case {
           filesAfter: [],
         }
         result.steps.push(step)
-        pending = {
-          env,
-          unsetEnv,
-          files: {},
-          patches: {},
-          executables: [],
-          binaryFiles: {},
-        }
+        pending = { env, unsetEnv, files: {} }
         break
       case "stdout":
       case "stdout.json":
       case "stdout.jsonl":
-        output(section).stdout = section
+        expect(section).stdout = section
         break
       case "stderr":
-        output(section).stderr = section
+        expect(section).stderr = section
         break
       case "exit":
-        output(section).exit = Number(section.content.trim())
+        expect(section).exit = Number(section.content.trim())
         break
       case "state.json":
         expect(section).state = section.content
@@ -329,28 +249,8 @@ export function parseCase(path: string, name: string, text: string): Case {
       case "no-requests":
         expect(section).noRequests = true
         break
-      case "file-after":
       case "file-after.json":
         expect(section).filesAfter.push(section)
-        break
-      case "cleanup":
-        result.cleanup.push(parseCommand(section.content, where).argv)
-        break
-      case "readback":
-        readback = {
-          env,
-          unsetEnv,
-          files: {},
-          patches: {},
-          executables: [],
-          binaryFiles: {},
-          command: section.content.trim(),
-          ...parseCommand(section.content, where),
-          exit: 0,
-          noRequests: false,
-          filesAfter: [],
-        }
-        result.readbacks.push(readback)
         break
       default:
         throw new Error(`${where}: unknown section`)

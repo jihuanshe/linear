@@ -44,7 +44,7 @@ description: 通过仓库的滚动 GitHub Release 工作流验证并发布当前
 
 推送工作分支并创建以 `main` 为 base 的 PR。合并前核对同一个 head：
 
-- `Verify Linear CLI pull request` 全部必需检查通过：`Go vet, race tests, and 5-platform build`、`Quality checks`、`Executable acceptance`、`Conformance cases`、`Verify Linux Keyring integration`、`Verify Windows Keyring integration`、`Source gate`。
+- `Verify Linear CLI pull request` 的 `Source gate` 通过；它是唯一必需检查，汇总该 workflow 的全部 job。
 - `Company commit identity` workflow 通过。
 - 评审意见没有未处理的真问题，未解决评审线程为 0，GitHub 状态为 `MERGEABLE`／`CLEAN`。
 

@@ -265,7 +265,8 @@ install_linear() {
   cp "$work/linear" "$staging/linear" || return 1
   chmod 0755 "$staging/linear" || return 1
   if [[ -e "$bin/linear" || -L "$bin/linear" ]]; then
-    ln "$bin/linear" "$staging/previous" || return 1
+    # -P links a symlink itself; BSD ln (macOS) would otherwise link its target.
+    ln -P "$bin/linear" "$staging/previous" || return 1
     binary_previous=1
   fi
   stage=path

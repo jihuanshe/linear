@@ -18,7 +18,7 @@ export type Seed = Record<string, Record<string, unknown>[]>
 import { expandRepeats, withDefaults } from "./defaults.ts"
 
 /** The world's current time; writes count up from it. */
-export const WORLD_NOW = "2026-01-01T00:00:00.000Z"
+const WORLD_NOW = "2026-01-01T00:00:00.000Z"
 const EPOCH = Date.parse(WORLD_NOW)
 /**
  * Seeded records predate every write a case makes. The world and each case
@@ -52,29 +52,6 @@ export class Store {
         else {
           this.insert({
             ...withDefaults(this, typename, { ...record, id }),
-            id,
-            __typename: typename,
-          })
-        }
-      }
-    }
-  }
-
-  /**
-   * Apply a concurrent edit made during a case: new records are created now,
-   * and changed records are updated now, on the same clock as writes.
-   */
-  patch(seed: Seed): void {
-    for (const [typename, records] of Object.entries(seed)) {
-      for (const record of records) {
-        const now = this.now()
-        const id = typeof record.id === "string" ? record.id : this.newId()
-        const existing = this.find(typename, id)
-        if (existing != null) {
-          Object.assign(existing, { updatedAt: now }, record)
-        } else {
-          this.insert({
-            ...withDefaults(this, typename, { createdAt: now, ...record, id }),
             id,
             __typename: typename,
           })
