@@ -1,0 +1,87 @@
+Queries retry HTTP 429/502/503/504 and GraphQL RATELIMITED (on HTTP 200 or 400) up to three attempts with the same request; an exhausted budget passes the last envelope through, and a Retry-After beyond the request budget fails at once instead of waiting.
+-- faults.json --
+[{"on": "query", "action": "status", "status": 429, "body": "gateway overloaded", "times": 2}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- request-count --
+3
+-- requests.json --
+[
+  {"...": true, "operation": "query", "fields": ["viewer"], "variables": {}, "status": 429},
+  {"...": true, "operation": "query", "fields": ["viewer"], "variables": {}, "status": 429},
+  {"...": true, "operation": "query", "fields": ["viewer"], "variables": {}, "status": 200}
+]
+-- faults.json --
+[{"on": "query", "action": "status", "status": 502, "body": "gateway overloaded", "times": 2}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- request-count --
+3
+-- faults.json --
+[{"on": "query", "action": "status", "status": 503, "body": "gateway overloaded", "times": 2}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- request-count --
+3
+-- faults.json --
+[{"on": "query", "action": "status", "status": 504, "body": "gateway overloaded", "times": 2}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- request-count --
+3
+-- faults.json --
+[{"on": "query", "action": "status", "status": 200, "body": {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- request-count --
+2
+-- faults.json --
+[{"on": "query", "action": "status", "status": 400, "body": {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- request-count --
+2
+-- faults.json --
+[{"on": "query", "action": "status", "status": 429, "body": {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}, "times": 3}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}
+-- stderr --
+{{*}}
+-- exit --
+5
+-- request-count --
+3
+-- faults.json --
+[{"on": "query", "action": "status", "status": 429, "headers": {"Retry-After": "120"}, "body": {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}
+-- stderr --
+{{*}}
+-- exit --
+5
+-- request-count --
+1
+-- faults.json --
+[{"on": "query", "action": "status", "status": 429, "body": {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}}]
+-- run --
+linear api 'query Probe { viewer { id } } mutation Write { issueDelete(id: "x") { success } }' --operation-name Probe
+-- stdout.json --
+{"data": {"viewer": {"id": "0b000000-0000-4000-8000-000000000001"}}}
+-- request-count --
+2

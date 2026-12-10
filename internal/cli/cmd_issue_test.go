@@ -97,6 +97,58 @@ func TestIssueBatchUpdateSharesOneOAuthToken(t *testing.T) {
 	}
 }
 
+// lockedWriter lets a fake server read what the CLI has written so far.
+type lockedWriter struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (w lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+// TestIssueBatchUpdateWritesEachReceiptBeforeNextMutation asserts a reader of
+// --jsonl sees the first receipt before the second ID is dispatched, so an
+// interrupted batch never hides a completed write.
+func TestIssueBatchUpdateWritesEachReceiptBeforeNextMutation(t *testing.T) {
+	var mu sync.Mutex
+	var out bytes.Buffer
+	mutations, linesAtSecond := 0, -1
+	priority := map[string]int{}
+	identifier := map[string]string{"20000000-0000-4000-8000-000000000001": "ENG-1", "20000000-0000-4000-8000-000000000002": "ENG-2"}
+	uuidOf := map[string]string{"ENG-1": "20000000-0000-4000-8000-000000000001", "ENG-2": "20000000-0000-4000-8000-000000000002"}
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		id := req.Variables["id"].(string)
+		k, ok := identifier[id]
+		if !ok {
+			k = id
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(req.Query, "mutation ") {
+			mutations++
+			if mutations == 2 {
+				linesAtSecond = strings.Count(out.String(), "\n")
+			}
+			priority[k] = int(req.Variables["input"].(map[string]any)["priority"].(float64))
+			_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + uuidOf[k] + `","identifier":"` + k + `","title":"T","priority":` + strconv.Itoa(priority[k]) + `,"updatedAt":"2026-01-01T00:00:01Z"}}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(issueSnapJSON(uuidOf[k], k, "d", priority[k])))
+	})
+
+	var errBuf bytes.Buffer
+	rc := Run([]string{"issue", "update", "ENG-1", "ENG-2", "--priority", "1", "--jsonl"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), lockedWriter{&mu, &out}, &errBuf, false)
+	if rc != 0 || mutations != 2 {
+		t.Fatalf("rc=%d mutations=%d stdout=%s stderr=%s", rc, mutations, out.String(), errBuf.String())
+	}
+	if linesAtSecond != 1 {
+		t.Fatalf("receipts written before the second mutation = %d, want 1; stdout=%s", linesAtSecond, out.String())
+	}
+}
+
 // TestExpectComparesIDsAndEmptyForNull pins the unified --expect contract:
 // references compare by ID, a missing reference is "", and --expect-field
 // only takes a field name checked against --base-file.

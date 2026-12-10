@@ -1,6 +1,6 @@
 # Linear CLI v2 契约规范
 
-本文件是 `jihuanshe/linear` v2（`contract: 2`，Go 重写版，见 [RFC #128](https://github.com/jihuanshe/linear/issues/128)）的冻结行为契约。v2 **不向后兼容** v1 契约，以 [conformance/](conformance/) 黑盒用例与 [test/contract/](test/contract/) 协议测试作为语言无关验收依据。
+本文件是 `jihuanshe/linear` v2（`contract: 2`，Go 重写版，见 [RFC #128](https://github.com/jihuanshe/linear/issues/128)）的冻结行为契约。v2 **不向后兼容** v1 契约，以 [conformance/](conformance/) 黑盒用例作为语言无关验收依据。
 
 ## 1. 历史对照基线（Oracle）
 

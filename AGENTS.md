@@ -18,7 +18,6 @@
 | 原始依据比较与 Markdown 往返等价       | `internal/basis/`、`internal/markdown/`                                                                             |
 | 结构化输出、`--spill` 与终端渲染       | `internal/output/`、`internal/ui/`、`internal/editor/`                                                              |
 | 语言无关的行为用例与 fake Linear       | `conformance/`（格式见 `conformance/README.md`）                                                                    |
-| 独立 Python 可执行文件验收             | `test/contract/`（只依赖 Python 标准库，运行方式见 `test/contract/README.md`）                                      |
 | 开发工具版本与任务                     | `go.mod`、`mise.toml`、`mise.lock`、`package.json`、`package-lock.json`、`tsconfig.json`、`dprint.json`             |
 | 提交前检查与 Markdown 规则             | `prek.toml`、`.markdownlint-cli2.jsonc`、`.autocorrectrc`                                                           |
 | Orb 工具链                             | `.agents/setup`、`.agents/resume`                                                                                   |
@@ -56,28 +55,26 @@
 - CLI 需要 `LINEAR_API_KEY` 时，只对单个进程映射：`env LINEAR_API_KEY="$LINEAR_KADORABA_API_KEY" <linear-command>`。
 - 第一次 mutation 前，用同一个目标可执行文件运行 `auth whoami --json`。只有 `organization.name` 为 `Kadoraba` 或 `organization.urlKey` 为 `kadoraba` 才能继续；其他身份立即停止。
 - 使用唯一、可丢弃的测试对象，优先只修改本实验创建的对象。通过生产 CLI 入口清理，等待传播后结构化读回；报告所有无法删除的对象或资产。除非实验本身验证上传，否则不要创建缺少删除入口的独立 upload。
-- PR 验收必须测试确切目标提交编译出的二进制（如 `python3 test/contract/build.py` 产物）。Orb `PATH` 上的 `linear` 是源码构建包装脚本，不是发布归档产物。
+- PR 验收必须测试确切目标提交编译出的二进制（如 `mise run conformance:build` 产物）。Orb `PATH` 上的 `linear` 是源码构建包装脚本，不是发布归档产物。
 - 不通过中断 mutation、破坏认证或断网人为制造真实环境中的 `unknown`。这类路径使用确定性故障注入；只有用户另外授权实验及对账计划时才触碰真实远端。
 
 ## 开发与验证
 
-1. `go.mod` 与 `mise.toml` 固定 Go、Node.js（运行 conformance runner、fake Linear 与 TypeScript 测试，直接执行 `.ts`，不经构建）、dprint（格式化 TypeScript、JSON、Markdown 与 YAML）、Python、uv、markdownlint-cli2、AutoCorrect 和 prek 版本；`package.json` 与 `package-lock.json` 固定 graphql、TypeScript 等 npm 依赖，克隆后与锁文件变化后运行 `npm ci`。非 Orb 环境按 [README 开发入口](README.md#开发)安装工具和 hook；Orb 只在工具链缺失或损坏时运行 `.agents/setup`，平时由 `.agents/resume` 维护包装脚本和 pre-commit hook。
+1. `go.mod` 与 `mise.toml` 固定 Go、Node.js（运行 conformance runner、fake Linear 与 TypeScript 测试，直接执行 `.ts`，不经构建）、dprint（格式化 TypeScript、JSON、Markdown 与 YAML）、markdownlint-cli2、AutoCorrect 和 prek 版本；`package.json` 与 `package-lock.json` 固定 graphql、TypeScript 等 npm 依赖，克隆后与锁文件变化后运行 `npm ci`。非 Orb 环境按 [README 开发入口](README.md#开发)安装工具和 hook；Orb 只在工具链缺失或损坏时运行 `.agents/setup`，平时由 `.agents/resume` 维护包装脚本和 pre-commit hook。
 2. 修改前读取负责该行为的模块及其测试。
-3. 行为变化时修改对应层级测试。开发中先跑最窄的相关 `go test -race -run ...`、单条 `mise run conformance -- --binary ... --filter ...` 或 Python 契约用例；测试固定 `TZ=UTC`。
+3. 行为变化时修改对应层级测试。开发中先跑最窄的相关 `go test -race -run ...`、单条 `mise run conformance -- --binary ... --filter ...` ；测试固定 `TZ=UTC`。
 4. 修改 `graphql/schema.graphql` 或内嵌指南后，运行 `go test -race ./...` 确认 schema 校验与指南命令树校验通过，并验证编译产物离开源码目录后仍可离线读取。
 5. 修改 Markdown 时检查相对链接；修改 Mermaid 时用目标渲染器解析并实际渲染。
 6. 开 Pull Request 前运行完整本地检查：
 
    ```bash
    mise run verify-release
-   mise run test:contract:build
-   mise run test:contract -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-offline.json
-   mise run test:contract:canaries -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-canaries.json
-   mise run test:contract:safety -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-safety.json
+   mise run conformance:build
+   mise run conformance -- --binary "$PWD/outputs/conformance/linear"
    git diff --check
    ```
 
-pre-commit hook 检查暂存文件的 `gofmt`、dprint 格式化、Markdown 结构、中英文排版以及 `test/contract/` 的 Python 静态检查（`ruff` 与 `ty`）。`verify-pull-request.yml` 同时执行 Go 竞态测试与五平台交叉编译、文档与 harness 测试、可执行文件验收、conformance（`conformance/cases/` 全部用例）、Linux Secret Service 密钥环集成测试与 Windows Credential Manager（`wincred`）集成测试；`ship-main.yml` 发布前通过 `workflow_call` 对合并后的提交复跑同一套检查。
+pre-commit hook 检查暂存文件的 `gofmt`、dprint 格式化、Markdown 结构、中英文排版。`verify-pull-request.yml` 同时执行 Go 竞态测试与五平台交叉编译、文档与 harness 测试、Linux 与 Windows 上的 conformance（`conformance/cases/` 全部用例）、Linux Secret Service 密钥环集成测试与 Windows Credential Manager（`wincred`）集成测试；`ship-main.yml` 发布前通过 `workflow_call` 对合并后的提交复跑同一套检查。
 
 本仓是 `schpet/linear-cli` 的 GitHub fork。`gh repo clone` 会把 `upstream` 记为 gh 的默认仓库（`remote.upstream.gh-resolved=base`），不带 `-R` 的 `gh pr`、`gh issue` 会读写上游仓库。gh 命令一律带 `-R jihuanshe/linear`，或者 clone 后先运行 `gh repo set-default jihuanshe/linear`。
 

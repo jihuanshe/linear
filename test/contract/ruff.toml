@@ -1,5 +1,0 @@
-target-version = "py311"
-extend-exclude = ["*.md"]
-
-[lint]
-extend-select = ["I", "RUF"]

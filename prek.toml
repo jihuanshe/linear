@@ -35,27 +35,3 @@ language = "system"
 entry = "mise exec -- autocorrect --lint --strict"
 types = ["markdown"]
 exclude = '^CLAUDE\.md$'
-
-[[repos.hooks]]
-id = "ruff-check"
-name = "Ruff check (test/contract)"
-language = "system"
-entry = "mise run test:contract:ruff-check -- --git-index"
-files = '^test/contract/(?:.*\.py|ruff\.toml)$'
-pass_filenames = false
-
-[[repos.hooks]]
-id = "ruff-format"
-name = "Ruff format (test/contract)"
-language = "system"
-entry = "mise run test:contract:ruff-format -- --git-index"
-files = '^test/contract/(?:.*\.py|ruff\.toml)$'
-pass_filenames = false
-
-[[repos.hooks]]
-id = "ty"
-name = "ty check (test/contract)"
-language = "system"
-entry = "mise run test:contract:ty -- --git-index"
-files = '^test/contract/(?:.*\.py|ty\.toml)$'
-pass_filenames = false

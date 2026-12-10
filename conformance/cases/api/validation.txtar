@@ -1,0 +1,253 @@
+Invalid input fails before any request with one machine error on stdout (effect none, exit 2): unsafe or unsupported api documents, operations and variables, competing stdin readers, unsupported output modes, and contradictory or out-of-range write flags.
+-- run --
+linear api 'mutation Probe { issueDelete(id: "x") { success } }'
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } }' --unprotected
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'subscription Probe { viewer { id } }'
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api ''
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query {'
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } } mutation Other { issueDelete(id: "x") { success } }'
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } }' --operation-name Other
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } } query Probe { viewer { id } }' --operation-name Probe
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } }' --vars '['
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } }' --vars '[]'
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } }' --vars null
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } }' --vars 5
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } }' --vars ''
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api - --vars -
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue update ENG-1 --body-file - --base-file - --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'mutation Probe { issueDelete(id: "x") { success } }' --unprotected --paginate
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Probe { viewer { id } }' --paginate
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear api 'query Pages($after: String!) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear auth key --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue update ENG-1 --body new --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue update ENG-1 --body new --if-match description=v2:abc --unprotected --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue update ENG-1 --replace-old a --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue update ENG-1 --title x --yes --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue list --limit 0 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue update ENG-1 --label A --add-label B --unprotected --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue create --team ENG --title x --priority 5 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear document create --title x --project p --issue i --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --

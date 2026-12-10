@@ -11,7 +11,3 @@
 
 # IDE 配置
 .idea/
-
-# Python acceptance runner caches (reports and binaries stay under outputs/)
-test/contract/__pycache__/
-test/contract/.ruff_cache/

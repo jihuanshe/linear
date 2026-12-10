@@ -1,0 +1,152 @@
+api --paginate concatenates every page under the aliased connection and keeps top-level extensions; without --paginate a remaining page is reported on stderr only. Incomplete pagination exits 1 instead of reporting success: a repeated or empty next cursor, missing pageInfo, non-array nodes, or errors on a later page.
+-- faults.json --
+[
+  {"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [{"id": "one"}], "pageInfo": {"hasNextPage": true, "endCursor": "cursor-1"}}}, "extensions": {"trace": "keep"}}},
+  {"on": "query", "nth": 2, "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [{"id": "two"}], "pageInfo": {"hasNextPage": true, "endCursor": "cursor-2"}}}}},
+  {"on": "query", "nth": 3, "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [{"id": "three"}], "pageInfo": {"hasNextPage": false, "endCursor": "cursor-3"}}}}}
+]
+-- run --
+linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{
+  "data": {
+    "picked": {
+      "nodes": [{"id": "one"}, {"id": "two"}, {"id": "three"}],
+      "pageInfo": {"hasNextPage": false, "endCursor": "cursor-3"}
+    }
+  },
+  "extensions": {"trace": "keep"}
+}
+-- requests.json --
+[
+  {"...": true, "variables": {"after": null}},
+  {"...": true, "variables": {"after": "cursor-1"}},
+  {"...": true, "variables": {"after": "cursor-2"}}
+]
+-- faults.json --
+[{"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [{"id": "one"}], "pageInfo": {"hasNextPage": true, "endCursor": "cursor-1"}}}}}]
+-- run --
+linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }'
+-- stdout.json --
+{"data": {"picked": {"nodes": [{"id": "one"}], "pageInfo": {"hasNextPage": true, "endCursor": "cursor-1"}}}}
+-- stderr --
+{{*}}picked{{*}}more pages{{*}}
+-- request-count --
+1
+-- faults.json --
+[{"on": "query", "action": "status", "status": 200, "times": 2, "body": {"data": {"picked": {"nodes": [{"id": "one"}], "pageInfo": {"hasNextPage": true, "endCursor": "cursor-1"}}}}}]
+-- run --
+linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{
+  "data": {
+    "picked": {
+      "nodes": [
+        {
+          "id": "one"
+        }
+      ],
+      "pageInfo": {
+        "endCursor": "cursor-1",
+        "hasNextPage": true
+      }
+    }
+  }
+}
+-- stderr --
+{{*}}
+-- exit --
+1
+-- request-count --
+2
+-- faults.json --
+[{"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": ""}}}}}]
+-- run --
+linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{
+  "data": {
+    "picked": {
+      "nodes": [],
+      "pageInfo": {
+        "endCursor": "",
+        "hasNextPage": true
+      }
+    }
+  }
+}
+-- stderr --
+{{*}}
+-- exit --
+1
+-- request-count --
+1
+-- faults.json --
+[{"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": []}}}}]
+-- run --
+linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{
+  "data": {
+    "picked": {
+      "nodes": []
+    }
+  }
+}
+-- stderr --
+{{*}}
+-- exit --
+1
+-- request-count --
+1
+-- faults.json --
+[{"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": {}, "pageInfo": {"hasNextPage": false}}}}}]
+-- run --
+linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{
+  "data": {
+    "picked": {
+      "nodes": {},
+      "pageInfo": {
+        "hasNextPage": false
+      }
+    }
+  }
+}
+-- stderr --
+{{*}}
+-- exit --
+1
+-- request-count --
+1
+-- faults.json --
+[
+  {"on": "query", "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [{"id": "one"}], "pageInfo": {"hasNextPage": true, "endCursor": "cursor-1"}}}}},
+  {"on": "query", "nth": 2, "action": "status", "status": 200, "body": {"data": {"picked": {"nodes": [], "pageInfo": {"hasNextPage": false, "endCursor": null}}}, "errors": [{"message": "page two failed"}]}}
+]
+-- run --
+linear api 'query Pages($after: String) { picked: teams(first: 1, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }' --paginate
+-- stdout.json --
+{
+  "data": {
+    "picked": {
+      "nodes": [],
+      "pageInfo": {
+        "endCursor": null,
+        "hasNextPage": false
+      }
+    }
+  },
+  "errors": [
+    {
+      "message": "page two failed"
+    }
+  ]
+}
+-- stderr --
+{{*}}
+-- exit --
+1
+-- request-count --
+2

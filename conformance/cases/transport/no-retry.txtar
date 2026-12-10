@@ -1,0 +1,111 @@
+A query is not retried when its envelope carries data, authentication or validation errors, or a rate limit mixed with another error; the envelope passes through unchanged. A mutation is never retried, even on 429/503 or when the selected operation of a mixed document is the mutation. A mutation whose response is lost, not JSON, or not a GraphQL envelope reports effect unknown.
+-- faults.json --
+[{"on": "query", "action": "status", "status": 503, "body": {"data": {"viewer": {"id": "keep-me"}}, "errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"data": {"viewer": {"id": "keep-me"}}, "errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}
+-- stderr --
+{{*}}
+-- exit --
+5
+-- request-count --
+1
+-- faults.json --
+[{"on": "query", "action": "status", "status": 429, "body": {"errors": [{"message": "Unauthenticated", "extensions": {"code": "AUTHENTICATION_ERROR"}}]}}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"errors": [{"message": "Unauthenticated", "extensions": {"code": "AUTHENTICATION_ERROR"}}]}
+-- stderr --
+{{*}}
+-- exit --
+4
+-- request-count --
+1
+-- faults.json --
+[{"on": "query", "action": "status", "status": 502, "body": {"errors": [{"message": "Bad input", "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"}}]}}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"errors": [{"message": "Bad input", "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"}}]}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- request-count --
+1
+-- faults.json --
+[{"on": "query", "action": "status", "status": 504, "body": {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}, {"message": "different failure"}]}}]
+-- run --
+linear api 'query Probe { viewer { id } }'
+-- stdout.json --
+{"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}, {"message": "different failure"}]}
+-- stderr --
+{{*}}
+-- exit --
+5
+-- request-count --
+1
+-- faults.json --
+[{"on": "mutation", "action": "status", "status": 429, "body": {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}}]
+-- run --
+linear api 'mutation Probe { issueDelete(id: "x") { success } }' --unprotected
+-- stdout.json --
+{"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}
+-- stderr --
+{{*}}
+-- exit --
+5
+-- request-count --
+1
+-- faults.json --
+[{"on": "mutation", "action": "status", "status": 503, "body": {"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}}]
+-- run --
+linear api 'query Probe { viewer { id } } mutation Write { issueDelete(id: "x") { success } }' --operation-name Write --unprotected
+-- stdout.json --
+{"errors": [{"message": "Slow down", "extensions": {"code": "RATELIMITED"}}]}
+-- stderr --
+{{*}}
+-- exit --
+5
+-- request-count --
+1
+-- requests.json --
+[{"...": true, "operation": "mutation", "fields": ["issueDelete"]}]
+-- faults.json --
+[{"on": "mutation", "action": "drop-after"}]
+-- run --
+linear api 'mutation Probe { issueDelete(id: "x") { success } }' --unprotected
+-- stdout.json --
+{"ok": false, "effect": "unknown", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+7
+-- request-count --
+1
+-- faults.json --
+[{"on": "mutation", "action": "status", "status": 200, "body": "<html>upstream failed</html>"}]
+-- run --
+linear api 'mutation Probe { issueDelete(id: "x") { success } }' --unprotected
+-- stdout.json --
+{"ok": false, "effect": "unknown", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+7
+-- request-count --
+1
+-- faults.json --
+[{"on": "mutation", "action": "status", "status": 200, "body": {"unexpected": true}}]
+-- run --
+linear api 'mutation Probe { issueDelete(id: "x") { success } }' --unprotected
+-- stdout.json --
+{"ok": false, "effect": "unknown", "error": {"...": true}}
+-- stderr --
+{{*}}
+-- exit --
+7
+-- request-count --
+1

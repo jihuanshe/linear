@@ -31,10 +31,8 @@ description: 通过仓库的滚动 GitHub Release 工作流验证并发布当前
 
    ```bash
    mise run verify-release
-   mise run test:contract:build
-   mise run test:contract -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-offline.json
-   mise run test:contract:canaries -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-canaries.json
-   mise run test:contract:safety -- --binary "$PWD/outputs/contract-install/bin/linear" --report outputs/contract-safety.json
+   mise run conformance:build
+   mise run conformance -- --binary "$PWD/outputs/conformance/linear"
    rm -rf outputs
    ```
 

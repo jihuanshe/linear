@@ -240,6 +240,33 @@ func TestNoRedirectReplayAndDualContextShutdown(t *testing.T) {
 	}
 }
 
+// A query waits the full Retry-After before its retry.
+func TestQueryWaitsRetryAfter(t *testing.T) {
+	var hits atomic.Int32
+	var first time.Time
+	var gap time.Duration
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if hits.Add(1) == 1 {
+			first = time.Now()
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"errors":[{"message":"Slow down","extensions":{"code":"RATELIMITED"}}]}`))
+			return
+		}
+		gap = time.Since(first)
+		_, _ = w.Write([]byte(`{"data":{"viewer":{"id":"probe"}}}`))
+	}))
+	defer srv.Close()
+	client := graphql.NewClient(srv.URL+"/graphql", &auth.Principal{Source: auth.SourceEnv, Authorization: "k"}, 10*time.Second, "test", t.Context(), t.Context())
+	if _, err := client.Do(t.Context(), graphql.Request{Query: `query { viewer { id } }`}); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 2 || gap < 950*time.Millisecond {
+		t.Fatalf("hits=%d gap=%v, want one retry after >= 1s", hits.Load(), gap)
+	}
+}
+
 // A token response that fails validation must never authenticate a later
 // request in the same invocation, but the issued token is still revoked.
 func TestOAuthInvalidTokenResponseIsNeverUsed(t *testing.T) {

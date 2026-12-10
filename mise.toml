@@ -7,8 +7,6 @@ dprint = "0.66.2"
 "npm:markdownlint-cli2" = "0.23.3"
 "github:huacnlee/autocorrect" = "2.16.3"
 prek = "0.5.5"
-python = "3.14.8"
-uv = "0.12.23"
 
 [settings]
 lockfile = true
@@ -69,7 +67,6 @@ run = [
   "mise run lint:copy",
   "mise run check-types",
   "mise run test:harness",
-  "mise run test:contract:check",
 ]
 
 [tasks.verify-release]
@@ -80,42 +77,3 @@ run = "mise run verify-source"
 [tasks."hooks:install"]
 description = "Install the repository's pre-commit checks"
 run = "prek install"
-
-[tasks."test:contract:build"]
-description = "Compile the production CLI into an isolated acceptance directory"
-run = "python test/contract/build.py"
-
-[tasks."test:contract"]
-description = "Run language-independent executable acceptance (pass --binary and --report)"
-run = "python test/contract/run.py"
-
-[tasks."test:contract:ruff-check"]
-hide = true
-description = "Lint the standalone acceptance runner"
-run = "python test/contract/check.py ruff-check --with ruff==0.17.6"
-
-[tasks."test:contract:ruff-format"]
-hide = true
-description = "Check formatting of the standalone acceptance runner"
-run = "python test/contract/check.py ruff-format --with ruff==0.17.6"
-
-[tasks."test:contract:ty"]
-hide = true
-description = "Type-check the standalone acceptance runner"
-run = "python test/contract/check.py ty --with ty==1.0.0"
-
-[tasks."test:contract:check"]
-description = "Check the standalone acceptance runner"
-depends = [
-  "test:contract:ruff-check",
-  "test:contract:ruff-format",
-  "test:contract:ty",
-]
-
-[tasks."test:contract:canaries"]
-description = "Verify the contract rejects known executable defects"
-run = "python test/contract/canaries.py"
-
-[tasks."test:contract:safety"]
-description = "Check the acceptance driver's live-write boundaries using only local fixtures"
-run = "python test/contract/safety.py"

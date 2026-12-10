@@ -122,65 +122,8 @@ jobs:
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
 
-  contract:
-    name: Executable acceptance
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
-        with:
-          version: "2026.10.6"
-          install_args: "--locked python uv"
-
-      - name: Check the independent runner
-        run: mise run test:contract:check
-
-      - name: Build v2 Go executable
-        run: mise run test:contract:build
-
-      - name: Test the packaged executable
-        run: >-
-          mise run test:contract -- --binary "$PWD/outputs/contract-install/bin/linear"
-          --report outputs/contract-offline.json
-
-      - name: Verify the acceptance oracle catches known defects
-        run: >-
-          mise run test:contract:canaries -- --binary "$PWD/outputs/contract-install/bin/linear"
-          --report outputs/contract-canaries.json
-
-      - name: Check the acceptance driver's live-write boundaries offline
-        run: >-
-          mise run test:contract:safety -- --binary "$PWD/outputs/contract-install/bin/linear"
-          --report outputs/contract-safety.json
-
-      - name: Preserve executable acceptance evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: executable-acceptance
-          path: |
-            outputs/contract-offline.json
-            outputs/contract-canaries.json
-            outputs/contract-safety.json
-          if-no-files-found: ignore
-
-      - name: Check acceptance left the checkout unchanged
-        run: |
-          rm -rf outputs
-          git diff --exit-code
-          test -z "$(git ls-files --others --exclude-standard)"
-
-  contract-windows:
-    name: Executable acceptance (Windows)
+  windows:
+    name: Windows keyring and conformance
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -196,7 +139,7 @@ jobs:
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           version: "2026.10.6"
-          install_args: "--locked python uv"
+          install_args: "--locked node"
 
       - name: Run Windows Credential Manager integration test
         shell: pwsh
@@ -205,33 +148,18 @@ jobs:
           LINEAR_KEYRING_INTEGRATION: "1"
         run: go test -v -run TestWindowsWincredInterop ./internal/keyring/...
 
-      - name: Smoke-test the Windows executable version
+      - name: Install locked npm dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build v2 Go executable
         shell: pwsh
         env:
           CGO_ENABLED: "0"
-        run: |
-          go build -trimpath -o "$env:TEMP\linear.exe" ./cmd/linear
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:TEMP\linear.exe" version --json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item -Force "$env:TEMP\linear.exe"
+        run: go build -trimpath -o outputs/conformance/linear.exe ./cmd/linear
 
-      - name: Build v2 Go executable
-        run: mise run test:contract:build
-
-      - name: Test the packaged executable
+      - name: Run conformance cases
         shell: pwsh
-        run: >-
-          mise run test:contract -- --binary "$env:GITHUB_WORKSPACE\outputs\contract-install\bin\linear.exe"
-          --report outputs/contract-offline.json
-
-      - name: Preserve executable acceptance evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: executable-acceptance-windows
-          path: outputs/contract-offline.json
-          if-no-files-found: ignore
+        run: mise run conformance -- --binary "$env:GITHUB_WORKSPACE\outputs\conformance\linear.exe"
 
   conformance:
     name: Conformance cases
@@ -283,8 +211,7 @@ jobs:
     needs: [
       go-check,
       quality,
-      contract,
-      contract-windows,
+      windows,
       conformance,
     ]
     runs-on: ubuntu-latest
@@ -294,16 +221,14 @@ jobs:
         if: >-
           ${{ needs.go-check.result != 'success' ||
               needs.quality.result != 'success' ||
-              needs.contract.result != 'success' ||
-              needs.contract-windows.result != 'success' ||
+              needs.windows.result != 'success' ||
               needs.conformance.result != 'success' }}
         run: |
           echo "Go checks and Linux keyring: ${{ needs.go-check.result }}"
           echo "Quality checks: ${{ needs.quality.result }}"
-          echo "Executable acceptance: ${{ needs.contract.result }}"
-          echo "Executable acceptance and Windows keyring: ${{ needs.contract-windows.result }}"
+          echo "Windows keyring and conformance: ${{ needs.windows.result }}"
           echo "Conformance cases: ${{ needs.conformance.result }}"
           exit 1
 
       - name: Source gate passed
-        run: echo "Go checks, docs/formatting, Linux/Windows keyring, Linux/Windows executable acceptance, and conformance cases passed."
+        run: echo "Go checks, docs/formatting, Linux/Windows keyring, and Linux/Windows conformance cases passed."

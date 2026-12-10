@@ -1,0 +1,37 @@
+api sends variables unchanged from an inline object, an @file or stdin, including non-ASCII text, empty strings, false and nested null; the document itself may come from stdin.
+-- file variables.json --
+{"id": "中文/emoji 🧪", "empty": "", "boolean": false, "nested": {"list": [0, null]}}
+-- stdin --
+query Probe($id: String!) { issue(id: $id) { id } }
+-- run --
+linear api - --vars @variables.json
+-- stdout.json --
+{"data": null, "errors": [{"...": true}]}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- requests.json --
+[{"...": true, "variables": {"id": "中文/emoji 🧪", "empty": "", "boolean": false, "nested": {"list": [0, null]}}}]
+-- run --
+linear api 'query Probe($id: String!) { issue(id: $id) { id } }' --vars '{"id":"中文/emoji 🧪","empty":"","boolean":false,"nested":{"list":[0,null]}}'
+-- stdout.json --
+{"data": null, "errors": [{"...": true}]}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- requests.json --
+[{"...": true, "variables": {"id": "中文/emoji 🧪", "empty": "", "boolean": false, "nested": {"list": [0, null]}}}]
+-- stdin --
+{"id": "中文/emoji 🧪", "empty": "", "boolean": false, "nested": {"list": [0, null]}}
+-- run --
+linear api 'query Probe($id: String!) { issue(id: $id) { id } }' --vars -
+-- stdout.json --
+{"data": null, "errors": [{"...": true}]}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- requests.json --
+[{"...": true, "variables": {"id": "中文/emoji 🧪", "empty": "", "boolean": false, "nested": {"list": [0, null]}}}]
