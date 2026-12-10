@@ -874,3 +874,324 @@ func TestIssueUpdateQuietPrintsNothingWithoutChanges(t *testing.T) {
 		t.Fatalf("mutations = %d, want 0", n)
 	}
 }
+
+func TestIssueEstimateValidation(t *testing.T) {
+	const teamExp = "0c000000-0000-4000-8000-000000000001"
+	const teamOff = "0c000000-0000-4000-8000-000000000002"
+	const teamFib = "0c000000-0000-4000-8000-000000000003"
+	const teamLin = "0c000000-0000-4000-8000-000000000004"
+	const teamShirt = "0c000000-0000-4000-8000-000000000005"
+
+	teams := map[string]struct {
+		id, key, typ        string
+		allowZero, extended bool
+	}{
+		"ENG":     {teamExp, "ENG", "exponential", false, false},
+		teamExp:   {teamExp, "ENG", "exponential", false, false},
+		"OFF":     {teamOff, "OFF", "notUsed", false, false},
+		teamOff:   {teamOff, "OFF", "notUsed", false, false},
+		"FIB":     {teamFib, "FIB", "fibonacci", true, true},
+		teamFib:   {teamFib, "FIB", "fibonacci", true, true},
+		"LIN":     {teamLin, "LIN", "linear", false, false},
+		teamLin:   {teamLin, "LIN", "linear", false, false},
+		"TSHIRT":  {teamShirt, "TSHIRT", "tShirt", false, true},
+		teamShirt: {teamShirt, "TSHIRT", "tShirt", false, true},
+	}
+
+	var hits, muts atomic.Int32
+	var curEstimate *int
+	var issueTeamID = teamExp
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		hits.Add(1)
+		switch {
+		case strings.Contains(req.Query, "TeamEstimation"):
+			id, _ := req.Variables["id"].(string)
+			tm, ok := teams[id]
+			if !ok {
+				_, _ = w.Write([]byte(`{"data":{"team":null}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"team": map[string]any{
+						"id":                       tm.id,
+						"key":                      tm.key,
+						"issueEstimationType":      tm.typ,
+						"issueEstimationAllowZero": tm.allowZero,
+						"issueEstimationExtended":  tm.extended,
+					},
+				},
+			})
+		case strings.Contains(req.Query, "LookupTeam"):
+			id, _ := req.Variables["id"].(string)
+			tm, ok := teams[id]
+			if !ok {
+				_, _ = w.Write([]byte(`{"data":{"team":null}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"team": map[string]any{"id": tm.id, "key": tm.key}},
+			})
+		case strings.Contains(req.Query, "issueCreate"):
+			muts.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"issueCreate":{"success":true,"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"T","priority":0,"url":"https://linear.app/kadoraba/issue/ENG-1","updatedAt":"2026-01-01T00:00:00Z","createdAt":"2026-01-01T00:00:00Z"}}}}`))
+		case strings.Contains(req.Query, "issueUpdate"):
+			muts.Add(1)
+			inp, _ := req.Variables["input"].(map[string]any)
+			if v, ok := inp["estimate"].(float64); ok {
+				n := int(v)
+				curEstimate = &n
+			}
+			_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"T","priority":0,"updatedAt":"2026-01-01T00:00:00Z"}}}}`))
+		default:
+			tm := teams[issueTeamID]
+			estJSON := "null"
+			if curEstimate != nil {
+				estJSON = strconv.Itoa(*curEstimate)
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"T","priority":0,"estimate":` + estJSON + `,"url":"https://linear.app/kadoraba/issue/ENG-1","updatedAt":"2026-01-01T00:00:00Z","team":{"id":"` + tm.id + `","key":"` + tm.key + `","name":"Team"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		}
+	})
+
+	// Negative estimates rejected offline with 0 HTTP requests.
+	for _, args := range [][]string{
+		{"issue", "create", "--team", "ENG", "--title", "T", "--estimate", "-1", "--json"},
+		{"issue", "update", "ENG-1", "--estimate", "-2", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || hits.Load() != 0 || !strings.Contains(out, "non-negative") {
+			t.Fatalf("%v: rc=%d hits=%d out=%s, want offline exit 2", args, rc, hits.Load(), out)
+		}
+	}
+
+	// Out-of-scale and disabled-team estimates rejected before mutation.
+	for _, sc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"issue", "create", "--team", "ENG", "--title", "T", "--estimate", "3", "--json"}, "1, 2, 4, 8, 16"},
+		{[]string{"issue", "create", "--team", "ENG", "--title", "T", "--estimate", "0", "--json"}, "1, 2, 4, 8, 16"},
+		{[]string{"issue", "create", "--team", "OFF", "--title", "T", "--estimate", "1", "--json"}, "estimation disabled"},
+		{[]string{"issue", "create", "--team", "FIB", "--title", "T", "--estimate", "4", "--json"}, "0, 1, 2, 3, 5, 8, 13, 21"},
+		{[]string{"issue", "create", "--team", "LIN", "--title", "T", "--estimate", "6", "--json"}, "1, 2, 3, 4, 5"},
+		{[]string{"issue", "create", "--team", "TSHIRT", "--title", "T", "--estimate", "4", "--json"}, "1, 2, 3, 5, 8, 13, 21"},
+		{[]string{"issue", "update", "ENG-1", "--estimate", "3", "--json"}, "1, 2, 4, 8, 16"},
+		// Moving to OFF (notUsed) validates against the target --team, not ENG.
+		{[]string{"issue", "update", "ENG-1", "--team", "OFF", "--estimate", "4", "--json"}, "estimation disabled"},
+	} {
+		rc, out, _ := runCLI("", sc.args...)
+		if rc != 2 || muts.Load() != 0 || !strings.Contains(out, sc.want) {
+			t.Fatalf("%v: rc=%d muts=%d out=%s, want exit 2 containing %q", sc.args, rc, muts.Load(), out, sc.want)
+		}
+	}
+
+	// Valid estimates succeed.
+	for _, args := range [][]string{
+		{"issue", "create", "--team", "ENG", "--title", "T", "--estimate", "4", "--json"},
+		{"issue", "create", "--team", "FIB", "--title", "T", "--estimate", "0", "--json"},
+		{"issue", "create", "--team", "FIB", "--title", "T", "--estimate", "21", "--json"},
+		{"issue", "create", "--team", "LIN", "--title", "T", "--estimate", "3", "--json"},
+		{"issue", "create", "--team", "TSHIRT", "--title", "T", "--estimate", "13", "--json"},
+		{"issue", "update", "ENG-1", "--estimate", "4", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 0 {
+			t.Fatalf("%v: expected exit 0, got rc=%d out=%s", args, rc, out)
+		}
+	}
+	if muts.Load() != 6 {
+		t.Fatalf("mutations = %d, want 6", muts.Load())
+	}
+}
+
+func TestIssueAssigneeRejectsNonAssignable(t *testing.T) {
+	const linearUID = "0b000000-0000-4000-8000-000000000002"
+	var muts atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "LookupTeam"):
+			_, _ = w.Write([]byte(`{"data":{"team":{"id":"team-1","key":"ENG"}}}`))
+		case strings.Contains(req.Query, "LookupUser"):
+			_, _ = w.Write([]byte(`{"data":{"user":{"id":"` + linearUID + `","name":"Linear","displayName":"linear","isAssignable":false}}}`))
+		case strings.Contains(req.Query, "UsersPage"):
+			_, _ = w.Write([]byte(`{"data":{"users":{"nodes":[{"id":"` + linearUID + `","name":"Linear","displayName":"linear","email":"linear@example.com","isAssignable":false}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "viewer"):
+			_, _ = w.Write([]byte(`{"data":{"viewer":{"id":"` + linearUID + `","name":"Linear","displayName":"linear","isAssignable":false}}}`))
+		case strings.Contains(req.Query, "ListIssues"):
+			_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "mutation "):
+			muts.Add(1)
+			w.WriteHeader(500)
+		default:
+			_, _ = w.Write([]byte(issueSnapJSON(testIssueUUID, "ENG-1", "d", 0)))
+		}
+	})
+
+	for _, args := range [][]string{
+		{"issue", "create", "--team", "ENG", "--title", "T", "--assignee", "Linear", "--json"},
+		{"issue", "create", "--team", "ENG", "--title", "T", "--assignee", "self", "--json"},
+		{"issue", "update", "ENG-1", "--assignee", linearUID, "--json"},
+		{"issue", "update", "ENG-1", "--assignee", "linear", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || muts.Load() != 0 || !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, "Linear") || !strings.Contains(out, "not assignable") {
+			t.Fatalf("%v: rc=%d muts=%d out=%s, want ValidationError exit 2 naming Linear as not assignable", args, rc, muts.Load(), out)
+		}
+	}
+
+	// Filtering issue list by a non-assignable user still works.
+	rc, out, _ := runCLI("", "issue", "list", "--assignee", "Linear", "--json")
+	if rc != 0 {
+		t.Fatalf("issue list --assignee Linear: rc=%d out=%s, want 0", rc, out)
+	}
+}
+
+func TestIssueUpdateSelfParentRejected(t *testing.T) {
+	var muts atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		if strings.Contains(req.Query, "mutation ") {
+			muts.Add(1)
+			w.WriteHeader(500)
+			return
+		}
+		_, _ = w.Write([]byte(issueSnapJSON(testIssueUUID, "ENG-1", "d", 0)))
+	})
+
+	for _, parent := range []string{"ENG-1", testIssueUUID} {
+		rc, out, _ := runCLI("", "issue", "update", "ENG-1", "--parent", parent, "--json")
+		if rc != 2 || muts.Load() != 0 || !strings.Contains(out, `"code":"ValidationError"`) || !strings.Contains(out, "own parent") {
+			t.Fatalf("--parent %s: rc=%d muts=%d out=%s, want ValidationError exit 2", parent, rc, muts.Load(), out)
+		}
+	}
+}
+
+func TestIssueListValidationAndFilterResolution(t *testing.T) {
+	const teamID = "0c000000-0000-4000-8000-000000000001"
+	const projID = "0e000000-0000-4000-8000-000000000001"
+	const stateID = "0d000000-0000-4000-8000-000000000003"
+	const labelID = "10000000-0000-4000-8000-000000000001"
+
+	var hits, listQueries atomic.Int32
+	var lastFilter map[string]any
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		hits.Add(1)
+		switch {
+		case strings.Contains(req.Query, "LookupTeam"):
+			if req.Variables["id"] == "ENG" || req.Variables["id"] == teamID {
+				_, _ = w.Write([]byte(`{"data":{"team":{"id":"` + teamID + `","key":"ENG"}}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"data":{"team":null}}`))
+			}
+		case strings.Contains(req.Query, "TeamsPage"):
+			_, _ = w.Write([]byte(`{"data":{"teams":{"nodes":[{"id":"` + teamID + `","key":"ENG","name":"Engineering"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "ProjectsPage"):
+			_, _ = w.Write([]byte(`{"data":{"projects":{"nodes":[{"id":"` + projID + `","slugId":"alpha","name":"Alpha"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "TeamStates"):
+			_, _ = w.Write([]byte(`{"data":{"team":{"states":{"nodes":[{"id":"` + stateID + `","name":"In Progress"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		case strings.Contains(req.Query, "AllWorkflowStates"):
+			_, _ = w.Write([]byte(`{"data":{"workflowStates":{"nodes":[{"id":"` + stateID + `","name":"In Progress"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "LabelsFilterPage"):
+			_, _ = w.Write([]byte(`{"data":{"issueLabels":{"nodes":[{"id":"` + labelID + `","name":"bug","archivedAt":null,"team":{"id":"` + teamID + `"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "ListIssues"):
+			listQueries.Add(1)
+			lastFilter, _ = req.Variables["filter"].(map[string]any)
+			_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}}}}`))
+		default:
+			w.WriteHeader(500)
+		}
+	})
+
+	// Offline validation: bogus --state-type, invalid --updated-since, empty --state/--label.
+	for _, args := range [][]string{
+		{"issue", "list", "--state-type", "bogus", "--json"},
+		{"issue", "list", "--updated-since", "not-a-date", "--json"},
+		{"issue", "list", "--updated-since", "", "--json"},
+		{"issue", "list", "--state", "", "--json"},
+		{"issue", "list", "--label", "", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 2 || hits.Load() != 0 {
+			t.Fatalf("%v: rc=%d hits=%d out=%s, want offline exit 2", args, rc, hits.Load(), out)
+		}
+	}
+
+	// Non-matching --team, --project, --state, --label return NotFoundError exit 3 without listing issues.
+	for _, args := range [][]string{
+		{"issue", "list", "--team", "NOPE", "--json"},
+		{"issue", "list", "--project", "NOPE", "--json"},
+		{"issue", "list", "--team", "ENG", "--state", "NOPE", "--json"},
+		{"issue", "list", "--all-teams", "--state", "NOPE", "--json"},
+		{"issue", "list", "--team", "ENG", "--label", "NOPE", "--json"},
+		{"issue", "list", "--all-teams", "--label", "NOPE", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 3 || listQueries.Load() != 0 || !strings.Contains(out, `"code":"NotFoundError"`) {
+			t.Fatalf("%v: rc=%d listQueries=%d out=%s, want NotFoundError exit 3", args, rc, listQueries.Load(), out)
+		}
+	}
+
+	// Valid resolved filters + --state-type duplicate + --updated-since YYYY-MM-DD and RFC3339 succeed.
+	for _, args := range [][]string{
+		{"issue", "list", "--team", "ENG", "--project", "Alpha", "--state", "In Progress", "--state-type", "duplicate", "--label", "bug", "--updated-since", "2026-01-01", "--json"},
+		{"issue", "list", "--all-teams", "--state", "In Progress", "--label", "bug", "--updated-since", "2026-01-01T00:00:00Z", "--json"},
+	} {
+		rc, out, _ := runCLI("", args...)
+		if rc != 0 {
+			t.Fatalf("%v: expected exit 0, got rc=%d out=%s", args, rc, out)
+		}
+	}
+	if listQueries.Load() != 2 || lastFilter == nil {
+		t.Fatalf("expected 2 list queries with resolved filter, got count=%d filter=%#v", listQueries.Load(), lastFilter)
+	}
+}
+
+func TestIssueListBatchMissingStderrInTextAndJSONL(t *testing.T) {
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		if strings.Contains(req.Query, "LookupSingleIssue") {
+			_, _ = w.Write([]byte(`{"data":{"issue":null}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"Found issue","priority":2,"priorityLabel":"High","url":"https://linear.app/kadoraba/issue/ENG-1","state":{"id":"s1","name":"Todo","type":"unstarted"},"assignee":null,"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+	})
+
+	// Text mode: stdout has found issue only; stderr has one line per missing ID; exit 0.
+	rc, out, errOut := runCLI("", "issue", "list", "--id", "ENG-1", "--id", "MISSING-1")
+	if rc != 0 {
+		t.Fatalf("text batch: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+	if !strings.Contains(out, "ENG-1") || strings.Contains(out, "MISSING-1") {
+		t.Fatalf("text batch stdout polluted or missing ENG-1: %q", out)
+	}
+	if errOut != "not found: MISSING-1\n" {
+		t.Fatalf("text batch stderr = %q, want %q", errOut, "not found: MISSING-1\n")
+	}
+
+	// JSONL mode: stdout is pure NDJSON; stderr has one line per missing ID; exit 0.
+	rc, out, errOut = runCLI("", "issue", "list", "--id", "ENG-1", "--id", "MISSING-1", "--id", "MISSING-2", "--jsonl")
+	if rc != 0 {
+		t.Fatalf("jsonl batch: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("jsonl stdout lines = %d (%q), want 1 pure NDJSON line", len(lines), out)
+	}
+	var item map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &item); err != nil || item["identifier"] != "ENG-1" {
+		t.Fatalf("jsonl line invalid: %q err=%v", lines[0], err)
+	}
+	if errOut != "not found: MISSING-1\nnot found: MISSING-2\n" {
+		t.Fatalf("jsonl batch stderr = %q, want two not-found lines", errOut)
+	}
+
+	// Quiet mode keeps stderr silent.
+	rc, out, errOut = runCLI("", "issue", "list", "--id", "ENG-1", "--id", "MISSING-1", "--quiet")
+	if rc != 0 || out != "ENG-1\n" || errOut != "" {
+		t.Fatalf("quiet batch: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+
+	// JSON mode reports reconciliation on stdout and keeps stderr silent.
+	rc, out, errOut = runCLI("", "issue", "list", "--id", "ENG-1", "--id", "MISSING-1", "--json")
+	if rc != 0 || errOut != "" || !strings.Contains(out, `"notFound":1`) {
+		t.Fatalf("json batch: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+}

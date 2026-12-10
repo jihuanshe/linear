@@ -1,0 +1,229 @@
+Issue validation and edge-case behaviors: team estimation scale and negative/disabled estimates, non-assignable assignee rejection, self-parent rejection, issue list --state-type/--updated-since offline validation and --team/--project/--state/--label NotFound consistency, batch --id stderr reporting in text/jsonl, idempotent soft delete on trashed issue, comment add ConflictError on trashed issue, comment resolve ConflictError and effect-none receipt shape, and issue attach unsupported URL scheme rejection.
+-- seed.json --
+{
+  "Issue": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "identifier": "ENG-1",
+      "title": "Alpha",
+      "createdAt": "2025-01-01T00:00:00.000Z"
+    }
+  ],
+  "Comment": [
+    {
+      "id": "22000000-0000-4000-8000-000000000001",
+      "issue": "20000000-0000-4000-8000-000000000001",
+      "body": "Root thread",
+      "createdAt": "2025-01-01T00:01:00.000Z"
+    },
+    {
+      "id": "22000000-0000-4000-8000-000000000002",
+      "issue": "20000000-0000-4000-8000-000000000001",
+      "parent": "22000000-0000-4000-8000-000000000001",
+      "body": "Reply one",
+      "createdAt": "2025-01-01T00:02:00.000Z"
+    },
+    {
+      "id": "22000000-0000-4000-8000-000000000003",
+      "issue": "20000000-0000-4000-8000-000000000001",
+      "parent": "22000000-0000-4000-8000-000000000001",
+      "body": "Reply two",
+      "createdAt": "2025-01-01T00:03:00.000Z"
+    }
+  ]
+}
+-- run --
+linear issue create --team ENG --title "Bad neg" --estimate -1 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue create --team ENG --title "Off scale" --estimate 3 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}1, 2, 4, 8, 16{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- mutations.json --
+{}
+-- run --
+linear issue create --team P38IT --title "Disabled est" --estimate 1 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}estimation disabled{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --estimate 3 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}1, 2, 4, 8, 16{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --estimate 4 --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "...": true}
+-- mutations.json --
+{"issueUpdate": 1}
+-- run --
+linear issue create --team ENG --title "Non assignable" --assignee Linear --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}Linear{{*}}not assignable{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --assignee Linear --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}Linear{{*}}not assignable{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --parent ENG-1 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- mutations.json --
+{}
+-- run --
+linear issue list --state-type bogus --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue list --updated-since not-a-date --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue list --team NOPE --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "NotFoundError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- run --
+linear issue list --project NOPE --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "NotFoundError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- run --
+linear issue list --team ENG --state NOPE --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "NotFoundError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- run --
+linear issue list --team ENG --label NOPE --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "NotFoundError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+3
+-- run --
+linear issue list --id ENG-1 --id ENG-999 --jsonl
+-- stdout.jsonl --
+[
+  {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "...": true}
+]
+-- stderr --
+not found: ENG-999
+-- run --
+linear issue attach ENG-1 ftp://example.com/a.txt --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}Unsupported URL scheme{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue attach ENG-1 javascript:alert(1) --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}Unsupported URL scheme{{*}}", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+2
+-- no-requests --
+-- run --
+linear issue comment resolve 22000000-0000-4000-8000-000000000001 --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "data": {"id": "22000000-0000-4000-8000-000000000001", "resolvedAt": "{{*}}", "resolvingComment": null}}
+-- mutations.json --
+{"commentResolve": 1}
+-- run --
+linear issue comment resolve 22000000-0000-4000-8000-000000000001 --json
+-- stdout.json --
+{"ok": true, "effect": "none", "data": {"id": "22000000-0000-4000-8000-000000000001", "resolvedAt": "{{*}}", "resolvingComment": null}}
+-- mutations.json --
+{}
+-- run --
+linear issue comment resolve 22000000-0000-4000-8000-000000000001 --resolving-comment 22000000-0000-4000-8000-000000000002 --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}without a resolving comment{{*}}", "suggestion": "{{*}}--reopen{{*}}"}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}
+-- run --
+linear issue delete ENG-1 --yes --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "data": {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "permanent": false}}
+-- mutations.json --
+{"issueDelete": 1}
+-- run --
+linear issue delete ENG-1 --yes --json
+-- stdout.json --
+{"ok": true, "effect": "none", "data": {"id": "20000000-0000-4000-8000-000000000001", "identifier": "ENG-1", "permanent": false}}
+-- mutations.json --
+{}
+-- run --
+linear issue comment add ENG-1 --body "On trashed" --json
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "...": true}}
+-- stderr --
+{{*}}
+-- exit --
+6
+-- mutations.json --
+{}

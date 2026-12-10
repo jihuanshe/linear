@@ -32,6 +32,7 @@
       "admin": false,
       "guest": false,
       "app": true,
+      "isAssignable": false,
       "createdAt": "2025-01-01T00:00:01.000Z",
       "updatedAt": "2025-01-01T00:00:01.000Z"
     }
@@ -48,6 +49,8 @@
       "timezone": "Asia/Shanghai",
       "cyclesEnabled": false,
       "issueEstimationType": "exponential",
+      "issueEstimationAllowZero": false,
+      "issueEstimationExtended": false,
       "triageEnabled": false,
       "defaultIssueState": "0d000000-0000-4000-8000-000000000001",
       "createdAt": "2025-01-01T00:00:00.000Z",
@@ -64,6 +67,8 @@
       "timezone": "America/Los_Angeles",
       "cyclesEnabled": false,
       "issueEstimationType": "notUsed",
+      "issueEstimationAllowZero": false,
+      "issueEstimationExtended": false,
       "triageEnabled": false,
       "defaultIssueState": "0d000000-0000-4000-8000-000000000381",
       "createdAt": "2025-01-01T00:00:01.000Z",

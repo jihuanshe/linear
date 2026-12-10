@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/jihuanshe/linear/internal/basis"
@@ -45,6 +46,20 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 	snap, err := fetchIssueSnapshot(rt.InflightCtx, client, c.ID)
 	if err != nil {
 		return err
+	}
+	if !c.Permanent && snap.Record.Trashed != nil && *snap.Record.Trashed {
+		data := map[string]any{
+			"id":         snap.Record.ID,
+			"identifier": snap.Record.Identifier,
+			"permanent":  false,
+		}
+		if rt.Root.JSON {
+			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: data})
+		}
+		if !rt.Root.Quiet {
+			_, _ = fmt.Fprintf(rt.Stdout, "Issue %s already trashed\n", snap.Record.Identifier)
+		}
+		return nil
 	}
 	vars := map[string]any{"id": snap.Record.ID}
 	if c.Permanent {
@@ -88,8 +103,22 @@ type IssueAttachCmd struct {
 	Metadata    string `name:"metadata" help:"JSON object metadata, inline, @file, or '-' (URL only)."`
 }
 
+// urlSchemeRe matches RFC 3986 schemes of length >= 2 (avoiding single-letter Windows drive prefixes like C:\).
+var urlSchemeRe = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]+):`)
+
 func (c *IssueAttachCmd) Run(rt *Runtime) error {
-	if u, err := url.Parse(c.Target); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+	if m := urlSchemeRe.FindStringSubmatch(strings.TrimSpace(c.Target)); m != nil {
+		scheme := strings.ToLower(m[1])
+		if scheme != "http" && scheme != "https" {
+			return clierr.Validation(
+				fmt.Sprintf("Unsupported URL scheme %q in %q: only http and https URLs are supported.", scheme, c.Target),
+				"Pass an http(s) URL to link, or a local file path to upload (prefix relative paths containing ':' with './').",
+			)
+		}
+		u, err := url.Parse(c.Target)
+		if err != nil {
+			return clierr.Validation(fmt.Sprintf("Invalid URL %q: %v", c.Target, err), "")
+		}
 		if u.Host == "" {
 			return clierr.Validation(fmt.Sprintf("Invalid URL %q: missing host.", c.Target), "")
 		}
@@ -393,6 +422,9 @@ func (c *CommentAddCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	if err := checkArchivedWritable("issue", snap.Record.ArchivedAt, snap.Record.Trashed); err != nil {
+		return err
+	}
 	inp := map[string]any{
 		"issueId": snap.Record.ID,
 		"body":    body,
@@ -678,7 +710,11 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 			curRC = *cs.ResolvingComment
 		}
 		if resolvingID == "" || strings.EqualFold(resolvingID, curRC) {
-			data := map[string]any{"id": cs.ID, "resolvedAt": *cs.ResolvedAt}
+			data := map[string]any{
+				"id":               cs.ID,
+				"resolvedAt":       *cs.ResolvedAt,
+				"resolvingComment": nil,
+			}
 			if curRC != "" {
 				data["resolvingComment"] = map[string]any{"id": curRC}
 			}
@@ -690,9 +726,13 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 			}
 			return nil
 		}
-		return clierr.Validation(
-			"Thread is already resolved with a different resolving comment.",
-			"Read the current resolution before explicitly unresolving it.",
+		msg := "Thread is already resolved without a resolving comment."
+		if curRC != "" {
+			msg = fmt.Sprintf("Thread is already resolved with a different resolving comment (%s).", curRC)
+		}
+		return clierr.Conflict(
+			msg,
+			"Reopen the thread first with `linear issue comment resolve <id> --reopen` before setting a new resolving comment.",
 		)
 	}
 	vars := map[string]any{"id": cs.ID}

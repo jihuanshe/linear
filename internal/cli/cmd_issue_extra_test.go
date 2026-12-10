@@ -81,13 +81,23 @@ func TestIssueAttachURLRejectsInvalidInputAndMissingReceiptID(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	for _, args := range [][]string{
 		{"issue", "attach", "ENG-1", "https://", "--json"},
+		{"issue", "attach", "ENG-1", "https://[::1", "--json"},
 		{"issue", "attach", "ENG-1", "https://example.com", "--public=false", "--json"},
+		{"issue", "attach", "ENG-1", "ftp://example.com/report.txt", "--json"},
+		{"issue", "attach", "ENG-1", "javascript:alert(1)", "--json"},
+		{"issue", "attach", "ENG-1", "file:///etc/passwd", "--json"},
+		{"issue", "attach", "ENG-1", "data:text/plain,hello", "--json"},
 	} {
 		out.Reset()
 		errBuf.Reset()
 		rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
 		if rc != 2 || hits.Load() != 0 {
-			t.Fatalf("%v: expected offline exit 2 with 0 hits, got rc=%d hits=%d", args, rc, hits.Load())
+			t.Fatalf("%v: expected offline exit 2 with 0 hits, got rc=%d hits=%d out=%s", args, rc, hits.Load(), out.String())
+		}
+		if strings.HasPrefix(args[3], "ftp:") || strings.HasPrefix(args[3], "javascript:") || strings.HasPrefix(args[3], "file:") || strings.HasPrefix(args[3], "data:") {
+			if !strings.Contains(out.String(), "Unsupported URL scheme") {
+				t.Fatalf("%v: expected Unsupported URL scheme message, got %s", args, out.String())
+			}
 		}
 	}
 
@@ -166,9 +176,39 @@ func TestCommentResolveValidatesThreadAndIdempotence(t *testing.T) {
 	if rc, body := run("issue", "comment", "resolve", rootID, "--resolving-comment", reply1, "--json"); rc != 0 || muts.Load() != 1 || !strings.Contains(body, `"effect":"none"`) {
 		t.Fatalf("repeat same resolve: rc=%d muts=%d body=%s", rc, muts.Load(), body)
 	}
-	// Changing conclusion on already-resolved thread is rejected with 0 extra mutations.
-	if rc, _ := run("issue", "comment", "resolve", rootID, "--resolving-comment", reply2, "--json"); rc != 2 || muts.Load() != 1 {
-		t.Fatalf("different conclusion on resolved thread: rc=%d muts=%d", rc, muts.Load())
+	// Changing conclusion on already-resolved thread is rejected with ConflictError exit 6 and 0 extra mutations.
+	if rc, body := run("issue", "comment", "resolve", rootID, "--resolving-comment", reply2, "--json"); rc != 6 || muts.Load() != 1 ||
+		!strings.Contains(body, `"code":"ConflictError"`) ||
+		!strings.Contains(body, "different resolving comment") ||
+		!strings.Contains(body, "issue comment resolve") ||
+		!strings.Contains(body, "--reopen") {
+		t.Fatalf("different conclusion on resolved thread: rc=%d muts=%d body=%s", rc, muts.Load(), body)
+	}
+	// Thread resolved without a resolving comment: idempotent receipt keeps resolvingComment: null,
+	// and passing --resolving-comment returns ConflictError exit 6 with accurate message.
+	resolvedBy = ""
+	if rc, body := run("issue", "comment", "resolve", rootID, "--json"); rc != 0 || muts.Load() != 1 {
+		t.Fatalf("repeat resolve without resolvingComment: rc=%d muts=%d body=%s", rc, muts.Load(), body)
+	} else {
+		var env struct {
+			Effect string         `json:"effect"`
+			Data   map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(body), &env); err != nil {
+			t.Fatalf("unmarshal effect-none receipt: %v body=%s", err, body)
+		}
+		if env.Effect != "none" {
+			t.Fatalf("effect = %q, want none", env.Effect)
+		}
+		if val, ok := env.Data["resolvingComment"]; !ok || val != nil {
+			t.Fatalf("data.resolvingComment present=%v val=%#v, want explicit null", ok, val)
+		}
+	}
+	if rc, body := run("issue", "comment", "resolve", rootID, "--resolving-comment", reply1, "--json"); rc != 6 || muts.Load() != 1 ||
+		!strings.Contains(body, `"code":"ConflictError"`) ||
+		!strings.Contains(body, "without a resolving comment") ||
+		!strings.Contains(body, "--reopen") {
+		t.Fatalf("adding resolving comment to thread resolved without one: rc=%d muts=%d body=%s", rc, muts.Load(), body)
 	}
 }
 
@@ -293,5 +333,68 @@ func TestUploadSlotFailureIsNotAFileEffect(t *testing.T) {
 		if puts.Load() != 0 || attaches.Load() != 0 {
 			t.Errorf("%s: PUT=%d attachmentCreate=%d, want 0", sc.name, puts.Load(), attaches.Load())
 		}
+	}
+}
+
+func TestIssueDeleteTrashedIsIdempotent(t *testing.T) {
+	var muts atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		if strings.Contains(req.Query, "issueDelete") {
+			muts.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"issueDelete":{"success":true,"entity":{"id":"` + testIssueUUID + `"}}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"T","priority":0,"trashed":true,"archivedAt":"2026-01-01T00:00:00Z","url":"https://linear.app/kadoraba/issue/ENG-1","team":{"id":"team-1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+	})
+
+	rc, out, _ := runCLI("", "issue", "delete", "ENG-1", "--yes", "--json")
+	if rc != 0 || muts.Load() != 0 {
+		t.Fatalf("soft delete trashed issue: rc=%d muts=%d out=%s", rc, muts.Load(), out)
+	}
+	var env struct {
+		OK     bool           `json:"ok"`
+		Effect string         `json:"effect"`
+		Data   map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK || env.Effect != "none" || env.Data["identifier"] != "ENG-1" || env.Data["permanent"] != false {
+		t.Fatalf("unexpected idempotent delete receipt: %s", out)
+	}
+
+	rc, out, _ = runCLI("", "issue", "delete", "ENG-1", "--yes")
+	if rc != 0 || muts.Load() != 0 || !strings.Contains(out, "already trashed") {
+		t.Fatalf("text soft delete trashed issue: rc=%d muts=%d out=%q", rc, muts.Load(), out)
+	}
+
+	// Permanent delete of an already-trashed issue still dispatches the mutation.
+	rc, out, _ = runCLI("", "issue", "delete", "ENG-1", "--permanent", "--yes", "--json")
+	if rc != 0 || muts.Load() != 1 || !strings.Contains(out, `"effect":"applied"`) {
+		t.Fatalf("permanent delete trashed issue: rc=%d muts=%d out=%s", rc, muts.Load(), out)
+	}
+}
+
+func TestIssueCommentAddOnTrashedOrArchivedReturnsConflict(t *testing.T) {
+	for _, sc := range []struct {
+		name       string
+		trashed    string
+		archivedAt string
+	}{
+		{"trashed", "true", `"2026-01-01T00:00:00Z"`},
+		{"archived", "false", `"2026-01-01T00:00:00Z"`},
+	} {
+		t.Run(sc.name, func(t *testing.T) {
+			var muts atomic.Int32
+			serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+				if strings.Contains(req.Query, "commentCreate") {
+					muts.Add(1)
+					w.WriteHeader(500)
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"T","priority":0,"trashed":` + sc.trashed + `,"archivedAt":` + sc.archivedAt + `,"url":"https://linear.app/kadoraba/issue/ENG-1","team":{"id":"team-1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+			})
+			rc, out, _ := runCLI("", "issue", "comment", "add", "ENG-1", "--body", "hello", "--json")
+			if rc != 6 || muts.Load() != 0 || !strings.Contains(out, `"code":"ConflictError"`) {
+				t.Fatalf("expected ConflictError exit 6 and 0 muts, got rc=%d muts=%d out=%s", rc, muts.Load(), out)
+			}
+		})
 	}
 }
