@@ -209,7 +209,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 		_, err = fmt.Fprintln(rt.Stdout, att.Attachment.View.ID)
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Attached %s to %s (%s)\n", title, snap.Record.Identifier, uploaded.AssetURL)
+	_, err = fmt.Fprintf(rt.Stdout, "Attached %s to %s (%s)\n", rt.sanitizeLine(title), rt.sanitizeLine(snap.Record.Identifier), rt.sanitizeLine(uploaded.AssetURL))
 	return err
 }
 
@@ -433,6 +433,8 @@ func fetchCommentSnap(ctx context.Context, client *graphql.Client, id string) (*
     issue { id identifier archivedAt trashed }
     parent { id }
     user { id name displayName }
+    externalUser { id name displayName email }
+    botActor { id name type subType userDisplayName }
     resolvingUser { id name displayName }
     resolvingComment { id }
   }
@@ -528,9 +530,9 @@ func (c *CommentGetCmd) Run(rt *Runtime) error {
 	var view linearNode
 	_ = json.Unmarshal(cs.Raw, &view)
 	st.RenderCard(rt.Stdout, fmt.Sprintf("Comment %s", cs.ID), view.URL, [][2]string{
-		{"Author", view.User.Name},
-		{"Issue", view.Issue.Identifier},
-		{"Created", view.CreatedAt},
+		{"Author", st.SanitizeLine(commentAuthorName(view))},
+		{"Issue", st.SanitizeLine(view.Issue.Identifier)},
+		{"Created", st.SanitizeLine(view.CreatedAt)},
 	}, body)
 	return nil
 }

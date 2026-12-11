@@ -8,26 +8,124 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
 )
 
 // Style holds color/link activation for a single human stdout stream.
 type Style struct {
+	TTY     bool
 	Enabled bool
 }
 
 func NewStyle(tty bool) Style {
 	if !tty {
-		return Style{Enabled: false}
+		return Style{TTY: false, Enabled: false}
 	}
 	if _, ok := os.LookupEnv("NO_COLOR"); ok && os.Getenv("NO_COLOR") != "" {
-		return Style{Enabled: false}
+		return Style{TTY: true, Enabled: false}
 	}
 	if os.Getenv("TERM") == "dumb" {
-		return Style{Enabled: false}
+		return Style{TTY: true, Enabled: false}
 	}
-	return Style{Enabled: true}
+	return Style{TTY: true, Enabled: true}
+}
+
+// SanitizeSingleLine replaces line breaks and tabs with spaces and replaces
+// every other C0/C1 control character (including ESC and CSI) with U+FFFD so
+// remote Linear text cannot inject terminal escape sequences.
+func SanitizeSingleLine(s string) string {
+	if !hasControl(s) {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			b.WriteByte(' ')
+		case unicode.IsControl(r):
+			b.WriteRune('\uFFFD')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// SanitizeMultiline normalizes CRLF/CR to LF, keeps LF and TAB, and replaces
+// every other C0/C1 control character with U+FFFD.
+func SanitizeMultiline(s string) string {
+	if !hasControlExceptLFAndTab(s) {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r == '\r':
+			b.WriteByte('\n')
+		case unicode.IsControl(r):
+			b.WriteRune('\uFFFD')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func hasControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasControlExceptLFAndTab(s string) bool {
+	for _, r := range s {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeLine strips control characters when writing to a terminal and leaves
+// piped output untouched.
+func (s Style) SanitizeLine(t string) string {
+	if !s.TTY {
+		return t
+	}
+	return SanitizeSingleLine(t)
+}
+
+// SanitizeRow returns a table row with every cell sanitized for terminal
+// output. Use for rows whose cells contain no pre-applied Style escapes.
+func (s Style) SanitizeRow(cells ...string) []string {
+	if !s.TTY {
+		return cells
+	}
+	out := make([]string, len(cells))
+	for i, c := range cells {
+		out[i] = SanitizeSingleLine(c)
+	}
+	return out
+}
+
+// SanitizeBody strips control characters from multiline text on a terminal and
+// leaves piped output untouched.
+func (s Style) SanitizeBody(t string) string {
+	if !s.TTY {
+		return t
+	}
+	return SanitizeMultiline(t)
 }
 
 func (s Style) Bold(t string) string {
@@ -56,6 +154,7 @@ func (s Style) StatusBadge(stateType, label string) string {
 	if label == "" {
 		return "-"
 	}
+	label = s.SanitizeLine(label)
 	switch strings.ToLower(stateType) {
 	case "started", "active":
 		return s.Color("33", label) // yellow
@@ -74,20 +173,21 @@ func (s Style) StatusBadge(stateType, label string) string {
 
 // Link wraps label in an OSC-8 hyperlink when terminal styling is enabled.
 func (s Style) Link(url, label string) string {
+	label = s.SanitizeLine(label)
 	if !s.Enabled || url == "" {
 		return label
 	}
 	return ansi.SetHyperlink(asciiURL(url)) + label + ansi.ResetHyperlink()
 }
 
-// asciiURL percent-encodes every non-ASCII byte. Linear issue URLs carry
-// UTF-8 title slugs, and a byte such as 0x9C (inside 看) reads as the C1
-// string terminator, which would end the OSC-8 sequence early and count the
-// rest of the URL as visible text.
+// asciiURL percent-encodes every control byte and non-ASCII byte. Linear issue
+// URLs carry UTF-8 title slugs, and a byte such as 0x9C (inside 看) reads as
+// the C1 string terminator, which would end the OSC-8 sequence early and count
+// the rest of the URL as visible text.
 func asciiURL(url string) string {
 	var b strings.Builder
 	for i := 0; i < len(url); i++ {
-		if c := url[i]; c >= 0x80 {
+		if c := url[i]; c < 0x20 || c >= 0x7f {
 			fmt.Fprintf(&b, "%%%02X", c)
 		} else {
 			b.WriteByte(c)
@@ -130,7 +230,7 @@ func (s Style) RenderTable(w io.Writer, headers []string, rows [][]string, maxWi
 	}
 	for _, row := range rows {
 		for i := 0; i < len(headers) && i < len(row); i++ {
-			cell := sanitizeCell(row[i])
+			cell := s.sanitizeTableCell(row[i])
 			if i < len(maxWidths) && maxWidths[i] > 0 {
 				cell = Truncate(cell, maxWidths[i])
 			}
@@ -160,7 +260,7 @@ func (s Style) RenderTable(w io.Writer, headers []string, rows [][]string, maxWi
 			}
 			cell := ""
 			if i < len(row) {
-				cell = sanitizeCell(row[i])
+				cell = s.sanitizeTableCell(row[i])
 			}
 			if i < len(maxWidths) && maxWidths[i] > 0 {
 				cell = Truncate(cell, maxWidths[i])
@@ -175,20 +275,56 @@ func (s Style) RenderTable(w io.Writer, headers []string, rows [][]string, maxWi
 	}
 }
 
-func sanitizeCell(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\t", " ")
-	return s
+func (s Style) sanitizeTableCell(cell string) string {
+	if s.TTY && !s.Enabled {
+		// No ANSI/OSC-8 styling is emitted when s.Enabled is false, so strip
+		// every control character unconditionally on TTYs (e.g. NO_COLOR=1).
+		return SanitizeSingleLine(cell)
+	}
+	cell = strings.ReplaceAll(cell, "\r\n", " ")
+	cell = strings.ReplaceAll(cell, "\n", " ")
+	cell = strings.ReplaceAll(cell, "\t", " ")
+	if !s.TTY {
+		return cell
+	}
+	// Defense in depth when styled: strip C1 controls (including 0x9B CSI)
+	// and non-ESC/BEL C0 controls while preserving Style's own ESC/BEL codes.
+	var b strings.Builder
+	changed := false
+	for _, r := range cell {
+		if unicode.IsControl(r) && r != '\x1b' && r != '\x07' {
+			if !changed {
+				b.Grow(len(cell))
+				changed = true
+			}
+			b.WriteRune('\uFFFD')
+		} else if changed {
+			b.WriteRune(r)
+		}
+	}
+	if !changed {
+		return cell
+	}
+	// Re-run cleanly from start to keep prefix before first control char.
+	b.Reset()
+	for _, r := range cell {
+		if unicode.IsControl(r) && r != '\x1b' && r != '\x07' {
+			b.WriteRune('\uFFFD')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // RenderCard renders a compact entity header + aligned metadata block + body
 // (used by `issue get`, `project get`, `initiative get`, `document get`).
 func (s Style) RenderCard(w io.Writer, title string, url string, fields [][2]string, body string) {
-	header := s.Bold(title)
+	header := s.SanitizeLine(title)
 	if url != "" {
 		header = s.Link(url, header)
 	}
+	header = s.Bold(header)
 	_, _ = fmt.Fprintln(w, header)
 	labelW := 0
 	for _, kv := range fields {
@@ -206,6 +342,6 @@ func (s Style) RenderCard(w io.Writer, title string, url string, fields [][2]str
 		_, _ = fmt.Fprintf(w, "  %s  %s\n", s.Dim(PadRight(kv[0]+":", labelW+1)), kv[1])
 	}
 	if strings.TrimSpace(body) != "" {
-		_, _ = fmt.Fprintf(w, "\n%s\n", strings.TrimRight(body, "\n"))
+		_, _ = fmt.Fprintf(w, "\n%s\n", strings.TrimRight(s.SanitizeBody(body), "\n"))
 	}
 }

@@ -3,9 +3,11 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -177,7 +179,8 @@ func (c *AuthWhoamiCmd) Run(rt *Runtime) error {
 	orgKey, _ := data.Organization["urlKey"].(string)
 	orgName, _ := data.Organization["name"].(string)
 	vName, _ := data.Viewer["name"].(string)
-	_, _ = fmt.Fprintf(rt.Stdout, "%s (%s) — %s [%s/%s]\n", orgName, orgKey, vName, actor, rt.principal.Source)
+	_, _ = fmt.Fprintf(rt.Stdout, "%s (%s) — %s [%s/%s]\n",
+		rt.sanitizeLine(orgName), rt.sanitizeLine(orgKey), rt.sanitizeLine(vName), actor, rt.principal.Source)
 	return nil
 }
 
@@ -418,6 +421,24 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		)
 	}
 
+	var backend keyring.Backend
+	if !useInline {
+		backend = rt.Backend
+		if backend == nil {
+			var bErr error
+			backend, bErr = keyring.Default()
+			if bErr != nil {
+				return clierr.Auth(bErr.Error(), keyringStoreHint(rt, bErr))
+			}
+		}
+		if !backend.Available(rt.InflightCtx) {
+			return clierr.Auth(
+				"System keyring is not available in this environment.",
+				keyringStoreHint(rt, exec.ErrNotFound),
+			)
+		}
+	}
+
 	probePrincipal := &auth.Principal{Source: auth.SourceEnv, Authorization: secret}
 	probeClient := graphql.NewClient(cfg.Endpoint, probePrincipal, rt.Timeout, "jihuanshe-linear/"+rt.Build.Version, rt.DispatchCtx, rt.InflightCtx)
 	raw, err := queryExec(rt.InflightCtx, probeClient, whoamiQuery, nil)
@@ -432,16 +453,11 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 	}
 	ws := data.Organization.URLKey
 	if !useInline {
-		b := rt.Backend
-		if b == nil {
-			var bErr error
-			b, bErr = keyring.Default()
-			if bErr != nil {
-				return clierr.Auth(bErr.Error(), "Pass `--plaintext` if this environment has no system keyring.")
-			}
-		}
-		if err := b.Set(rt.InflightCtx, ws, secret); err != nil {
-			return clierr.Auth(fmt.Sprintf("Failed to store credential in OS keyring for %q: %v", ws, err), "Unlock the system keyring or pass `--plaintext`.")
+		if err := backend.Set(rt.InflightCtx, ws, secret); err != nil {
+			return clierr.Auth(
+				fmt.Sprintf("Failed to store credential in OS keyring for %q: %v", ws, err),
+				keyringStoreHint(rt, err),
+			)
 		}
 	} else {
 		cf.InlineKeys[ws] = secret
@@ -469,9 +485,29 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Logged in to %s (%s, %s)\n", data.Organization.Name, ws, storage)
+		_, _ = fmt.Fprintf(rt.Stdout, "Logged in to %s (%s, %s)\n", rt.sanitizeLine(data.Organization.Name), rt.sanitizeLine(ws), storage)
 	}
 	return nil
+}
+
+func keyringStoreHint(rt *Runtime, err error) string {
+	var hint string
+	switch {
+	case osName() == "linux" && (errors.Is(err, exec.ErrNotFound) || (err != nil && strings.Contains(err.Error(), "secret-tool"))):
+		hint = "Install `secret-tool` (for example `sudo apt install libsecret-tools`) with a running Secret Service / D-Bus session, or pass `--plaintext` to store credentials in credentials.toml."
+	case errors.Is(err, keyring.ErrUnsupported):
+		hint = "Pass `--plaintext` to store credentials in credentials.toml on environments without a system keyring."
+	default:
+		hint = "Unlock the system keyring or pass `--plaintext` to store credentials in credentials.toml."
+	}
+	if apiKey, _ := rt.mergedEnv("LINEAR_API_KEY"); strings.TrimSpace(apiKey) != "" {
+		hint += " Note: LINEAR_API_KEY is already set in your environment, so other `linear` commands already use it."
+	} else if cid, _ := rt.mergedEnv("LINEAR_CLIENT_ID"); strings.TrimSpace(cid) != "" {
+		if csec, _ := rt.mergedEnv("LINEAR_CLIENT_SECRET"); strings.TrimSpace(csec) != "" {
+			hint += " Note: LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET are set in your environment; other `linear` commands use them when no saved workspace takes precedence."
+		}
+	}
+	return hint
 }
 
 // ---------------------------------------------------------------------------

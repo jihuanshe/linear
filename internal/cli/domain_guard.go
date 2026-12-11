@@ -467,7 +467,7 @@ func emitUpdateResult(
 		}
 		return nil
 	}
-	_, err := fmt.Fprintln(rt.Stdout, textMsg)
+	_, err := fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textMsg))
 	return err
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/jihuanshe/linear/internal/graphql"
 	"github.com/jihuanshe/linear/internal/keyring"
 	"github.com/jihuanshe/linear/internal/output"
+	"github.com/jihuanshe/linear/internal/ui"
 )
 
 const Distribution = "jihuanshe/linear"
@@ -105,6 +106,10 @@ func (rt *Runtime) realStdout() io.Writer {
 		return rt.rawStdout
 	}
 	return rt.Stdout
+}
+
+func (rt *Runtime) sanitizeLine(s string) string {
+	return ui.NewStyle(rt.StdoutTTY).SanitizeLine(s)
 }
 
 func (rt *Runtime) enableOutputCapture() {

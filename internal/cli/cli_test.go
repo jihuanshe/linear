@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -20,7 +22,10 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jihuanshe/linear/internal/clierr"
 	"github.com/jihuanshe/linear/internal/editor"
+	"github.com/jihuanshe/linear/internal/keyring"
+	"github.com/jihuanshe/linear/internal/output"
 	"github.com/jihuanshe/linear/internal/schemautil"
 	"github.com/jihuanshe/linear/internal/ui"
 	"github.com/vektah/gqlparser/v2"
@@ -889,5 +894,237 @@ func TestInvalidIssueCreateAssignSelfEnvRejectedBeforeRequests(t *testing.T) {
 	}
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("expected no requests before rejecting the environment value, got %d", n)
+	}
+}
+
+func TestUISanitizeTerminalControlChars(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	// TTY styled card: remote title/body control sequences are replaced with U+FFFD,
+	// while the CLI's own bold/OSC-8 styling remains intact.
+	sTTY := ui.NewStyle(true)
+	var buf bytes.Buffer
+	sTTY.RenderCard(
+		&buf,
+		"ENG-1  bad\x1b]0;pwned\x07title\x9b2J",
+		"https://linear.app/acme/issue/ENG-1/ok",
+		[][2]string{{"State", sTTY.StatusBadge("started", "In\x1b[31mProgress")}},
+		"line1\r\nline2\x1b[2J\x07\tindented\rbang",
+	)
+	out := buf.String()
+	if strings.Contains(out, "\x1b]0;pwned") || strings.Contains(out, "\x1b[2J") || strings.Contains(out, "\x1b[31m") || strings.Contains(out, "\x9b2J") {
+		t.Fatalf("injected terminal control sequence leaked to TTY output: %q", out)
+	}
+	if !strings.Contains(out, "\uFFFD") {
+		t.Fatalf("expected U+FFFD replacement in sanitized TTY output: %q", out)
+	}
+	if !strings.Contains(out, "\x1b[1m") || !strings.Contains(out, "\x1b]8;;https://linear.app/acme/issue/ENG-1/ok") {
+		t.Fatalf("expected CLI bold and OSC-8 link preserved: %q", out)
+	}
+
+	// NO_COLOR=1 on a TTY still sanitizes every cell unconditionally.
+	t.Setenv("NO_COLOR", "1")
+	sNoColor := ui.NewStyle(true)
+	buf.Reset()
+	sNoColor.RenderTable(&buf, []string{"TITLE"}, [][]string{{"hi\x1b[31mred\x1b[0m\x9bK"}}, nil)
+	if strings.Contains(buf.String(), "\x1b") || strings.Contains(buf.String(), "\x9b") {
+		t.Fatalf("NO_COLOR TTY output leaked control sequence: %q", buf.String())
+	}
+
+	// Piped output (!TTY) keeps multiline body bytes untouched.
+	sPipe := ui.NewStyle(false)
+	buf.Reset()
+	rawBody := "plain\x1b[31mraw\x1b[0m"
+	sPipe.RenderCard(&buf, "Title", "", nil, rawBody)
+	if !strings.Contains(buf.String(), rawBody) {
+		t.Fatalf("piped output should preserve raw body, got %q", buf.String())
+	}
+}
+
+func TestCommentBotActorAndExternalUser(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(req.Query, "GetComment("):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"Acme","urlKey":"acme"},"comment":{"id":"c-bot","body":"Automated note","quotedText":null,"url":"https://linear.app/acme/issue/ENG-1#comment-c-bot","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","editedAt":null,"resolvedAt":null,"archivedAt":null,"issue":{"id":"i1","identifier":"ENG-1","archivedAt":null,"trashed":false},"parent":null,"user":null,"externalUser":null,"botActor":{"id":"b1","name":"Amp","type":"oauthClient","subType":"amp","userDisplayName":"Alex"},"resolvingUser":null,"resolvingComment":null}}}`))
+		case strings.Contains(req.Query, "GetDocument("):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"Acme","urlKey":"acme"},"document":{"id":"d1","slugId":"d1","title":"Doc","content":"body","url":"https://linear.app/acme/document/d1","updatedAt":"2026-01-01T00:00:00Z","comments":{"nodes":[{"id":"c-mem","body":"Member comment","quotedText":null,"archivedAt":null,"resolvedAt":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","user":{"id":"u1","name":"Jane Doe","displayName":"jane-docs"},"externalUser":null,"botActor":null,"parent":null},{"id":"c-ext","body":"Slack comment","quotedText":null,"archivedAt":null,"resolvedAt":null,"createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","user":null,"externalUser":{"id":"e1","name":"Jane Doe","displayName":"Jane (Slack)","email":"jane@example.com"},"botActor":null,"parent":null}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"Acme","urlKey":"acme"},"issue":{"id":"i1","identifier":"ENG-1","title":"T","priority":0,"priorityLabel":"None","url":"https://linear.app/acme/issue/ENG-1","team":{"id":"t1","key":"ENG","name":"Eng"},"state":{"id":"s1","name":"Todo","type":"unstarted"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"comments":{"nodes":[{"id":"c-bot","body":"From bot","quotedText":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","editedAt":null,"resolvedAt":null,"url":"","parent":null,"user":null,"externalUser":null,"botActor":{"id":"b1","name":"Amp","type":"oauthClient","subType":"amp","userDisplayName":null},"resolvingUser":null,"resolvingComment":null},{"id":"c-ext","body":"From Slack","quotedText":null,"createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","editedAt":null,"resolvedAt":null,"url":"","parent":null,"user":null,"externalUser":{"id":"e1","name":"Jane Doe","displayName":"Jane (Slack)","email":"jane@example.com"},"botActor":null,"resolvingUser":null,"resolvingComment":null}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	for _, tc := range []struct {
+		args  []string
+		wants []string
+	}{
+		{[]string{"issue", "get", "ENG-1", "--include", "comments"}, []string{"Amp", "Jane (Slack)"}},
+		{[]string{"issue", "get", "ENG-1", "--include", "comments", "--json"}, []string{`"botActor"`, `"externalUser"`, `"oauthClient"`}},
+		{[]string{"issue", "comment", "get", "c-bot"}, []string{"Author:", "Amp"}},
+		{[]string{"document", "get", "d1", "--include", "comments"}, []string{"jane-docs", "Jane (Slack)"}},
+	} {
+		var out, errBuf bytes.Buffer
+		rc := Run(tc.args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
+		if rc != 0 {
+			t.Fatalf("%v rc=%d stderr=%s", tc.args, rc, errBuf.String())
+		}
+		for _, w := range tc.wants {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("%v output missing %q:\n%s", tc.args, w, out.String())
+			}
+		}
+	}
+}
+
+type unavailableKeyring struct{}
+
+func (unavailableKeyring) Available(context.Context) bool { return false }
+func (unavailableKeyring) Get(context.Context, string) (string, bool, error) {
+	return "", false, keyring.ErrUnsupported
+}
+func (unavailableKeyring) Set(context.Context, string, string) error { return keyring.ErrUnsupported }
+func (unavailableKeyring) Delete(context.Context, string) error      { return keyring.ErrUnsupported }
+
+func TestAuthLoginUnavailableKeyringHint(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	cfgDir := t.TempDir()
+	var out, errBuf bytes.Buffer
+	rt := &Runtime{
+		Build:       BuildInfo{Version: "0.0.1-g0000000"},
+		Cwd:         cfgDir,
+		Stdin:       strings.NewReader("lin_api_test\n"),
+		Stdout:      &out,
+		Stderr:      &errBuf,
+		StdinGuard:  output.NewStdinGuard(strings.NewReader("lin_api_test\n")),
+		Backend:     unavailableKeyring{},
+		Root:        &Root{JSON: true},
+		DispatchCtx: t.Context(),
+		InflightCtx: t.Context(),
+		BaseEnv: func(k string) (string, bool) {
+			switch k {
+			case "XDG_CONFIG_HOME":
+				return cfgDir, true
+			case "LINEAR_GRAPHQL_ENDPOINT":
+				return srv.URL + "/graphql", true
+			case "LINEAR_API_KEY":
+				return "lin_api_existing", true
+			default:
+				return "", false
+			}
+		},
+	}
+	err := (&AuthLoginCmd{KeyStdin: true}).Run(rt)
+	ce, ok := errors.AsType[*clierr.Error](err)
+	if !ok || ce.Code != clierr.AuthError {
+		t.Fatalf("expected AuthError when keyring unavailable, got %v", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("expected 0 network requests when keyring is unavailable, got %d", requests.Load())
+	}
+	if !strings.Contains(ce.Suggestion, "--plaintext") || !strings.Contains(ce.Suggestion, "LINEAR_API_KEY is already set") {
+		t.Fatalf("expected actionable keyring + env-key hint, got %q", ce.Suggestion)
+	}
+
+	// OAuth client credentials are lower priority than a saved default workspace,
+	// so the hint must qualify when they take effect.
+	rtOAuth := &Runtime{
+		Build:       BuildInfo{Version: "0.0.1-g0000000"},
+		Cwd:         cfgDir,
+		Stdin:       strings.NewReader("lin_api_test\n"),
+		Stdout:      &out,
+		Stderr:      &errBuf,
+		StdinGuard:  output.NewStdinGuard(strings.NewReader("lin_api_test\n")),
+		Backend:     unavailableKeyring{},
+		Root:        &Root{JSON: true},
+		DispatchCtx: t.Context(),
+		InflightCtx: t.Context(),
+		BaseEnv: func(k string) (string, bool) {
+			switch k {
+			case "XDG_CONFIG_HOME":
+				return cfgDir, true
+			case "LINEAR_GRAPHQL_ENDPOINT":
+				return srv.URL + "/graphql", true
+			case "LINEAR_CLIENT_ID":
+				return "cid", true
+			case "LINEAR_CLIENT_SECRET":
+				return "csec", true
+			default:
+				return "", false
+			}
+		},
+	}
+	err = (&AuthLoginCmd{KeyStdin: true}).Run(rtOAuth)
+	ce, ok = errors.AsType[*clierr.Error](err)
+	if !ok || ce.Code != clierr.AuthError {
+		t.Fatalf("expected AuthError with OAuth env vars, got %v", err)
+	}
+	if !strings.Contains(ce.Suggestion, "when no saved workspace takes precedence") || strings.Contains(ce.Suggestion, "already use them") {
+		t.Fatalf("expected qualified OAuth env hint, got %q", ce.Suggestion)
+	}
+}
+
+func TestDirectTextOutputsSanitizeOnTTYOnly(t *testing.T) {
+	var updated atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(req.Query, "Whoami"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"o1","name":"Acme\tOrg","urlKey":"acme"},"viewer":{"id":"u1","name":"Alex\t\u001b[31mDev","displayName":"alex","email":"a@example.com","active":true,"admin":false,"app":false}}}`))
+		case strings.Contains(req.Query, "UpdateIssue"):
+			updated.Store(true)
+			_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"00000000-0000-4000-8000-000000000001","identifier":"ENG-1","title":"Fixed\t\u001b]0;pwn\u0007title","priority":0,"url":"https://linear.app/acme/issue/ENG-1"}}}}`))
+		default:
+			title := "Old title"
+			if updated.Load() {
+				title = `Fixed\t\u001b]0;pwn\u0007title`
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"o1","name":"Acme","urlKey":"acme"},"issue":{"id":"00000000-0000-4000-8000-000000000001","identifier":"ENG-1","title":"` + title + `","priority":0,"url":"https://linear.app/acme/issue/ENG-1","archivedAt":null,"trashed":false,"team":{"id":"t1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("LINEAR_API_KEY", "test-key")
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	// auth whoami: TTY sanitizes tabs and ESC; piped preserves raw bytes.
+	var outTTY, errTTY bytes.Buffer
+	if rc := Run([]string{"auth", "whoami"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &outTTY, &errTTY, true); rc != 0 {
+		t.Fatalf("whoami tty rc=%d stderr=%s", rc, errTTY.String())
+	}
+	if strings.Contains(outTTY.String(), "\t") || strings.Contains(outTTY.String(), "\x1b") {
+		t.Fatalf("whoami tty leaked control chars: %q", outTTY.String())
+	}
+	var outPipe, errPipe bytes.Buffer
+	if rc := Run([]string{"auth", "whoami"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &outPipe, &errPipe, false); rc != 0 {
+		t.Fatalf("whoami pipe rc=%d stderr=%s", rc, errPipe.String())
+	}
+	if !strings.Contains(outPipe.String(), "Acme\tOrg") {
+		t.Fatalf("whoami pipe should keep raw tab, got %q", outPipe.String())
+	}
+
+	// issue update single-ID text output: TTY sanitizes remote title.
+	var updTTY, updErr bytes.Buffer
+	if rc := Run([]string{"issue", "update", "ENG-1", "--title", "Fixed\t\x1b]0;pwn\x07title"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &updTTY, &updErr, true); rc != 0 {
+		t.Fatalf("issue update tty rc=%d stderr=%s", rc, updErr.String())
+	}
+	if strings.Contains(updTTY.String(), "\t") || strings.Contains(updTTY.String(), "\x1b") || strings.Contains(updTTY.String(), "\x07") {
+		t.Fatalf("issue update tty leaked control chars: %q", updTTY.String())
 	}
 }

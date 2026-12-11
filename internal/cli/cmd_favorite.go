@@ -226,7 +226,7 @@ func (c *FavoriteListCmd) Run(rt *Runtime) error {
 				if title == "" {
 					title = n.FolderName
 				}
-				rows = append(rows, []string{n.Type, folder, title, n.CreatedAt})
+				rows = append(rows, st.SanitizeRow(n.Type, folder, title, n.CreatedAt))
 			}
 			st.RenderTable(w, []string{"TYPE", "FOLDER", "TITLE", "CREATED"}, rows, []int{10, 18, 60, 24})
 		},
@@ -446,6 +446,6 @@ func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(s
 		}
 		return nil
 	}
-	_, _ = fmt.Fprintln(rt.Stdout, textLine(targets[0], eff))
+	_, _ = fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textLine(targets[0], eff)))
 	return nil
 }

@@ -253,6 +253,6 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		_, err = fmt.Fprintln(rt.Stdout, rcpt.Issue.View.Identifier)
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Created %s: %s\n", rcpt.Issue.View.Identifier, rcpt.Issue.View.Title)
+	_, err = fmt.Fprintf(rt.Stdout, "Created %s: %s\n", rt.sanitizeLine(rcpt.Issue.View.Identifier), rt.sanitizeLine(rcpt.Issue.View.Title))
 	return err
 }

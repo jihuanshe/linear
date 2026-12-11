@@ -41,13 +41,15 @@ type listMeta struct {
 // linearRef holds the identifying fields of a nested Linear object (user,
 // state, team, issue, project, ...). Missing, null or mistyped fields stay "".
 type linearRef struct {
-	ID          string `json:"id"`
-	Key         string `json:"key"`
-	Name        string `json:"name"`
-	DisplayName string `json:"displayName"`
-	Identifier  string `json:"identifier"`
-	Title       string `json:"title"`
-	Type        string `json:"type"`
+	ID              string `json:"id"`
+	Key             string `json:"key"`
+	Name            string `json:"name"`
+	DisplayName     string `json:"displayName"`
+	UserDisplayName string `json:"userDisplayName"`
+	Identifier      string `json:"identifier"`
+	Title           string `json:"title"`
+	Type            string `json:"type"`
+	SubType         string `json:"subType"`
 }
 
 // linearNode is the typed view of a single Linear object (detail, receipt or
@@ -74,6 +76,7 @@ type linearNode struct {
 	Lead             linearRef `json:"lead"`
 	Owner            linearRef `json:"owner"`
 	User             linearRef `json:"user"`
+	ExternalUser     linearRef `json:"externalUser"`
 	Actor            linearRef `json:"actor"`
 	BotActor         linearRef `json:"botActor"`
 	Issue            linearRef `json:"issue"`
@@ -86,6 +89,25 @@ type linearNode struct {
 	ToAssignee       linearRef `json:"toAssignee"`
 	FromProject      linearRef `json:"fromProject"`
 	ToProject        linearRef `json:"toProject"`
+}
+
+// commentAuthorName resolves the human-readable author label for a comment,
+// falling back from workspace user to external user and bot actor.
+func commentAuthorName(n linearNode) string {
+	for _, candidate := range []string{
+		n.User.Name,
+		n.User.DisplayName,
+		n.ExternalUser.DisplayName,
+		n.ExternalUser.Name,
+		n.BotActor.Name,
+		n.BotActor.UserDisplayName,
+		n.BotActor.Type,
+	} {
+		if candidate != "" {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // objectStatusNode is a node whose `status` is an object (projects).
