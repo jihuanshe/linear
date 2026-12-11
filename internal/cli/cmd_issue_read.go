@@ -43,6 +43,7 @@ const issueScalarFields = `
   team { id key name }
   state { id name type color }
   assignee { id name displayName email }
+  delegate { id name displayName email app }
   creator { id name displayName }
   project { id name slugId }
   projectMilestone { id name }
@@ -77,6 +78,8 @@ var issueConnections = []issueConnection{
       toState { id name type }
       fromAssignee { id name displayName }
       toAssignee { id name displayName }
+      fromDelegate { id name displayName }
+      toDelegate { id name displayName }
       fromProject { id name }
       toProject { id name }
       fromProjectMilestone { id name }
@@ -168,6 +171,7 @@ type IssueListCmd struct {
 	StateType       []string `name:"state-type" help:"Filter by state type: triage, backlog, unstarted, started, completed, canceled, duplicate."`
 	Priority        string   `name:"priority" short:"p" help:"Filter by priority (0-4 or none|urgent|high|medium|low)."`
 	Assignee        string   `name:"assignee" help:"Filter by assignee UUID, email, displayName, name, or 'self'."`
+	Delegate        string   `name:"delegate" help:"Filter by delegated agent UUID, displayName, name, or email (app user)."`
 	Unassigned      bool     `name:"unassigned" help:"Only include unassigned issues."`
 	Label           []string `name:"label" help:"Filter by label name or UUID (repeatable, matches any)."`
 	Cycle           string   `name:"cycle" help:"Filter by cycle number, name, UUID, or 'active'."`
@@ -261,7 +265,7 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 	isBatchLookup := len(ids) > 0 || hasIDFile || len(urls) > 0 || hasURLFile
 	if isBatchLookup {
 		if hasFilter || c.Team != "" || c.AllTeams || c.Project != "" || len(c.State) > 0 || len(c.StateType) > 0 ||
-			hasPriority || c.Assignee != "" || c.Unassigned || len(c.Label) > 0 || c.Cycle != "" || c.Milestone != "" ||
+			hasPriority || c.Assignee != "" || c.Delegate != "" || c.Unassigned || len(c.Label) > 0 || c.Cycle != "" || c.Milestone != "" ||
 			hasUpdatedSince || c.Sort != "" || c.IncludeArchived || hasLimit || c.All {
 			return clierr.Validation(
 				"Cannot combine `--id`/`--id-file`/`--url`/`--url-file` with list filter, sort, or limit flags.",
@@ -312,6 +316,9 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 		if strings.TrimSpace(l) == "" {
 			return clierr.Validation("`--label` cannot be empty.", "Pass a label name or UUID.")
 		}
+	}
+	if rt.flagSet("delegate") && strings.TrimSpace(c.Delegate) == "" {
+		return clierr.Validation("`--delegate` cannot be empty.", "Pass an agent UUID, displayName, name, or email.")
 	}
 	if hasUpdatedSince {
 		if err := validateUpdatedSince(c.UpdatedSince); err != nil {
@@ -389,6 +396,13 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 			return err
 		}
 		andClauses = append(andClauses, map[string]any{"assignee": map[string]any{"id": map[string]any{"eq": uid}}})
+	}
+	if c.Delegate != "" {
+		did, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate, false)
+		if err != nil {
+			return err
+		}
+		andClauses = append(andClauses, map[string]any{"delegate": map[string]any{"id": map[string]any{"eq": did}}})
 	}
 	if len(c.Label) > 0 {
 		lids, err := resolveLabelFilterIDs(rt.InflightCtx, client, teamID, c.Label)
@@ -1184,6 +1198,7 @@ const issueSearchQuery = `query SearchIssues($term: String!, $filter: IssueFilte
       team { id key name }
       state { id name type }
       assignee { id name displayName }
+      delegate { id name displayName email app }
       project { id name slugId }
     }
     pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
@@ -1271,6 +1286,15 @@ func summarizeHistory(m map[string]any) string {
 	}
 	if a := n.ToAssignee.DisplayName; a != "" {
 		parts = append(parts, fmt.Sprintf("assignee -> %s", a))
+	}
+	if d := n.ToDelegate.DisplayName; d != "" {
+		parts = append(parts, fmt.Sprintf("delegate -> %s", d))
+	} else if d := n.ToDelegate.Name; d != "" {
+		parts = append(parts, fmt.Sprintf("delegate -> %s", d))
+	} else if d := n.FromDelegate.DisplayName; d != "" {
+		parts = append(parts, fmt.Sprintf("delegate removed: %s", d))
+	} else if d := n.FromDelegate.Name; d != "" {
+		parts = append(parts, fmt.Sprintf("delegate removed: %s", d))
 	}
 	if pr := n.ToProject.Name; pr != "" {
 		parts = append(parts, fmt.Sprintf("project -> %s", pr))

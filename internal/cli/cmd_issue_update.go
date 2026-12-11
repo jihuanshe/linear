@@ -31,6 +31,7 @@ type IssueUpdateCmd struct {
 	DueDate    string `name:"due-date" help:"Set due date (YYYY-MM-DD)."`
 	State      string `name:"state" help:"Set workflow state by UUID or name."`
 	Assignee   string `name:"assignee" help:"Set assignee by UUID, email, displayName, name, or 'self'."`
+	Delegate   string `name:"delegate" help:"Set delegated agent by UUID, displayName, name, or email (app user)."`
 	Team       string `name:"team" help:"Move issue to another team by UUID, key, or name."`
 	Project    string `name:"project" help:"Set project by UUID, slugId, or name."`
 	Parent     string `name:"parent" help:"Set parent issue by UUID, identifier, or URL."`
@@ -42,6 +43,7 @@ type IssueUpdateCmd struct {
 	RemoveLabel []string `name:"remove-label" help:"Incrementally remove label(s) by UUID or name."`
 
 	ClearAssignee  bool `name:"clear-assignee" help:"Clear assignee."`
+	ClearDelegate  bool `name:"clear-delegate" help:"Clear delegated agent."`
 	ClearEstimate  bool `name:"clear-estimate" help:"Clear estimate."`
 	ClearDueDate   bool `name:"clear-due-date" help:"Clear due date."`
 	ClearProject   bool `name:"clear-project" help:"Clear project."`
@@ -58,7 +60,7 @@ type IssueUpdateCmd struct {
 }
 
 func (c *IssueUpdateCmd) Help() string {
-	return "Multi-ID mode accepts idempotent discrete field assignments (--title, --priority, --estimate, --due-date, --state, --assignee, --team, --project, --parent, --milestone, --cycle), clear flags (--clear-*), and incremental label updates (--add-label, --remove-label); description edits, full --label replacement, and observed-value checks require a single ID."
+	return "Multi-ID mode accepts idempotent discrete field assignments (--title, --priority, --estimate, --due-date, --state, --assignee, --delegate, --team, --project, --parent, --milestone, --cycle), clear flags (--clear-*), and incremental label updates (--add-label, --remove-label); description edits, full --label replacement, and observed-value checks require a single ID."
 }
 
 // issueUpdateInput is strictly typed with Optional/Nullable four-state fields
@@ -71,6 +73,7 @@ type issueUpdateInput struct {
 	DueDate            types.Nullable[string]   `json:"dueDate"`
 	StateID            types.Optional[string]   `json:"stateId"`
 	AssigneeID         types.Nullable[string]   `json:"assigneeId"`
+	DelegateID         types.Nullable[string]   `json:"delegateId"`
 	TeamID             types.Optional[string]   `json:"teamId"`
 	ProjectID          types.Nullable[string]   `json:"projectId"`
 	ParentID           types.Nullable[string]   `json:"parentId"`
@@ -171,6 +174,7 @@ type preparedIssueUpdate struct {
 	hasDueDate     bool
 	hasState       bool
 	hasAssignee    bool
+	hasDelegate    bool
 	hasTeam        bool
 	hasProject     bool
 	hasParent      bool
@@ -204,6 +208,7 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 		hasDueDate:     rt.flagSet("due-date"),
 		hasState:       rt.flagSet("state"),
 		hasAssignee:    rt.flagSet("assignee"),
+		hasDelegate:    rt.flagSet("delegate"),
 		hasTeam:        rt.flagSet("team"),
 		hasProject:     rt.flagSet("project"),
 		hasParent:      rt.flagSet("parent"),
@@ -242,6 +247,9 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 	if p.hasAssignee && c.ClearAssignee {
 		return nil, clierr.Validation("Cannot combine `--assignee` and `--clear-assignee`.", "")
 	}
+	if p.hasDelegate && c.ClearDelegate {
+		return nil, clierr.Validation("Cannot combine `--delegate` and `--clear-delegate`.", "")
+	}
 	if p.hasEstimate && c.ClearEstimate {
 		return nil, clierr.Validation("Cannot combine `--estimate` and `--clear-estimate`.", "")
 	}
@@ -263,6 +271,7 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 		{p.hasTeam, "--team", c.Team},
 		{p.hasState, "--state", c.State},
 		{p.hasAssignee, "--assignee", c.Assignee},
+		{p.hasDelegate, "--delegate", c.Delegate},
 		{p.hasProject, "--project", c.Project},
 		{p.hasParent, "--parent", c.Parent},
 		{p.hasMilestone, "--milestone", c.Milestone},
@@ -372,7 +381,7 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 	}
 
 	anyChange := p.hasTitle || p.fullBodyChange || p.hasReplaceOld || p.hasPriority || p.hasEstimate || c.ClearEstimate ||
-		p.hasDueDate || c.ClearDueDate || p.hasState || p.hasAssignee || c.ClearAssignee || p.hasTeam ||
+		p.hasDueDate || c.ClearDueDate || p.hasState || p.hasAssignee || c.ClearAssignee || p.hasDelegate || c.ClearDelegate || p.hasTeam ||
 		p.hasProject || c.ClearProject || p.hasParent || c.ClearParent || p.hasMilestone || c.ClearMilestone ||
 		p.hasCycle || c.ClearCycle || p.hasLabel || p.hasAddLabel || p.hasRemoveLabel
 	if !anyChange {
@@ -405,6 +414,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 	hasDueDate := p.hasDueDate
 	hasState := p.hasState
 	hasAssignee := p.hasAssignee
+	hasDelegate := p.hasDelegate
 	hasTeam := p.hasTeam
 	hasProject := p.hasProject
 	hasParent := p.hasParent
@@ -453,7 +463,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 	if snap.Record.Team != nil {
 		targetTeamID = snap.Record.Team.ID
 	}
-	var resolvedTeamID, resolvedStateID, resolvedAssigneeID, resolvedProjectID, resolvedParentID, resolvedMilestoneID, resolvedCycleID string
+	var resolvedTeamID, resolvedStateID, resolvedAssigneeID, resolvedDelegateID, resolvedProjectID, resolvedParentID, resolvedMilestoneID, resolvedCycleID string
 	var resolvedLabels, resolvedAddLabels, resolvedRemoveLabels []string
 
 	if hasTeam {
@@ -485,6 +495,14 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 			return nil, err
 		}
 		resolvedAssigneeID = id
+		didLookup = true
+	}
+	if hasDelegate {
+		id, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate, true)
+		if err != nil {
+			return nil, err
+		}
+		resolvedDelegateID = id
 		didLookup = true
 	}
 	var checkedProjectID, checkedTeamID string
@@ -793,6 +811,25 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 			expectedScalars["assignee"] = nil
 		}
 	}
+	if hasDelegate {
+		cur := ""
+		if snap.Record.Delegate != nil {
+			cur = snap.Record.Delegate.ID
+		}
+		same := cur == resolvedDelegateID
+		recordChange("delegate", !same, resolvedDelegateID)
+		if !same {
+			input.DelegateID = types.ValueOf(resolvedDelegateID)
+			expectedScalars["delegate"] = resolvedDelegateID
+		}
+	} else if c.ClearDelegate {
+		same := snap.Record.Delegate == nil
+		recordChange("delegate", !same, nil)
+		if !same {
+			input.DelegateID = types.NullOf[string]()
+			expectedScalars["delegate"] = nil
+		}
+	}
 	if hasProject {
 		cur := ""
 		if snap.Record.Project != nil {
@@ -1028,6 +1065,11 @@ func matchesExpectedIssueField(r *issueRecord, key string, want any) bool {
 			return r.Assignee == nil
 		}
 		return r.Assignee != nil && r.Assignee.ID == want
+	case "delegate":
+		if want == nil {
+			return r.Delegate == nil
+		}
+		return r.Delegate != nil && r.Delegate.ID == want
 	case "project":
 		if want == nil {
 			return r.Project == nil
@@ -1097,6 +1139,10 @@ func discreteIssueFieldString(r *issueRecord, field string) (string, bool) {
 	case "assignee":
 		if r.Assignee != nil {
 			return r.Assignee.ID, true
+		}
+	case "delegate":
+		if r.Delegate != nil {
+			return r.Delegate.ID, true
 		}
 	case "project":
 		if r.Project != nil {

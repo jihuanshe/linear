@@ -23,6 +23,7 @@ type IssueCreateCmd struct {
 	DueDate              string   `name:"due-date" help:"Due date (YYYY-MM-DD)."`
 	State                string   `name:"state" help:"Workflow state UUID or name."`
 	Assignee             string   `name:"assignee" help:"Assignee UUID, email, displayName, name, or 'self'."`
+	Delegate             string   `name:"delegate" help:"Delegated agent UUID, displayName, name, or email (app user)."`
 	Project              string   `name:"project" help:"Project UUID, slugId, or name."`
 	Parent               string   `name:"parent" help:"Parent issue UUID, identifier, or URL."`
 	Milestone            string   `name:"milestone" help:"Project milestone UUID or name."`
@@ -40,6 +41,7 @@ type issueCreateInput struct {
 	DueDate            types.Optional[string]   `json:"dueDate"`
 	StateID            types.Optional[string]   `json:"stateId"`
 	AssigneeID         types.Optional[string]   `json:"assigneeId"`
+	DelegateID         types.Optional[string]   `json:"delegateId"`
 	ProjectID          types.Optional[string]   `json:"projectId"`
 	ParentID           types.Optional[string]   `json:"parentId"`
 	ProjectMilestoneID types.Optional[string]   `json:"projectMilestoneId"`
@@ -113,6 +115,7 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 	}{
 		{"team", c.Team},
 		{"assignee", c.Assignee},
+		{"delegate", c.Delegate},
 		{"project", c.Project},
 		{"state", c.State},
 		{"parent", c.Parent},
@@ -217,6 +220,13 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 			return err
 		}
 		inp.AssigneeID = types.Some(uid)
+	}
+	if c.Delegate != "" {
+		did, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate, true)
+		if err != nil {
+			return err
+		}
+		inp.DelegateID = types.Some(did)
 	}
 	if c.Cycle != "" {
 		cid, err := resolveCycleID(rt.InflightCtx, client, teamID, c.Cycle)

@@ -35,7 +35,7 @@ commands:
 3. `linear initiative get <id> --json`：读取跨项目分流条件。
 4. `linear issue list --url <稳定来源 URL> --json` 或 `linear issue search <关键词>` 查重。
 
-创建 Issue 时用 `issue create --team <key> --title <标题> --body-file body.md --json`；不希望套用团队默认模板时加 `--no-use-default-template`。需要基于已有父 Issue 创建子任务时传 `--parent <id>`，未显式传 `--project` 时会自动继承父 Issue 的项目。
+创建 Issue 时用 `issue create --team <key> --title <标题> --body-file body.md --json`；不希望套用团队默认模板时加 `--no-use-default-template`。需要基于已有父 Issue 创建子任务时传 `--parent <id>`，未显式传 `--project` 时会自动继承父 Issue 的项目。需要委派给工作区 Agent 账号（`user list --json` 中 `app: true` 且 `isAssignable: true`）时传 `--delegate <agent>`（与人类负责人 `--assignee` 相互独立，更新时可用 `--clear-delegate` 清空）；设置或变更 `delegate` 可能直接启动该 Agent 的会话。
 
 ## 证据放置
 

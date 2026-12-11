@@ -50,6 +50,7 @@ type issueRecord struct {
 	Estimate      *int    `json:"estimate"`
 	DueDate       *string `json:"dueDate"`
 	URL           string  `json:"url"`
+	CreatedAt     string  `json:"createdAt"`
 	UpdatedAt     string  `json:"updatedAt"`
 	ArchivedAt    *string `json:"archivedAt"`
 	Trashed       *bool   `json:"trashed"`
@@ -68,6 +69,18 @@ type issueRecord struct {
 		Name        string `json:"name"`
 		DisplayName string `json:"displayName"`
 	} `json:"assignee"`
+	Delegate *struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+		Email       string `json:"email"`
+		App         bool   `json:"app"`
+	} `json:"delegate"`
+	Creator *struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+	} `json:"creator"`
 	Project *struct {
 		ID     string `json:"id"`
 		Name   string `json:"name"`
@@ -272,6 +285,20 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	if rec.Assignee != nil {
 		assignee = rec.Assignee.Name
 	}
+	delegate := ""
+	if rec.Delegate != nil {
+		delegate = rec.Delegate.Name
+		if delegate == "" {
+			delegate = rec.Delegate.DisplayName
+		}
+	}
+	creator := ""
+	if rec.Creator != nil {
+		creator = rec.Creator.Name
+		if creator == "" {
+			creator = rec.Creator.DisplayName
+		}
+	}
 	project := ""
 	if rec.Project != nil {
 		project = rec.Project.Name
@@ -317,6 +344,10 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	if rec.DueDate != nil {
 		due = *rec.DueDate
 	}
+	var blockedBy, blocks string
+	if inc["relations"] {
+		blockedBy, blocks = openBlockingSummaries(dataObj)
+	}
 	body := ""
 	if rec.Description != nil {
 		body = *rec.Description
@@ -327,20 +358,25 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		{"Priority", st.SanitizeLine(rec.PriorityLabel)},
 		{"Estimate", estimate},
 		{"Assignee", st.SanitizeLine(assignee)},
+		{"Delegate", st.SanitizeLine(delegate)},
+		{"Creator", st.SanitizeLine(creator)},
 		{"Project", st.SanitizeLine(project)},
 		{"Milestone", st.SanitizeLine(milestone)},
 		{"Cycle", st.SanitizeLine(cycle)},
 		{"Parent", st.SanitizeLine(parent)},
 		{"Labels", st.SanitizeLine(strings.Join(labelNames, ", "))},
 		{"Due", st.SanitizeLine(due)},
+		{"Blocked by", st.SanitizeLine(blockedBy)},
+		{"Blocks", st.SanitizeLine(blocks)},
+		{"Created", st.SanitizeLine(rec.CreatedAt)},
+		{"Updated", st.SanitizeLine(rec.UpdatedAt)},
 		{"URL", st.SanitizeLine(rec.URL)},
 	}
 	st.RenderCard(rt.Stdout, fmt.Sprintf("%s  %s", rec.Identifier, rec.Title), rec.URL, fields, body)
+	if inc["comments"] {
+		renderCommentThreads(st, rt.Stdout, dataObj, commentAuthorName)
+	}
 	renderIncludedSections(st, rt.Stdout, dataObj, inc, []includedSection{
-		{key: "comments", connField: "comments", title: "Comments", headers: []string{"ID", "AUTHOR", "CREATED", "BODY"}, maxWidths: []int{36, 20, 20, 60}, row: func(s ui.Style, m map[string]any) []string {
-			n := viewOf[linearNode](m)
-			return s.SanitizeRow(n.ID, commentAuthorName(n), n.CreatedAt, strings.SplitN(n.Body, "\n", 2)[0])
-		}},
 		{key: "relations", connField: "relations", title: "Relations", headers: []string{"TYPE", "TARGET", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
 			return s.SanitizeRow(n.Type, n.RelatedIssue.Identifier, n.RelatedIssue.Title)
@@ -376,5 +412,71 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 			return s.SanitizeRow(n.CreatedAt, actor, summarizeHistory(m))
 		}},
 	})
+	st.RenderFooter(rt.Stdout, "issue", rec.URL)
 	return nil
+}
+
+type blockingIssueRef struct {
+	Identifier string `json:"identifier"`
+	State      *struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	} `json:"state"`
+}
+
+type blockingRelationNode struct {
+	Type         string            `json:"type"`
+	Issue        *blockingIssueRef `json:"issue"`
+	RelatedIssue *blockingIssueRef `json:"relatedIssue"`
+}
+
+func isClosedStateType(stateType string) bool {
+	switch strings.ToLower(strings.TrimSpace(stateType)) {
+	case "completed", "canceled", "duplicate":
+		return true
+	default:
+		return false
+	}
+}
+
+// openBlockingSummaries extracts unfinished `blocks` links from already-fetched
+// `inverseRelations` (Blocked by) and `relations` (Blocks).
+func openBlockingSummaries(dataObj map[string]any) (blockedBy, blocks string) {
+	collect := func(connField string, pick func(blockingRelationNode) *blockingIssueRef) string {
+		conn, _ := dataObj[connField].(map[string]any)
+		rawNodes, _ := conn["nodes"].([]any)
+		var out []string
+		seen := map[string]bool{}
+		for _, item := range rawNodes {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			n := viewOf[blockingRelationNode](m)
+			if !strings.EqualFold(n.Type, "blocks") {
+				continue
+			}
+			ref := pick(n)
+			if ref == nil || ref.Identifier == "" {
+				continue
+			}
+			if ref.State != nil && isClosedStateType(ref.State.Type) {
+				continue
+			}
+			key := strings.ToUpper(ref.Identifier)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if ref.State != nil && ref.State.Name != "" {
+				out = append(out, fmt.Sprintf("%s (%s)", ref.Identifier, ref.State.Name))
+			} else {
+				out = append(out, ref.Identifier)
+			}
+		}
+		return strings.Join(out, ", ")
+	}
+	blockedBy = collect("inverseRelations", func(n blockingRelationNode) *blockingIssueRef { return n.Issue })
+	blocks = collect("relations", func(n blockingRelationNode) *blockingIssueRef { return n.RelatedIssue })
+	return blockedBy, blocks
 }

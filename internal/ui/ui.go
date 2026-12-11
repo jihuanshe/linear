@@ -345,3 +345,13 @@ func (s Style) RenderCard(w io.Writer, title string, url string, fields [][2]str
 		_, _ = fmt.Fprintf(w, "\n%s\n", strings.TrimRight(s.SanitizeBody(body), "\n"))
 	}
 }
+
+// RenderFooter writes a TTY-only "View this <kind> on Linear: <url>" footer.
+// Piped / non-TTY output is left untouched so scripts see no extra trailing line.
+func (s Style) RenderFooter(w io.Writer, kind, url string) {
+	if !s.TTY || url == "" {
+		return
+	}
+	label := fmt.Sprintf("View this %s on Linear: ", kind)
+	_, _ = fmt.Fprintf(w, "\n%s%s\n", s.Dim(label), s.Link(url, url))
+}

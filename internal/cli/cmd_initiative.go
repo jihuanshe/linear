@@ -302,6 +302,7 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 				},
 			},
 		})
+		s.RenderFooter(w, "initiative", view.URL)
 	})
 }
 

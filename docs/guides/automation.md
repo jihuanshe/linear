@@ -59,7 +59,7 @@ linear issue update ENG-123 \
   --replace-old "旧片段" --replace-new "新片段" --json
 ```
 
-离散标量与引用字段（如 `title`、`priority`、`state`、`assignee`）默认免 `--base-file`，可用 `--expect field=value` 附加写前条件（引用字段按 ID 比较，值为空写 `--expect assignee=`），或用 `--expect-field <field>` 对照 `--base-file` 中的同一字段。
+离散标量与引用字段（如 `title`、`priority`、`state`、`assignee`、`delegate`）默认免 `--base-file`，可用 `--expect field=value` 附加写前条件（引用字段按 ID 比较，值为空写 `--expect assignee=` 或 `--expect delegate=`），或用 `--expect-field <field>` 对照 `--base-file` 中的同一字段。
 
 ## CLI 能检查什么
 

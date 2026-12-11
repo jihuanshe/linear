@@ -514,6 +514,137 @@ func renderIncludedSections(s ui.Style, w io.Writer, entity map[string]any, inc 
 	}
 }
 
+// renderCommentThreads renders comments grouped into chronological threads
+// (top-level comments ordered by createdAt ascending, replies indented beneath
+// their parent), marking resolved threads with `[resolved]` and showing any
+// `quotedText` passage as a quote block above the comment body.
+func renderCommentThreads(s ui.Style, w io.Writer, entity map[string]any, authorFn func(linearNode) string) {
+	conn, _ := entity["comments"].(map[string]any)
+	rawNodes, _ := conn["nodes"].([]any)
+	_, _ = fmt.Fprintf(w, "\n%s (%d)\n", s.Bold("Comments"), len(rawNodes))
+	if len(rawNodes) == 0 {
+		_, _ = fmt.Fprintln(w, "  (none)")
+		return
+	}
+	if authorFn == nil {
+		authorFn = commentAuthorName
+	}
+	type commentItem struct {
+		id         string
+		parentID   string
+		author     string
+		createdAt  string
+		body       string
+		quotedText string
+		resolved   bool
+	}
+	items := make([]commentItem, 0, len(rawNodes))
+	knownIDs := make(map[string]bool, len(rawNodes))
+	for _, raw := range rawNodes {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		n := viewOf[linearNode](m)
+		// Any non-null resolvedAt counts as resolved.
+		resolved := m["resolvedAt"] != nil && fmt.Sprint(m["resolvedAt"]) != ""
+		it := commentItem{
+			id:         n.ID,
+			parentID:   n.Parent.ID,
+			author:     authorFn(n),
+			createdAt:  n.CreatedAt,
+			body:       n.Body,
+			quotedText: n.QuotedText,
+			resolved:   resolved,
+		}
+		items = append(items, it)
+		if it.id != "" {
+			knownIDs[it.id] = true
+		}
+	}
+	var roots []commentItem
+	children := make(map[string][]commentItem)
+	for _, it := range items {
+		if it.parentID != "" && knownIDs[it.parentID] && it.parentID != it.id {
+			children[it.parentID] = append(children[it.parentID], it)
+		} else {
+			roots = append(roots, it)
+		}
+	}
+	sortByCreated := func(list []commentItem) {
+		slices.SortStableFunc(list, func(a, b commentItem) int {
+			return strings.Compare(a.createdAt, b.createdAt)
+		})
+	}
+	sortByCreated(roots)
+	for pid := range children {
+		sortByCreated(children[pid])
+	}
+	visited := make(map[string]bool, len(items))
+	var renderItem func(it commentItem, depth int)
+	renderItem = func(it commentItem, depth int) {
+		if it.id != "" {
+			if visited[it.id] {
+				return
+			}
+			visited[it.id] = true
+		}
+		indent := strings.Repeat("  ", depth)
+		bodyIndent := strings.Repeat("  ", depth+1)
+		author := it.author
+		if author == "" {
+			author = "(unknown)"
+		}
+		var header strings.Builder
+		header.WriteString(indent)
+		header.WriteString(s.Bold(s.SanitizeLine(author)))
+		if it.createdAt != "" {
+			header.WriteString(s.Dim(" · " + s.SanitizeLine(it.createdAt)))
+		}
+		if it.resolved {
+			header.WriteString("  ")
+			header.WriteString(s.Color("32", "[resolved]"))
+		}
+		if it.id != "" {
+			header.WriteString("  ")
+			header.WriteString(s.Dim("(" + s.SanitizeLine(it.id) + ")"))
+		}
+		_, _ = fmt.Fprintf(w, "\n%s\n", header.String())
+		if strings.TrimSpace(it.quotedText) != "" {
+			qt := strings.TrimRight(s.SanitizeBody(it.quotedText), "\n")
+			for line := range strings.SplitSeq(qt, "\n") {
+				line = strings.TrimSuffix(line, "\r")
+				if line == "" {
+					_, _ = fmt.Fprintf(w, "%s%s\n", bodyIndent, s.Dim(">"))
+				} else {
+					_, _ = fmt.Fprintf(w, "%s%s\n", bodyIndent, s.Dim("> "+line))
+				}
+			}
+		}
+		body := strings.TrimRight(s.SanitizeBody(it.body), "\n")
+		if body != "" {
+			for line := range strings.SplitSeq(body, "\n") {
+				if line == "" {
+					_, _ = fmt.Fprintln(w)
+				} else {
+					_, _ = fmt.Fprintf(w, "%s%s\n", bodyIndent, line)
+				}
+			}
+		}
+		for _, child := range children[it.id] {
+			renderItem(child, depth+1)
+		}
+	}
+	for _, root := range roots {
+		renderItem(root, 0)
+	}
+	for _, it := range items {
+		if it.id != "" && !visited[it.id] {
+			renderItem(it, 0)
+		}
+	}
+}
+
 func omitUnselected(allowed []string, inc map[string]bool) []string {
 	var omitted []string
 	for _, k := range allowed {
