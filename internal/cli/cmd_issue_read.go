@@ -398,7 +398,7 @@ func (c *IssueListCmd) Run(rt *Runtime) error {
 		andClauses = append(andClauses, map[string]any{"assignee": map[string]any{"id": map[string]any{"eq": uid}}})
 	}
 	if c.Delegate != "" {
-		did, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate)
+		did, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate, false)
 		if err != nil {
 			return err
 		}

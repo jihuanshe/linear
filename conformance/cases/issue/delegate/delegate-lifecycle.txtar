@@ -54,6 +54,30 @@ linear issue create --team ENG --title "Bad" --delegate 0b000000-0000-4000-8000-
 -- mutations.json --
 {}
 -- run --
+linear issue create --team ENG --title "Mention only" --delegate Linear --json
+-- exit --
+2
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --delegate 0b000000-0000-4000-8000-000000000002 --json
+-- exit --
+2
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- mutations.json --
+{}
+-- run --
+linear issue list --team ENG --delegate Linear --json
+-- stdout.json --
+{"nodes": [], "pageInfo": {"...": true}, "meta": {"...": true}}
+-- run --
 linear issue create --team ENG --title "Delegated on create" --delegate Amp --json
 -- stdout.json --
 {"ok": true, "effect": "applied", "data": {"identifier": "ENG-3", "...": true}}

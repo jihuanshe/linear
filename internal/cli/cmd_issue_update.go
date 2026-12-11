@@ -498,7 +498,7 @@ func (c *IssueUpdateCmd) update(rt *Runtime, client *graphql.Client, p *prepared
 		didLookup = true
 	}
 	if hasDelegate {
-		id, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate)
+		id, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate, true)
 		if err != nil {
 			return nil, err
 		}

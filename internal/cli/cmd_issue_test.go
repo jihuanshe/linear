@@ -1374,10 +1374,11 @@ func TestIssueGetTextDisplaysEstimate(t *testing.T) {
 
 func TestIssueDelegateReadFilterCreateUpdateAndValidation(t *testing.T) {
 	const (
-		humanUUID = "11111111-1111-4111-8111-111111111111"
-		agentUUID = "22222222-2222-4222-8222-222222222222"
-		otherUUID = "33333333-3333-4333-8333-333333333333"
-		issue2ID  = "00000000-0000-4000-8000-000000000099"
+		humanUUID       = "11111111-1111-4111-8111-111111111111"
+		agentUUID       = "22222222-2222-4222-8222-222222222222"
+		otherUUID       = "33333333-3333-4333-8333-333333333333"
+		mentionOnlyUUID = "44444444-4444-4444-8444-444444444444"
+		issue2ID        = "00000000-0000-4000-8000-000000000099"
 	)
 
 	var (
@@ -1410,6 +1411,8 @@ func TestIssueDelegateReadFilterCreateUpdateAndValidation(t *testing.T) {
 				_, _ = w.Write([]byte(`{"data":{"user":{"id":"` + humanUUID + `","name":"Amp","displayName":"amp","email":"human@example.com","app":false,"isAssignable":true}}}`))
 			case agentUUID:
 				_, _ = w.Write([]byte(`{"data":{"user":{"id":"` + agentUUID + `","name":"Amp","displayName":"amp","email":"amp@example.com","app":true,"isAssignable":true}}}`))
+			case mentionOnlyUUID:
+				_, _ = w.Write([]byte(`{"data":{"user":{"id":"` + mentionOnlyUUID + `","name":"MentionBot","displayName":"mentionbot","email":"mention@example.com","app":true,"isAssignable":false}}}`))
 			default:
 				_, _ = w.Write([]byte(`{"data":{"user":null}}`))
 			}
@@ -1418,6 +1421,7 @@ func TestIssueDelegateReadFilterCreateUpdateAndValidation(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{"users":{"nodes":[` +
 				`{"id":"` + humanUUID + `","name":"Amp","displayName":"amp","email":"human@example.com","app":false,"isAssignable":true},` +
 				`{"id":"` + otherUUID + `","name":"OnlyHuman","displayName":"onlyhuman","email":"only@example.com","app":false,"isAssignable":true},` +
+				`{"id":"` + mentionOnlyUUID + `","name":"MentionBot","displayName":"mentionbot","email":"mention@example.com","app":true,"isAssignable":false},` +
 				`{"id":"` + agentUUID + `","name":"Amp","displayName":"amp","email":"amp@example.com","app":true,"isAssignable":true}` +
 				`],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
 		case strings.Contains(req.Query, "CreateIssue"):
@@ -1477,15 +1481,30 @@ func TestIssueDelegateReadFilterCreateUpdateAndValidation(t *testing.T) {
 		t.Fatalf("expected batch+delegate exit 2, got %d", rc)
 	}
 
-	// 2. Human UUID and human-only name rejected with ValidationError (exit 2) before mutation.
+	// 2. Human UUID, human-only name, and mention-only app (isAssignable: false) are rejected on writes with exit 2 and 0 mutations.
 	if rc, out, _ := runCLI("", "issue", "create", "--team", "ENG", "--title", "T", "--delegate", humanUUID, "--json"); rc != 2 || !strings.Contains(out, `"code":"ValidationError"`) {
 		t.Fatalf("expected human UUID rejected with exit 2, got rc=%d out=%s", rc, out)
 	}
 	if rc, out, _ := runCLI("", "issue", "create", "--team", "ENG", "--title", "T", "--delegate", "OnlyHuman", "--json"); rc != 2 || !strings.Contains(out, `"code":"ValidationError"`) {
 		t.Fatalf("expected human-only name rejected with exit 2, got rc=%d out=%s", rc, out)
 	}
+	if rc, out, _ := runCLI("", "issue", "create", "--team", "ENG", "--title", "T", "--delegate", "MentionBot", "--json"); rc != 2 || !strings.Contains(out, `"code":"ValidationError"`) {
+		t.Fatalf("expected mention-only app rejected on create with exit 2, got rc=%d out=%s", rc, out)
+	}
+	if rc, out, _ := runCLI("", "issue", "update", "ENG-1", "--delegate", mentionOnlyUUID, "--json"); rc != 2 || !strings.Contains(out, `"code":"ValidationError"`) {
+		t.Fatalf("expected mention-only app UUID rejected on update with exit 2, got rc=%d out=%s", rc, out)
+	}
 	if mutationCount.Load() != 0 {
 		t.Fatalf("expected 0 mutations after validation errors, got %d", mutationCount.Load())
+	}
+	// Read filter `issue list --delegate` still allows app:true even when isAssignable:false.
+	if rc, _, errOut := runCLI("", "issue", "list", "--delegate", "MentionBot", "--json"); rc != 0 {
+		t.Fatalf("expected issue list --delegate MentionBot to succeed, got rc=%d err=%s", rc, errOut)
+	}
+	if df, _ := lastListFilter["delegate"].(map[string]any); df == nil {
+		t.Fatalf("expected delegate filter for MentionBot, got %#v", lastListFilter)
+	} else if idf, _ := df["id"].(map[string]any); idf["eq"] != mentionOnlyUUID {
+		t.Fatalf("expected filter.delegate.id.eq=%s, got %#v", mentionOnlyUUID, lastListFilter)
 	}
 
 	// 3. Name collision between human "Amp" and app "Amp" resolves to app UUID.

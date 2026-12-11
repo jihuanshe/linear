@@ -343,32 +343,48 @@ func resolveAssigneeID(ctx context.Context, client *graphql.Client, ref string) 
 // resolveDelegateID resolves a Linear Agent user (`app: true`) by UUID, email,
 // displayName, or name. Name matching restricts candidates to `app: true` first
 // so agent names never collide with human workspace members; passing a non-app
-// user UUID or human-only name fails with ValidationError before any write.
-func resolveDelegateID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
+// user UUID or human-only name fails with ValidationError. When requireAssignable
+// is true (create/update writes), mention-only apps with `isAssignable: false`
+// are also rejected before any mutation.
+func resolveDelegateID(ctx context.Context, client *graphql.Client, ref string, requireAssignable bool) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return "", clierr.Validation("`--delegate` cannot be empty.", "Provide an agent UUID, displayName, name, or email.")
 	}
+	userLabel := func(u *resolvedUser) string {
+		if u.Name != "" {
+			return u.Name
+		}
+		if u.DisplayName != "" {
+			return u.DisplayName
+		}
+		return ref
+	}
 	notAgentErr := func(u *resolvedUser) error {
-		label := u.Name
-		if label == "" {
-			label = u.DisplayName
-		}
-		if label == "" {
-			label = ref
-		}
 		return clierr.Validation(
-			fmt.Sprintf("User %q is not a delegatable agent (`app: true`).", label),
+			fmt.Sprintf("User %q is not a delegatable agent (`app: true`).", userLabel(u)),
 			"Choose an agent user (`app: true`) from `linear user list --json`.",
 		)
+	}
+	checkDelegatable := func(u *resolvedUser) error {
+		if !u.App {
+			return notAgentErr(u)
+		}
+		if requireAssignable && u.IsAssignable != nil && !*u.IsAssignable {
+			return clierr.Validation(
+				fmt.Sprintf("Agent user %q is not assignable as a delegate (`isAssignable: false`).", userLabel(u)),
+				"Choose an assignable agent (`app: true` and `isAssignable: true`) from `linear user list --json`.",
+			)
+		}
+		return nil
 	}
 	if strings.EqualFold(ref, "self") || strings.EqualFold(ref, "me") {
 		u, err := resolveUser(ctx, client, ref)
 		if err != nil {
 			return "", err
 		}
-		if !u.App {
-			return "", notAgentErr(u)
+		if err := checkDelegatable(u); err != nil {
+			return "", err
 		}
 		return u.ID, nil
 	}
@@ -377,8 +393,8 @@ func resolveDelegateID(ctx context.Context, client *graphql.Client, ref string) 
 		if err != nil {
 			return "", err
 		}
-		if !u.App {
-			return "", notAgentErr(u)
+		if err := checkDelegatable(u); err != nil {
+			return "", err
 		}
 		return u.ID, nil
 	}
@@ -432,6 +448,9 @@ func resolveDelegateID(ctx context.Context, client *graphql.Client, ref string) 
 	}
 	matches := matchUsers(appUsers)
 	if len(matches) == 1 {
+		if err := checkDelegatable(&matches[0]); err != nil {
+			return "", err
+		}
 		return matches[0].ID, nil
 	}
 	if len(matches) > 1 {

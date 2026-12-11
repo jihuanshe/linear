@@ -222,7 +222,7 @@ func (c *IssueCreateCmd) Run(rt *Runtime) error {
 		inp.AssigneeID = types.Some(uid)
 	}
 	if c.Delegate != "" {
-		did, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate)
+		did, err := resolveDelegateID(rt.InflightCtx, client, c.Delegate, true)
 		if err != nil {
 			return err
 		}
