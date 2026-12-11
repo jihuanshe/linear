@@ -345,6 +345,7 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 				},
 			},
 		})
+		s.RenderFooter(w, "project", view.URL)
 	})
 }
 

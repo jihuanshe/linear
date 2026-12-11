@@ -37,6 +37,7 @@ const TYPE_DEFAULTS: Record<string, Defaults> = {
       subscribers: [],
       creator: viewer(store),
       assignee: null,
+      delegate: null,
       parent: null,
       project: null,
       projectMilestone: null,

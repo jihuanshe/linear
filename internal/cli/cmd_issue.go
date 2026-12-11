@@ -232,12 +232,13 @@ type resolvedUser struct {
 	Name         string `json:"name"`
 	DisplayName  string `json:"displayName"`
 	Email        string `json:"email"`
+	App          bool   `json:"app"`
 	IsAssignable *bool  `json:"isAssignable"`
 }
 
 func resolveUser(ctx context.Context, client *graphql.Client, ref string) (*resolvedUser, error) {
 	if strings.EqualFold(ref, "self") || strings.EqualFold(ref, "me") {
-		raw, err := queryExec(ctx, client, `query { viewer { id name displayName isAssignable } }`, nil)
+		raw, err := queryExec(ctx, client, `query { viewer { id name displayName email app isAssignable } }`, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +251,7 @@ func resolveUser(ctx context.Context, client *graphql.Client, ref string) (*reso
 		return &data.Viewer, nil
 	}
 	if uuidRe.MatchString(ref) {
-		raw, err := queryExec(ctx, client, `query LookupUser($id: String!) { user(id: $id) { id name displayName isAssignable } }`, map[string]any{"id": ref})
+		raw, err := queryExec(ctx, client, `query LookupUser($id: String!) { user(id: $id) { id name displayName email app isAssignable } }`, map[string]any{"id": ref})
 		if err != nil {
 			return nil, err
 		}
@@ -265,7 +266,7 @@ func resolveUser(ctx context.Context, client *graphql.Client, ref string) (*reso
 	users, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[resolvedUser], error) {
 		raw, err := queryExec(ctx, client, `query UsersPage($after: String) {
   users(first: 100, after: $after) {
-    nodes { id name displayName email isAssignable }
+    nodes { id name displayName email app isAssignable }
     pageInfo { hasNextPage endCursor }
   }
 }`, map[string]any{"after": after})
@@ -337,6 +338,109 @@ func resolveAssigneeID(ctx context.Context, client *graphql.Client, ref string) 
 		)
 	}
 	return u.ID, nil
+}
+
+// resolveDelegateID resolves a Linear Agent user (`app: true`) by UUID, email,
+// displayName, or name. Name matching restricts candidates to `app: true` first
+// so agent names never collide with human workspace members; passing a non-app
+// user UUID or human-only name fails with ValidationError before any write.
+func resolveDelegateID(ctx context.Context, client *graphql.Client, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", clierr.Validation("`--delegate` cannot be empty.", "Provide an agent UUID, displayName, name, or email.")
+	}
+	notAgentErr := func(u *resolvedUser) error {
+		label := u.Name
+		if label == "" {
+			label = u.DisplayName
+		}
+		if label == "" {
+			label = ref
+		}
+		return clierr.Validation(
+			fmt.Sprintf("User %q is not a delegatable agent (`app: true`).", label),
+			"Choose an agent user (`app: true`) from `linear user list --json`.",
+		)
+	}
+	if strings.EqualFold(ref, "self") || strings.EqualFold(ref, "me") {
+		u, err := resolveUser(ctx, client, ref)
+		if err != nil {
+			return "", err
+		}
+		if !u.App {
+			return "", notAgentErr(u)
+		}
+		return u.ID, nil
+	}
+	if uuidRe.MatchString(ref) {
+		u, err := resolveUser(ctx, client, ref)
+		if err != nil {
+			return "", err
+		}
+		if !u.App {
+			return "", notAgentErr(u)
+		}
+		return u.ID, nil
+	}
+	users, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, _ int) (Connection[resolvedUser], error) {
+		raw, err := queryExec(ctx, client, `query UsersPage($after: String) {
+  users(first: 100, after: $after) {
+    nodes { id name displayName email app isAssignable }
+    pageInfo { hasNextPage endCursor }
+  }
+}`, map[string]any{"after": after})
+		if err != nil {
+			return Connection[resolvedUser]{}, err
+		}
+		var data struct {
+			Users Connection[resolvedUser] `json:"users"`
+		}
+		if err := raw.DecodeData(&data); err != nil {
+			return Connection[resolvedUser]{}, clierr.Wrap(clierr.GraphQLError, "Invalid users response.", "", err)
+		}
+		return data.Users, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	matchUsers := func(pool []resolvedUser) []resolvedUser {
+		var emailMatches, displayMatches, nameMatches []resolvedUser
+		for _, u := range pool {
+			if strings.EqualFold(u.Email, ref) {
+				emailMatches = append(emailMatches, u)
+			} else if strings.EqualFold(u.DisplayName, ref) {
+				displayMatches = append(displayMatches, u)
+			} else if strings.EqualFold(u.Name, ref) {
+				nameMatches = append(nameMatches, u)
+			}
+		}
+		if len(emailMatches) > 0 {
+			return emailMatches
+		}
+		if len(displayMatches) > 0 {
+			return displayMatches
+		}
+		return nameMatches
+	}
+	var appUsers, humanUsers []resolvedUser
+	for _, u := range users {
+		if u.App {
+			appUsers = append(appUsers, u)
+		} else {
+			humanUsers = append(humanUsers, u)
+		}
+	}
+	matches := matchUsers(appUsers)
+	if len(matches) == 1 {
+		return matches[0].ID, nil
+	}
+	if len(matches) > 1 {
+		return "", clierr.New(clierr.AmbiguousError, fmt.Sprintf("Multiple agent users matched %q.", ref), "Pass the agent's UUID.")
+	}
+	if hm := matchUsers(humanUsers); len(hm) > 0 {
+		return "", notAgentErr(&hm[0])
+	}
+	return "", clierr.NotFound(fmt.Sprintf("Agent user %q not found.", ref), "")
 }
 
 func resolveProjectID(ctx context.Context, client *graphql.Client, ref string) (string, error) {

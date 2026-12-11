@@ -1,0 +1,174 @@
+Issue delegate lifecycle: human UUID rejection, human vs app:true name disambiguation, create/get/list/search with delegate, protected update/clear with --expect and --expect-field, multi-ID --jsonl batch update, and history transitions.
+-- seed.json --
+{
+  "User": [
+    {
+      "id": "0b000000-0000-4000-8000-000000000010",
+      "name": "Amp",
+      "displayName": "amp",
+      "email": "amp-human@example.com",
+      "app": false,
+      "isAssignable": true
+    },
+    {
+      "id": "0b000000-0000-4000-8000-000000000011",
+      "name": "Amp",
+      "displayName": "amp",
+      "email": "amp-bot@example.com",
+      "app": true,
+      "isAssignable": true
+    }
+  ],
+  "Issue": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "identifier": "ENG-1",
+      "number": 1,
+      "title": "Existing issue"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "identifier": "ENG-2",
+      "number": 2,
+      "title": "Second issue"
+    }
+  ],
+  "IssueHistory": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "issue": "10000000-0000-4000-8000-000000000001",
+      "actor": "0b000000-0000-4000-8000-000000000001",
+      "fromDelegate": null,
+      "toDelegate": "0b000000-0000-4000-8000-000000000011"
+    }
+  ]
+}
+-- run --
+linear issue create --team ENG --title "Bad" --delegate 0b000000-0000-4000-8000-000000000010 --json
+-- exit --
+2
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ValidationError", "message": "{{*}}", "suggestion": "{{*}}"}}
+-- stderr --
+{{*}}
+-- mutations.json --
+{}
+-- run --
+linear issue create --team ENG --title "Delegated on create" --delegate Amp --json
+-- stdout.json --
+{"ok": true, "effect": "applied", "data": {"identifier": "ENG-3", "...": true}}
+-- run --
+linear issue get ENG-3 --json
+-- stdout.json --
+{
+  "data": {
+    "identifier": "ENG-3",
+    "delegate": {
+      "id": "0b000000-0000-4000-8000-000000000011",
+      "name": "Amp",
+      "displayName": "amp",
+      "email": "amp-bot@example.com",
+      "app": true
+    },
+    "...": true
+  },
+  "meta": {"...": true}
+}
+-- run --
+linear issue list --team ENG --delegate Amp --json
+-- stdout.json --
+{
+  "nodes": [
+    {"identifier": "ENG-3", "delegate": {"id": "0b000000-0000-4000-8000-000000000011", "app": true, "...": true}, "...": true}
+  ],
+  "pageInfo": {"...": true},
+  "meta": {"...": true}
+}
+-- run --
+linear issue search "Delegated" --json
+-- stdout.json --
+{
+  "nodes": [
+    {"identifier": "ENG-3", "delegate": {"id": "0b000000-0000-4000-8000-000000000011", "app": true, "...": true}, "...": true}
+  ],
+  "pageInfo": {"...": true},
+  "meta": {"...": true}
+}
+-- run --
+linear issue get ENG-1 --json > eng1_base.json
+-- file-after.json eng1_base.json --
+{"data": {"identifier": "ENG-1", "delegate": null, "...": true}, "meta": {"...": true}}
+-- run --
+linear issue update ENG-1 --delegate Amp --expect delegate= --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"identifier": "ENG-1", "...": true},
+  "changes": [{"field": "delegate", "verdict": "write"}],
+  "verification": {"status": "verified"}
+}
+-- run --
+linear issue update ENG-1 --title "Stale" --base-file eng1_base.json --expect-field delegate --json
+-- exit --
+6
+-- stdout.json --
+{"ok": false, "effect": "none", "error": {"code": "ConflictError", "message": "{{*}}", "suggestion": "{{*}}", "details": {"fields": ["delegate"]}}}
+-- stderr --
+{{*}}
+-- mutations.json --
+{}
+-- run --
+linear issue update ENG-1 --clear-delegate --expect delegate=0b000000-0000-4000-8000-000000000011 --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "applied",
+  "data": {"identifier": "ENG-1", "...": true},
+  "changes": [{"field": "delegate", "verdict": "write"}],
+  "verification": {"status": "verified"}
+}
+-- run --
+linear issue update ENG-1 --clear-delegate --json
+-- stdout.json --
+{
+  "ok": true,
+  "effect": "none",
+  "data": {"identifier": "ENG-1", "...": true},
+  "changes": [{"field": "delegate", "verdict": "unchanged"}]
+}
+-- run --
+linear issue update ENG-1 ENG-2 --delegate Amp --jsonl
+-- stdout.jsonl --
+[
+  {"id": "ENG-1", "status": "completed", "effect": "applied", "data": {"identifier": "ENG-1", "...": true}},
+  {"id": "ENG-2", "status": "completed", "effect": "applied", "data": {"identifier": "ENG-2", "...": true}}
+]
+-- run --
+linear issue get ENG-1 --include history --json
+-- stdout.json --
+{
+  "data": {
+    "identifier": "ENG-1",
+    "history": {
+      "nodes": [
+        {
+          "fromDelegate": null,
+          "toDelegate": {"id": "0b000000-0000-4000-8000-000000000011", "name": "Amp", "displayName": "amp"},
+          "...": true
+        }
+      ],
+      "pageInfo": {"...": true}
+    },
+    "...": true
+  },
+  "meta": {"...": true}
+}
+-- state.json --
+{
+  "Issue": [
+    {"identifier": "ENG-1", "delegate": "0b000000-0000-4000-8000-000000000011"},
+    {"identifier": "ENG-2", "delegate": "0b000000-0000-4000-8000-000000000011"},
+    {"identifier": "ENG-3", "delegate": "0b000000-0000-4000-8000-000000000011"}
+  ]
+}

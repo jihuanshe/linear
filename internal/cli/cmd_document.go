@@ -253,25 +253,15 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 			{"Updated", s.SanitizeLine(view.UpdatedAt)},
 		}
 		s.RenderCard(w, view.Title, view.URL, fields, view.Content)
-		renderIncludedSections(s, w, docObj, inc, []includedSection{
-			{
-				key: "comments", connField: "comments", title: "Comments",
-				headers: []string{"ID", "AUTHOR", "STATE", "CREATED", "BODY"}, maxWidths: []int{36, 16, 10, 24, 60},
-				row: func(st ui.Style, m map[string]any) []string {
-					n := viewOf[linearNode](m)
-					author := n.User.DisplayName
-					if author == "" {
-						author = commentAuthorName(n)
-					}
-					// Any non-null resolvedAt counts, so this stays a raw read.
-					state := "open"
-					if m["resolvedAt"] != nil {
-						state = "resolved"
-					}
-					return []string{st.SanitizeLine(n.ID), st.SanitizeLine(author), state, st.SanitizeLine(n.CreatedAt), st.SanitizeLine(n.Body)}
-				},
-			},
-		})
+		if inc["comments"] {
+			renderCommentThreads(s, w, docObj, func(n linearNode) string {
+				if n.User.DisplayName != "" {
+					return n.User.DisplayName
+				}
+				return commentAuthorName(n)
+			})
+		}
+		s.RenderFooter(w, "document", view.URL)
 	})
 }
 

@@ -177,6 +177,7 @@ const issueCreate: RootField = ({ input }, ctx) => {
     subscribers: [ctx.store.viewer().id],
     creator: ctx.store.viewer().id,
     assignee: null,
+    delegate: null,
     parent: null,
     project: null,
     projectMilestone: null,

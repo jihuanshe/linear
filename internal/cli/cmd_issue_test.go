@@ -1371,3 +1371,420 @@ func TestIssueGetTextDisplaysEstimate(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueDelegateReadFilterCreateUpdateAndValidation(t *testing.T) {
+	const (
+		humanUUID = "11111111-1111-4111-8111-111111111111"
+		agentUUID = "22222222-2222-4222-8222-222222222222"
+		otherUUID = "33333333-3333-4333-8333-333333333333"
+		issue2ID  = "00000000-0000-4000-8000-000000000099"
+	)
+
+	var (
+		mu              sync.Mutex
+		delegates       = map[string]*string{testIssueUUID: nil, issue2ID: nil}
+		createdDelegate any
+		lastListFilter  map[string]any
+		mutationCount   atomic.Int32
+	)
+	agentVal := agentUUID
+
+	issueJSON := func(id, ident string, del *string) string {
+		delJSON := "null"
+		if del != nil && *del == agentUUID {
+			delJSON = `{"id":"` + agentUUID + `","name":"Amp","displayName":"amp","email":"amp@example.com","app":true}`
+		}
+		return `{"id":"` + id + `","identifier":"` + ident + `","title":"Delegate test","priority":2,"priorityLabel":"High","url":"https://linear.app/kadoraba/issue/` + ident + `","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","team":{"id":"t1","key":"ENG","name":"Eng"},"state":{"id":"s1","name":"Todo","type":"unstarted"},"assignee":{"id":"` + humanUUID + `","name":"Alex","displayName":"alex","email":"alex@example.com"},"delegate":` + delJSON + `,"creator":{"id":"` + humanUUID + `","name":"Alex","displayName":"alex"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}`
+	}
+
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.Contains(req.Query, "LookupTeam"):
+			_, _ = w.Write([]byte(`{"data":{"team":{"id":"t1","key":"ENG"}}}`))
+		case strings.Contains(req.Query, "LookupUser"):
+			id, _ := req.Variables["id"].(string)
+			switch id {
+			case humanUUID:
+				_, _ = w.Write([]byte(`{"data":{"user":{"id":"` + humanUUID + `","name":"Amp","displayName":"amp","email":"human@example.com","app":false,"isAssignable":true}}}`))
+			case agentUUID:
+				_, _ = w.Write([]byte(`{"data":{"user":{"id":"` + agentUUID + `","name":"Amp","displayName":"amp","email":"amp@example.com","app":true,"isAssignable":true}}}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":{"user":null}}`))
+			}
+		case strings.Contains(req.Query, "UsersPage"):
+			// Human "Amp" appears BEFORE agent "Amp"; delegate resolver must pick app:true.
+			_, _ = w.Write([]byte(`{"data":{"users":{"nodes":[` +
+				`{"id":"` + humanUUID + `","name":"Amp","displayName":"amp","email":"human@example.com","app":false,"isAssignable":true},` +
+				`{"id":"` + otherUUID + `","name":"OnlyHuman","displayName":"onlyhuman","email":"only@example.com","app":false,"isAssignable":true},` +
+				`{"id":"` + agentUUID + `","name":"Amp","displayName":"amp","email":"amp@example.com","app":true,"isAssignable":true}` +
+				`],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "CreateIssue"):
+			mutationCount.Add(1)
+			inp, _ := req.Variables["input"].(map[string]any)
+			createdDelegate = inp["delegateId"]
+			_, _ = w.Write([]byte(`{"data":{"issueCreate":{"success":true,"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"Created","priority":0,"url":"https://linear.app/kadoraba/issue/ENG-1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}}}`))
+		case strings.Contains(req.Query, "UpdateIssue"):
+			mutationCount.Add(1)
+			id, _ := req.Variables["id"].(string)
+			inp, _ := req.Variables["input"].(map[string]any)
+			if raw, ok := inp["delegateId"]; ok {
+				if raw == nil {
+					delegates[id] = nil
+				} else if s, ok := raw.(string); ok {
+					cp := s
+					delegates[id] = &cp
+				}
+			}
+			ident := "ENG-1"
+			if id == issue2ID {
+				ident = "ENG-2"
+			}
+			_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + id + `","identifier":"` + ident + `","title":"Delegate test","priority":2,"updatedAt":"2026-01-03T00:00:00Z"}}}}`))
+		case strings.Contains(req.Query, "ListIssues"):
+			lastListFilter, _ = req.Variables["filter"].(map[string]any)
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issues":{"nodes":[` + issueJSON(testIssueUUID, "ENG-1", delegates[testIssueUUID]) + `}],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "SearchIssues"):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"searchIssues":{"nodes":[` + issueJSON(testIssueUUID, "ENG-1", delegates[testIssueUUID]) + `}],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}}}}`))
+		case strings.Contains(req.Query, "GetIssue"):
+			ref, _ := req.Variables["id"].(string)
+			id, ident := testIssueUUID, "ENG-1"
+			if ref == "ENG-2" || ref == issue2ID {
+				id, ident = issue2ID, "ENG-2"
+			}
+			extra := ""
+			if strings.Contains(req.Query, "fromDelegate") {
+				extra = `,"history":{"nodes":[` +
+					`{"id":"h1","createdAt":"2026-01-01T01:00:00Z","actor":{"id":"` + humanUUID + `","name":"Alex","displayName":"alex","email":"alex@example.com"},"fromDelegate":null,"toDelegate":{"id":"` + agentUUID + `","name":"Amp","displayName":"Amp"}},` +
+					`{"id":"h2","createdAt":"2026-01-01T02:00:00Z","actor":{"id":"` + humanUUID + `","name":"Alex","displayName":"alex","email":"alex@example.com"},"fromDelegate":{"id":"` + agentUUID + `","name":"Amp","displayName":"Amp"},"toDelegate":null}` +
+					`],"pageInfo":{"hasNextPage":false,"endCursor":null}}`
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":` + issueJSON(id, ident, delegates[id]) + extra + `}}}`))
+		default:
+			t.Fatalf("unexpected query: %s", req.Query)
+		}
+	})
+
+	// 1. Mutex and empty-flag validation fail with exit 2 before any mutation.
+	if rc, _, _ := runCLI("", "issue", "update", "ENG-1", "--delegate", "Amp", "--clear-delegate", "--json"); rc != 2 {
+		t.Fatalf("expected mutex exit 2, got %d", rc)
+	}
+	if rc, _, _ := runCLI("", "issue", "create", "--team", "ENG", "--title", "T", "--delegate", "  ", "--json"); rc != 2 {
+		t.Fatalf("expected empty delegate exit 2, got %d", rc)
+	}
+	if rc, _, _ := runCLI("", "issue", "list", "--id", "ENG-1", "--delegate", "Amp", "--json"); rc != 2 {
+		t.Fatalf("expected batch+delegate exit 2, got %d", rc)
+	}
+
+	// 2. Human UUID and human-only name rejected with ValidationError (exit 2) before mutation.
+	if rc, out, _ := runCLI("", "issue", "create", "--team", "ENG", "--title", "T", "--delegate", humanUUID, "--json"); rc != 2 || !strings.Contains(out, `"code":"ValidationError"`) {
+		t.Fatalf("expected human UUID rejected with exit 2, got rc=%d out=%s", rc, out)
+	}
+	if rc, out, _ := runCLI("", "issue", "create", "--team", "ENG", "--title", "T", "--delegate", "OnlyHuman", "--json"); rc != 2 || !strings.Contains(out, `"code":"ValidationError"`) {
+		t.Fatalf("expected human-only name rejected with exit 2, got rc=%d out=%s", rc, out)
+	}
+	if mutationCount.Load() != 0 {
+		t.Fatalf("expected 0 mutations after validation errors, got %d", mutationCount.Load())
+	}
+
+	// 3. Name collision between human "Amp" and app "Amp" resolves to app UUID.
+	rc, out, errOut := runCLI("", "issue", "create", "--team", "ENG", "--title", "T", "--delegate", "Amp", "--json")
+	if rc != 0 || createdDelegate != agentUUID {
+		t.Fatalf("issue create --delegate Amp failed: rc=%d delegateId=%v out=%s err=%s", rc, createdDelegate, out, errOut)
+	}
+
+	// 4. issue update --delegate Amp with --expect delegate= succeeds and updates state.
+	rc, out, errOut = runCLI("", "issue", "update", "ENG-1", "--delegate", "Amp", "--expect", "delegate=", "--json")
+	if rc != 0 || !strings.Contains(out, `"field":"delegate"`) || !strings.Contains(out, `"verdict":"write"`) {
+		t.Fatalf("issue update --delegate failed: rc=%d out=%s err=%s", rc, out, errOut)
+	}
+
+	// 5. issue get text displays Delegate row; history displays delegate transitions.
+	rc, out, errOut = runCLI("", "issue", "get", "ENG-1", "--include", "history")
+	if rc != 0 {
+		t.Fatalf("issue get --include history failed: rc=%d err=%s", rc, errOut)
+	}
+	for _, want := range []string{"Delegate:", "Amp", "delegate -> Amp", "delegate removed: Amp"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in issue get text output:\n%s", want, out)
+		}
+	}
+
+	// 6. issue list --delegate Amp filters by app UUID and issue search includes delegate in JSON.
+	rc, out, errOut = runCLI("", "issue", "list", "--delegate", "Amp", "--json")
+	if rc != 0 || !strings.Contains(out, `"app":true`) {
+		t.Fatalf("issue list --delegate failed: rc=%d out=%s err=%s", rc, out, errOut)
+	}
+	delFilter, _ := lastListFilter["delegate"].(map[string]any)
+	delIDFilter, _ := delFilter["id"].(map[string]any)
+	if delIDFilter["eq"] != agentUUID {
+		t.Fatalf("expected filter.delegate.id.eq=%s, got %#v", agentUUID, lastListFilter)
+	}
+	rc, out, errOut = runCLI("", "issue", "search", "Delegate", "--json")
+	if rc != 0 || !strings.Contains(out, `"delegate":{"app":true`) && !strings.Contains(out, `"delegate":{"id":"`+agentUUID) {
+		t.Fatalf("issue search missing delegate: rc=%d out=%s err=%s", rc, out, errOut)
+	}
+
+	// 7. --expect delegate= conflicts (exit 6) when already delegated; --expect-field delegate detects drift.
+	rc, out, _ = runCLI("", "issue", "update", "ENG-1", "--clear-delegate", "--expect", "delegate=", "--json")
+	if rc != 6 || !strings.Contains(out, `"code":"ConflictError"`) {
+		t.Fatalf("expected ConflictError exit 6 for stale --expect delegate=, got rc=%d out=%s", rc, out)
+	}
+	basePath := filepath.Join(t.TempDir(), "base.json")
+	rc, baseJSON, errOut := runCLI("", "issue", "get", "ENG-1", "--json")
+	if rc != 0 {
+		t.Fatalf("base get failed: rc=%d err=%s", rc, errOut)
+	}
+	if err := os.WriteFile(basePath, []byte(baseJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	delegates[testIssueUUID] = nil
+	mu.Unlock()
+	rc, out, _ = runCLI("", "issue", "update", "ENG-1", "--title", "New", "--base-file", basePath, "--expect-field", "delegate", "--json")
+	if rc != 6 || !strings.Contains(out, `"code":"ConflictError"`) {
+		t.Fatalf("expected ConflictError exit 6 for drifted --expect-field delegate, got rc=%d out=%s", rc, out)
+	}
+
+	// 8. Clear delegate when already nil is a no-op (effect: none); set then clear applies cleanly.
+	beforeMuts := mutationCount.Load()
+	rc, out, errOut = runCLI("", "issue", "update", "ENG-1", "--clear-delegate", "--json")
+	if rc != 0 || !strings.Contains(out, `"effect":"none"`) || mutationCount.Load() != beforeMuts {
+		t.Fatalf("expected no-op clear-delegate, got rc=%d muts=%d->%d out=%s err=%s", rc, beforeMuts, mutationCount.Load(), out, errOut)
+	}
+	mu.Lock()
+	delegates[testIssueUUID] = &agentVal
+	mu.Unlock()
+	rc, out, errOut = runCLI("", "issue", "update", "ENG-1", "--clear-delegate", "--expect", "delegate="+agentUUID, "--json")
+	if rc != 0 || !strings.Contains(out, `"effect":"applied"`) {
+		t.Fatalf("expected clear-delegate applied, got rc=%d out=%s err=%s", rc, out, errOut)
+	}
+
+	// 9. Multi-ID batch update accepts --delegate with --jsonl.
+	rc, out, errOut = runCLI("", "issue", "update", "ENG-1", "ENG-2", "--delegate", "Amp", "--jsonl")
+	if rc != 0 {
+		t.Fatalf("multi-ID --delegate failed: rc=%d out=%s err=%s", rc, out, errOut)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"status":"completed"`) || !strings.Contains(lines[1], `"status":"completed"`) {
+		t.Fatalf("unexpected multi-ID output:\n%s", out)
+	}
+}
+
+func TestDetailTextViewEnhancements(t *testing.T) {
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+		switch {
+		case strings.Contains(req.Query, "GetIssue("):
+			extra := ""
+			if strings.Contains(req.Query, "comments(") {
+				extra += `,"comments":{"nodes":[` +
+					`{"id":"c-reply","body":"Reply line 1\nReply line 2","quotedText":null,"createdAt":"2026-01-01T02:00:00Z","updatedAt":"2026-01-01T02:00:00Z","editedAt":null,"resolvedAt":null,"url":"","parent":{"id":"c-root-1"},"user":null,"externalUser":{"id":"e1","name":"Jane","displayName":"Jane (Slack)","email":"jane@example.com"},"botActor":null,"resolvingUser":null,"resolvingComment":null},` +
+					`{"id":"c-root-2","body":"Later root\nwith \u001b[31mred\u001b[0m text","quotedText":"Quoted line 1\nQuoted \u001b[32mline 2","createdAt":"2026-01-01T03:00:00Z","updatedAt":"2026-01-01T03:00:00Z","editedAt":null,"resolvedAt":"2026-01-01T04:00:00Z","url":"","parent":null,"user":null,"externalUser":null,"botActor":{"id":"b1","name":"Amp","type":"oauthClient","subType":"amp","userDisplayName":null},"resolvingUser":null,"resolvingComment":null},` +
+					`{"id":"c-root-1","body":"Earlier root line 1\nEarlier root line 2","quotedText":"Anchor snippet","createdAt":"2026-01-01T01:00:00Z","updatedAt":"2026-01-01T01:00:00Z","editedAt":null,"resolvedAt":null,"url":"","parent":null,"user":{"id":"u1","name":"Alice","displayName":"alice","email":"alice@example.com"},"externalUser":null,"botActor":null,"resolvingUser":null,"resolvingComment":null}` +
+					`],"pageInfo":{"hasNextPage":false,"endCursor":null}}`
+			}
+			if strings.Contains(req.Query, "inverseRelations(") {
+				extra += `,"relations":{"nodes":[` +
+					`{"id":"r1","type":"blocks","relatedIssue":{"id":"i20","identifier":"ENG-20","title":"Open downstream","state":{"id":"s1","name":"Todo","type":"unstarted"}}},` +
+					`{"id":"r2","type":"blocks","relatedIssue":{"id":"i21","identifier":"ENG-21","title":"Done downstream","state":{"id":"s2","name":"Done","type":"completed"}}},` +
+					`{"id":"r3","type":"related","relatedIssue":{"id":"i22","identifier":"ENG-22","title":"Just related","state":{"id":"s1","name":"Todo","type":"unstarted"}}}` +
+					`],"pageInfo":{"hasNextPage":false,"endCursor":null}},` +
+					`"inverseRelations":{"nodes":[` +
+					`{"id":"ir1","type":"blocks","issue":{"id":"i10","identifier":"ENG-10","title":"Active blocker","state":{"id":"s3","name":"In \u001b[31mProgress","type":"started"}}},` +
+					`{"id":"ir2","type":"blocks","issue":{"id":"i11","identifier":"ENG-11","title":"Canceled blocker","state":{"id":"s4","name":"Canceled","type":"canceled"}}},` +
+					`{"id":"ir3","type":"blocks","issue":{"id":"i12","identifier":"ENG-12","title":"Duplicate blocker","state":{"id":"s5","name":"Duplicate","type":"duplicate"}}}` +
+					`],"pageInfo":{"hasNextPage":false,"endCursor":null}}`
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","title":"Detail view","description":"Body text","priority":2,"priorityLabel":"High","url":"https://linear.app/kadoraba/issue/ENG-1/detail-view","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-05T00:00:00Z","team":{"id":"t1","key":"ENG","name":"Eng"},"state":{"id":"s1","name":"Todo","type":"unstarted"},"assignee":{"id":"u1","name":"Alice","displayName":"alice","email":"alice@example.com"},"creator":{"id":"u2","name":"Bob","displayName":"bob"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}` + extra + `}}}`))
+		case strings.Contains(req.Query, "GetDocument("):
+			extra := ""
+			if strings.Contains(req.Query, "comments(") {
+				extra = `,"comments":{"nodes":[` +
+					`{"id":"dc-reply","body":"Doc reply body","quotedText":null,"archivedAt":null,"resolvedAt":null,"createdAt":"2026-01-02T01:00:00Z","updatedAt":"2026-01-02T01:00:00Z","user":null,"externalUser":null,"botActor":{"id":"b1","name":"Amp","type":"oauthClient","subType":"amp","userDisplayName":null},"parent":{"id":"dc-root"}},` +
+					`{"id":"dc-root","body":"Doc root line 1\nDoc root line 2","quotedText":"Anchored doc text","archivedAt":null,"resolvedAt":"2026-01-02T02:00:00Z","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","user":{"id":"u1","name":"Jane Doe","displayName":"jane-docs"},"externalUser":null,"botActor":null,"parent":null}` +
+					`],"pageInfo":{"hasNextPage":false,"endCursor":null}}`
+			}
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"document":{"id":"d1","slugId":"doc1","title":"Spec Doc","content":"Doc body","url":"https://linear.app/kadoraba/document/spec-doc-doc1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"` + extra + `}}}`))
+		case strings.Contains(req.Query, "GetProject("):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"project":{"id":"p1","slugId":"proj1","name":"Alpha","description":"Short","content":"Long","url":"https://linear.app/kadoraba/project/alpha-proj1","status":{"id":"ps1","name":"Planned","type":"planned"},"lead":{"id":"u1","name":"Alice","displayName":"alice"}}}}`))
+		case strings.Contains(req.Query, "GetInitiative("):
+			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"initiative":{"id":"in1","slugId":"init1","name":"Q1","description":"Short","content":"Long","status":"Active","url":"https://linear.app/kadoraba/initiative/q1-init1","owner":{"id":"u1","name":"Alice","displayName":"alice"}}}}`))
+		default:
+			t.Fatalf("unexpected query: %s", req.Query)
+		}
+	})
+
+	runWithMode := func(tty bool, noColor string, args ...string) (int, string, string) {
+		t.Helper()
+		t.Setenv("TERM", "xterm-256color")
+		t.Setenv("NO_COLOR", noColor)
+		var out, errBuf bytes.Buffer
+		rc := Run(args, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, tty)
+		return rc, out.String(), errBuf.String()
+	}
+
+	// 1. Default `issue get` (pipe): shows Creator/Created/Updated, omits Blocked by/Blocks and footer.
+	rc, out, errOut := runWithMode(false, "", "issue", "get", "ENG-1")
+	if rc != 0 {
+		t.Fatalf("default issue get failed: rc=%d err=%s", rc, errOut)
+	}
+	for _, want := range []string{"Creator:", "Bob", "Created:", "2026-01-01T00:00:00Z", "Updated:", "2026-01-05T00:00:00Z"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in default issue get:\n%s", want, out)
+		}
+	}
+	for _, forbid := range []string{"Blocked by:", "Blocks:", "View this issue on Linear:", "\x1b"} {
+		if strings.Contains(out, forbid) {
+			t.Fatalf("did not expect %q in piped default issue get:\n%s", forbid, out)
+		}
+	}
+
+	// 2. `issue get --include comments,relations` in pipe / NO_COLOR TTY / styled TTY.
+	// 2a. Non-TTY pipe: threaded order, indented reply, quotedText, multiline body, [resolved], open blockers only, no footer, no added escapes.
+	rc, pipeOut, errOut := runWithMode(false, "", "issue", "get", "ENG-1", "--include", "comments,relations")
+	if rc != 0 {
+		t.Fatalf("pipe issue get failed: rc=%d err=%s", rc, errOut)
+	}
+	for _, want := range []string{
+		"Blocked by:", "ENG-10",
+		"Blocks:", "ENG-20 (Todo)",
+		"Comments (3)",
+		"Alice · 2026-01-01T01:00:00Z  (c-root-1)",
+		"  > Anchor snippet",
+		"  Earlier root line 1",
+		"  Earlier root line 2",
+		"  Jane (Slack) · 2026-01-01T02:00:00Z  (c-reply)",
+		"    Reply line 1",
+		"    Reply line 2",
+		"Amp · 2026-01-01T03:00:00Z  [resolved]  (c-root-2)",
+		"  > Quoted line 1",
+	} {
+		if !strings.Contains(pipeOut, want) {
+			t.Fatalf("pipe issue get missing %q:\n%s", want, pipeOut)
+		}
+	}
+	if strings.Index(pipeOut, "c-root-1") > strings.Index(pipeOut, "c-reply") ||
+		strings.Index(pipeOut, "c-reply") > strings.Index(pipeOut, "c-root-2") {
+		t.Fatalf("expected chronological thread order (c-root-1 -> c-reply -> c-root-2):\n%s", pipeOut)
+	}
+	if strings.Index(pipeOut, "> Anchor snippet") > strings.Index(pipeOut, "Earlier root line 1") {
+		t.Fatalf("expected quotedText above comment body:\n%s", pipeOut)
+	}
+	for _, closed := range []string{"ENG-11 (Canceled)", "ENG-12 (Duplicate)", "ENG-21 (Done)", "ENG-22 (Todo)"} {
+		if strings.Contains(pipeOut, closed) {
+			t.Fatalf("closed/non-blocking relation %q should not appear in blocking summary:\n%s", closed, pipeOut)
+		}
+	}
+	if strings.Contains(pipeOut, "View this issue on Linear:") {
+		t.Fatalf("pipe output must not include TTY footer:\n%s", pipeOut)
+	}
+
+	// 2b. NO_COLOR=1 TTY: includes plain footer, strips injected ESC sequences, emits zero ANSI/OSC-8.
+	rc, noColorOut, errOut := runWithMode(true, "1", "issue", "get", "ENG-1", "--include", "comments,relations")
+	if rc != 0 {
+		t.Fatalf("NO_COLOR TTY issue get failed: rc=%d err=%s", rc, errOut)
+	}
+	if !strings.Contains(noColorOut, "View this issue on Linear: https://linear.app/kadoraba/issue/ENG-1/detail-view") {
+		t.Fatalf("expected plain footer under NO_COLOR=1 TTY:\n%s", noColorOut)
+	}
+	if strings.ContainsAny(noColorOut, "\x1b\u009b") {
+		t.Fatalf("expected zero escape sequences under NO_COLOR=1 TTY:\n%q", noColorOut)
+	}
+	if !strings.Contains(noColorOut, "\uFFFD[31m") {
+		t.Fatalf("expected injected ESC control char replaced with U+FFFD under NO_COLOR=1 TTY:\n%q", noColorOut)
+	}
+
+	// 2c. Styled TTY: includes OSC-8 footer and strips injected ESC from remote content.
+	rc, ttyOut, errOut := runWithMode(true, "", "issue", "get", "ENG-1", "--include", "comments,relations")
+	if rc != 0 {
+		t.Fatalf("styled TTY issue get failed: rc=%d err=%s", rc, errOut)
+	}
+	if !strings.Contains(ttyOut, "View this issue on Linear:") || !strings.Contains(ttyOut, "\x1b]8;;https://linear.app/kadoraba/issue/ENG-1/detail-view") {
+		t.Fatalf("expected OSC-8 footer under styled TTY:\n%q", ttyOut)
+	}
+	if strings.Contains(ttyOut, "with \x1b[31mred") || strings.Contains(ttyOut, "Quoted \x1b[32mline 2") || strings.Contains(ttyOut, "In \x1b[31mProgress") {
+		t.Fatalf("injected ESC sequences leaked into styled TTY output:\n%q", ttyOut)
+	}
+
+	// 3. `document get --include comments` threaded comments + quotedText + [resolved] + footer across modes.
+	rc, docPipe, errOut := runWithMode(false, "", "document", "get", "d1", "--include", "comments")
+	if rc != 0 {
+		t.Fatalf("document get pipe failed: rc=%d err=%s", rc, errOut)
+	}
+	for _, want := range []string{
+		"Comments (2)",
+		"jane-docs · 2026-01-02T00:00:00Z  [resolved]  (dc-root)",
+		"  > Anchored doc text",
+		"  Doc root line 1",
+		"  Doc root line 2",
+		"  Amp · 2026-01-02T01:00:00Z  (dc-reply)",
+		"    Doc reply body",
+	} {
+		if !strings.Contains(docPipe, want) {
+			t.Fatalf("document get missing %q:\n%s", want, docPipe)
+		}
+	}
+	if strings.Contains(docPipe, "View this document on Linear:") {
+		t.Fatalf("piped document get must not include footer:\n%s", docPipe)
+	}
+
+	// 4. Footer matrix for project, document, initiative across styled TTY, NO_COLOR TTY, pipe.
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"project", "get", "p1"}, "View this project on Linear: https://linear.app/kadoraba/project/alpha-proj1"},
+		{[]string{"document", "get", "d1"}, "View this document on Linear: https://linear.app/kadoraba/document/spec-doc-doc1"},
+		{[]string{"initiative", "get", "in1"}, "View this initiative on Linear: https://linear.app/kadoraba/initiative/q1-init1"},
+	} {
+		rc, pOut, errOut := runWithMode(false, "", tc.args...)
+		if rc != 0 || strings.Contains(pOut, "View this ") || strings.Contains(pOut, "\x1b") {
+			t.Fatalf("pipe %v unexpected: rc=%d err=%s out=%q", tc.args, rc, errOut, pOut)
+		}
+		rc, ncOut, errOut := runWithMode(true, "1", tc.args...)
+		if rc != 0 || !strings.Contains(ncOut, tc.want) || strings.Contains(ncOut, "\x1b") {
+			t.Fatalf("NO_COLOR TTY %v unexpected: rc=%d err=%s out=%q", tc.args, rc, errOut, ncOut)
+		}
+		rc, sOut, errOut := runWithMode(true, "", tc.args...)
+		if rc != 0 || !strings.Contains(sOut, "View this ") || !strings.Contains(sOut, "\x1b]8;;") {
+			t.Fatalf("styled TTY %v unexpected: rc=%d err=%s out=%q", tc.args, rc, errOut, sOut)
+		}
+	}
+
+	// 5. Machine outputs (--json and --quiet) contain zero footer/escapes and preserve identical JSON values / quiet bytes.
+	for _, args := range [][]string{
+		{"issue", "get", "ENG-1", "--json"},
+		{"issue", "get", "ENG-1", "--quiet"},
+		{"document", "get", "d1", "--include", "comments", "--json"},
+		{"project", "get", "p1", "--json"},
+		{"initiative", "get", "in1", "--json"},
+	} {
+		rc1, outPipe, err1 := runWithMode(false, "", args...)
+		rc2, outTTY, err2 := runWithMode(true, "", args...)
+		if rc1 != 0 || rc2 != 0 {
+			t.Fatalf("%v failed: rc=(%d,%d) err=(%q,%q)", args, rc1, rc2, err1, err2)
+		}
+		if strings.Contains(outTTY, "View this ") || strings.Contains(outTTY, "\x1b") {
+			t.Fatalf("%v leaked footer/escape on TTY: %q", args, outTTY)
+		}
+		if slices.Contains(args, "--quiet") {
+			if outPipe != outTTY {
+				t.Fatalf("%v quiet output differed: pipe=%q tty=%q", args, outPipe, outTTY)
+			}
+			continue
+		}
+		var vPipe, vTTY any
+		if err := json.Unmarshal([]byte(outPipe), &vPipe); err != nil {
+			t.Fatalf("%v pipe invalid JSON: %v\n%s", args, err, outPipe)
+		}
+		if err := json.Unmarshal([]byte(outTTY), &vTTY); err != nil {
+			t.Fatalf("%v tty invalid JSON: %v\n%s", args, err, outTTY)
+		}
+		bPipe, _ := json.Marshal(vPipe)
+		bTTY, _ := json.Marshal(vTTY)
+		if string(bPipe) != string(bTTY) {
+			t.Fatalf("%v JSON semantic mismatch:\npipe=%s\ntty=%s", args, bPipe, bTTY)
+		}
+	}
+}

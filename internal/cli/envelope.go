@@ -63,6 +63,7 @@ type linearNode struct {
 	Description      string    `json:"description"`
 	Content          string    `json:"content"`
 	Body             string    `json:"body"`
+	QuotedText       string    `json:"quotedText"`
 	Color            string    `json:"color"`
 	Health           string    `json:"health"`
 	StartDate        string    `json:"startDate"`
@@ -79,6 +80,7 @@ type linearNode struct {
 	ExternalUser     linearRef `json:"externalUser"`
 	Actor            linearRef `json:"actor"`
 	BotActor         linearRef `json:"botActor"`
+	Parent           linearRef `json:"parent"`
 	Issue            linearRef `json:"issue"`
 	RelatedIssue     linearRef `json:"relatedIssue"`
 	Project          linearRef `json:"project"`
@@ -87,6 +89,8 @@ type linearNode struct {
 	FromState        linearRef `json:"fromState"`
 	ToState          linearRef `json:"toState"`
 	ToAssignee       linearRef `json:"toAssignee"`
+	FromDelegate     linearRef `json:"fromDelegate"`
+	ToDelegate       linearRef `json:"toDelegate"`
 	FromProject      linearRef `json:"fromProject"`
 	ToProject        linearRef `json:"toProject"`
 }
