@@ -113,7 +113,7 @@ func (c *TeamListCmd) Run(rt *Runtime) error {
 			if n.View.TriageEnabled {
 				triage = "yes"
 			}
-			rows = append(rows, []string{n.View.Key, n.View.Name, triage, n.View.DefaultIssueState.Name})
+			rows = append(rows, s.SanitizeRow(n.View.Key, n.View.Name, triage, n.View.DefaultIssueState.Name))
 		}
 		s.RenderTable(w, []string{"KEY", "NAME", "TRIAGE", "DEFAULT STATE"}, rows, []int{10, 32, 8, 18})
 	})
@@ -278,9 +278,9 @@ func (c *UserListCmd) Run(rt *Runtime) error {
 						teamNames = append(teamNames, t.Name)
 					}
 				}
-				rows = append(rows, []string{n.View.DisplayName, n.View.Name, n.View.Email, active, assignable, strings.Join(teamNames, ", "), n.View.LastSeen})
+				rows = append(rows, s.SanitizeRow(n.View.DisplayName, n.View.Name, n.View.Email, active, assignable, strings.Join(teamNames, ", "), n.View.LastSeen))
 			} else {
-				rows = append(rows, []string{n.View.DisplayName, n.View.Name, n.View.Email, active, assignable, n.View.LastSeen})
+				rows = append(rows, s.SanitizeRow(n.View.DisplayName, n.View.Name, n.View.Email, active, assignable, n.View.LastSeen))
 			}
 		}
 		if withTeams {
@@ -363,7 +363,7 @@ func (c *LabelListCmd) Run(rt *Runtime) error {
 			if scope == "" {
 				scope = "workspace"
 			}
-			rows = append(rows, []string{n.View.Name, scope, n.View.Color, n.View.Description})
+			rows = append(rows, s.SanitizeRow(n.View.Name, scope, n.View.Color, n.View.Description))
 		}
 		s.RenderTable(w, []string{"NAME", "SCOPE", "COLOR", "DESCRIPTION"}, rows, []int{26, 12, 10, 40})
 	})

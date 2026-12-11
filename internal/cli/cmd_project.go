@@ -134,7 +134,7 @@ func (c *ProjectListCmd) Run(rt *Runtime) error {
 			if lead == "" {
 				lead = n.Lead.Name
 			}
-			rows = append(rows, []string{n.SlugID, n.Name, st, lead, n.TargetDate})
+			rows = append(rows, []string{s.SanitizeLine(n.SlugID), s.SanitizeLine(n.Name), st, s.SanitizeLine(lead), s.SanitizeLine(n.TargetDate)})
 		}
 		s.RenderTable(w, []string{"SLUG", "NAME", "STATUS", "LEAD", "TARGET"}, rows, []int{14, 36, 18, 18, 12})
 	})
@@ -282,34 +282,34 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 	}
 	return emitSingleEntity(rt, proj, meta, pid, func(s ui.Style, w io.Writer) {
 		fields := [][2]string{
-			{"ID", pid},
-			{"Slug", view.SlugID},
+			{"ID", s.SanitizeLine(pid)},
+			{"Slug", s.SanitizeLine(view.SlugID)},
 			{"Status", s.StatusBadge(view.Status.Type, view.Status.Name)},
-			{"Lead", view.Lead.DisplayName},
-			{"Start", view.StartDate},
-			{"Target", view.TargetDate},
-			{"Summary", view.Description},
+			{"Lead", s.SanitizeLine(view.Lead.DisplayName)},
+			{"Start", s.SanitizeLine(view.StartDate)},
+			{"Target", s.SanitizeLine(view.TargetDate)},
+			{"Summary", s.SanitizeLine(view.Description)},
 		}
 		s.RenderCard(w, view.Name, view.URL, fields, view.Content)
 		renderIncludedSections(s, w, proj, inc, []includedSection{
 			{
 				key: "teams", connField: "teams", title: "Teams",
 				headers: []string{"KEY", "NAME", "ID"}, maxWidths: []int{10, 32, 38},
-				row: func(_ ui.Style, m map[string]any) []string {
+				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
-					return []string{n.Key, n.Name, n.ID}
+					return st.SanitizeRow(n.Key, n.Name, n.ID)
 				},
 			},
 			{
 				key: "updates", connField: "projectUpdates", title: "Updates",
 				headers: []string{"CREATED", "HEALTH", "AUTHOR", "BODY"}, maxWidths: []int{24, 12, 18, 60},
-				row: func(_ ui.Style, m map[string]any) []string {
+				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
 					author := n.User.DisplayName
 					if author == "" {
 						author = n.User.Name
 					}
-					return []string{n.CreatedAt, n.Health, author, n.Body}
+					return st.SanitizeRow(n.CreatedAt, n.Health, author, n.Body)
 				},
 			},
 			{
@@ -317,31 +317,31 @@ func (c *ProjectGetCmd) Run(rt *Runtime) error {
 				headers: []string{"KEY", "STATE", "TITLE"}, maxWidths: []int{12, 18, 56},
 				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
-					return []string{n.Identifier, st.StatusBadge(n.State.Type, n.State.Name), n.Title}
+					return []string{st.SanitizeLine(n.Identifier), st.StatusBadge(n.State.Type, n.State.Name), st.SanitizeLine(n.Title)}
 				},
 			},
 			{
 				key: "labels", connField: "labels", title: "Labels",
 				headers: []string{"NAME", "COLOR", "ID"}, maxWidths: []int{28, 10, 38},
-				row: func(_ ui.Style, m map[string]any) []string {
+				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
-					return []string{n.Name, n.Color, n.ID}
+					return st.SanitizeRow(n.Name, n.Color, n.ID)
 				},
 			},
 			{
 				key: "milestones", connField: "projectMilestones", title: "Milestones",
 				headers: []string{"NAME", "STATUS", "TARGET", "ID"}, maxWidths: []int{30, 14, 12, 38},
-				row: func(_ ui.Style, m map[string]any) []string {
+				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[enumStatusNode](m)
-					return []string{n.Name, n.Status, n.TargetDate, n.ID}
+					return st.SanitizeRow(n.Name, n.Status, n.TargetDate, n.ID)
 				},
 			},
 			{
 				key: "documents", connField: "documents", title: "Documents",
 				headers: []string{"SLUG", "TITLE", "UPDATED"}, maxWidths: []int{14, 44, 24},
-				row: func(_ ui.Style, m map[string]any) []string {
+				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
-					return []string{n.SlugID, n.Title, n.UpdatedAt}
+					return st.SanitizeRow(n.SlugID, n.Title, n.UpdatedAt)
 				},
 			},
 		})

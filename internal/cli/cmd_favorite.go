@@ -226,7 +226,7 @@ func (c *FavoriteListCmd) Run(rt *Runtime) error {
 				if title == "" {
 					title = n.FolderName
 				}
-				rows = append(rows, []string{n.Type, folder, title, n.CreatedAt})
+				rows = append(rows, st.SanitizeRow(n.Type, folder, title, n.CreatedAt))
 			}
 			st.RenderTable(w, []string{"TYPE", "FOLDER", "TITLE", "CREATED"}, rows, []int{10, 18, 60, 24})
 		},

@@ -147,7 +147,7 @@ func (c *InitiativeListCmd) Run(rt *Runtime) error {
 			if owner == "" {
 				owner = n.Owner.Name
 			}
-			rows = append(rows, []string{n.SlugID, n.Name, n.Status, owner, n.TargetDate})
+			rows = append(rows, s.SanitizeRow(n.SlugID, n.Name, n.Status, owner, n.TargetDate))
 		}
 		s.RenderTable(w, []string{"SLUG", "NAME", "STATUS", "OWNER", "TARGET"}, rows, []int{14, 36, 14, 18, 12})
 	})
@@ -264,12 +264,12 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 	}
 	return emitSingleEntity(rt, initObj, meta, iid, func(s ui.Style, w io.Writer) {
 		fields := [][2]string{
-			{"ID", iid},
-			{"Slug", view.SlugID},
-			{"Status", view.Status},
-			{"Owner", view.Owner.DisplayName},
-			{"Target", view.TargetDate},
-			{"Summary", view.Description},
+			{"ID", s.SanitizeLine(iid)},
+			{"Slug", s.SanitizeLine(view.SlugID)},
+			{"Status", s.SanitizeLine(view.Status)},
+			{"Owner", s.SanitizeLine(view.Owner.DisplayName)},
+			{"Target", s.SanitizeLine(view.TargetDate)},
+			{"Summary", s.SanitizeLine(view.Description)},
 		}
 		s.RenderCard(w, view.Name, view.URL, fields, view.Content)
 		renderIncludedSections(s, w, initObj, inc, []includedSection{
@@ -278,27 +278,27 @@ func (c *InitiativeGetCmd) Run(rt *Runtime) error {
 				headers: []string{"SLUG", "NAME", "STATUS"}, maxWidths: []int{14, 40, 18},
 				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[objectStatusNode](m)
-					return []string{n.SlugID, n.Name, st.StatusBadge(n.Status.Type, n.Status.Name)}
+					return []string{st.SanitizeLine(n.SlugID), st.SanitizeLine(n.Name), st.StatusBadge(n.Status.Type, n.Status.Name)}
 				},
 			},
 			{
 				key: "updates", connField: "initiativeUpdates", title: "Updates",
 				headers: []string{"CREATED", "HEALTH", "AUTHOR", "BODY"}, maxWidths: []int{24, 12, 18, 60},
-				row: func(_ ui.Style, m map[string]any) []string {
+				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
 					author := n.User.DisplayName
 					if author == "" {
 						author = n.User.Name
 					}
-					return []string{n.CreatedAt, n.Health, author, n.Body}
+					return st.SanitizeRow(n.CreatedAt, n.Health, author, n.Body)
 				},
 			},
 			{
 				key: "documents", connField: "documents", title: "Documents",
 				headers: []string{"SLUG", "TITLE", "UPDATED"}, maxWidths: []int{14, 44, 24},
-				row: func(_ ui.Style, m map[string]any) []string {
+				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
-					return []string{n.SlugID, n.Title, n.UpdatedAt}
+					return st.SanitizeRow(n.SlugID, n.Title, n.UpdatedAt)
 				},
 			},
 		})

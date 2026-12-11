@@ -135,7 +135,7 @@ func (c *DocumentListCmd) Run(rt *Runtime) error {
 			if parent == "" {
 				parent = n.Initiative.Name
 			}
-			rows = append(rows, []string{n.SlugID, n.Title, parent, n.UpdatedAt})
+			rows = append(rows, s.SanitizeRow(n.SlugID, n.Title, parent, n.UpdatedAt))
 		}
 		s.RenderTable(w, []string{"SLUG", "TITLE", "PARENT", "UPDATED"}, rows, []int{14, 40, 22, 24})
 	})
@@ -193,7 +193,7 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 	}
 	extra := ""
 	if inc["comments"] {
-		extra = "\n    comments(first: 50) { nodes { id body quotedText archivedAt resolvedAt createdAt updatedAt user { id name displayName } parent { id } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }"
+		extra = "\n    comments(first: 50) { nodes { id body quotedText archivedAt resolvedAt createdAt updatedAt user { id name displayName } externalUser { id name displayName email } botActor { id name type subType userDisplayName } parent { id } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } }"
 	}
 	q := fmt.Sprintf(`query GetDocument($id: String!) {
   organization { id name urlKey }
@@ -225,7 +225,7 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 	_ = json.Unmarshal(d.Document, &view)
 	did := view.ID
 	if inc["comments"] {
-		sel := "id body quotedText archivedAt resolvedAt createdAt updatedAt user { id name displayName } parent { id }"
+		sel := "id body quotedText archivedAt resolvedAt createdAt updatedAt user { id name displayName } externalUser { id name displayName email } botActor { id name type subType userDisplayName } parent { id }"
 		if err := paginateSubConnection(rt.InflightCtx, client, "document", did, "comments", subConnectionQuery("document", "comments", sel), docObj); err != nil {
 			return err
 		}
@@ -247,28 +247,25 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 			parent = view.Initiative.Name
 		}
 		fields := [][2]string{
-			{"ID", did},
-			{"Slug", view.SlugID},
-			{"Parent", parent},
-			{"Updated", view.UpdatedAt},
+			{"ID", s.SanitizeLine(did)},
+			{"Slug", s.SanitizeLine(view.SlugID)},
+			{"Parent", s.SanitizeLine(parent)},
+			{"Updated", s.SanitizeLine(view.UpdatedAt)},
 		}
 		s.RenderCard(w, view.Title, view.URL, fields, view.Content)
 		renderIncludedSections(s, w, docObj, inc, []includedSection{
 			{
 				key: "comments", connField: "comments", title: "Comments",
 				headers: []string{"ID", "AUTHOR", "STATE", "CREATED", "BODY"}, maxWidths: []int{36, 16, 10, 24, 60},
-				row: func(_ ui.Style, m map[string]any) []string {
+				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
-					author := n.User.DisplayName
-					if author == "" {
-						author = n.User.Name
-					}
+					author := commentAuthorName(n)
 					// Any non-null resolvedAt counts, so this stays a raw read.
 					state := "open"
 					if m["resolvedAt"] != nil {
 						state = "resolved"
 					}
-					return []string{n.ID, author, state, n.CreatedAt, n.Body}
+					return []string{st.SanitizeLine(n.ID), st.SanitizeLine(author), state, st.SanitizeLine(n.CreatedAt), st.SanitizeLine(n.Body)}
 				},
 			},
 		})

@@ -64,13 +64,15 @@ var issueConnections = []issueConnection{
 	{"comments", "comments", "", `id body quotedText createdAt updatedAt editedAt resolvedAt url
       parent { id }
       user { id name displayName email }
+      externalUser { id name displayName email }
+      botActor { id name type subType userDisplayName }
       resolvingUser { id name displayName }
       resolvingComment { id }`},
 	{"history", "history", "includeArchived: true", `id createdAt updatedAt trashed archived autoArchived autoClosed updatedDescription
       fromTitle toTitle fromPriority toPriority fromDueDate toDueDate fromEstimate toEstimate
       addedLabelIds removedLabelIds
       actor { id name displayName email }
-      botActor { id name }
+      botActor { id name type subType userDisplayName }
       fromState { id name type }
       toState { id name type }
       fromAssignee { id name displayName }
@@ -1141,6 +1143,8 @@ func renderIssueTable(st ui.Style, w io.Writer, nodes []passNode[issueRow]) {
 		ident := r.Identifier
 		if r.URL != "" {
 			ident = st.Link(r.URL, ident)
+		} else {
+			ident = st.SanitizeLine(ident)
 		}
 		var stateType, stateName string
 		if r.State != nil {
@@ -1155,7 +1159,7 @@ func renderIssueTable(st ui.Style, w io.Writer, nodes []passNode[issueRow]) {
 		if r.Assignee != nil && r.Assignee.DisplayName != "" {
 			assignee = r.Assignee.DisplayName
 		}
-		rows = append(rows, []string{ident, stateLabel, prio, assignee, r.Title})
+		rows = append(rows, []string{ident, stateLabel, st.SanitizeLine(prio), st.SanitizeLine(assignee), st.SanitizeLine(r.Title)})
 	}
 	st.RenderTable(w, []string{"ID", "STATE", "PRIORITY", "ASSIGNEE", "TITLE"}, rows, []int{0, 20, 12, 18, 80})
 }

@@ -324,54 +324,56 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 	fields := [][2]string{
 		{"State", stateBadge},
 		{"Lifecycle", strings.Join(lifecycleFlags, ", ")},
-		{"Priority", rec.PriorityLabel},
+		{"Priority", st.SanitizeLine(rec.PriorityLabel)},
 		{"Estimate", estimate},
-		{"Assignee", assignee},
-		{"Project", project},
-		{"Milestone", milestone},
-		{"Cycle", cycle},
-		{"Parent", parent},
-		{"Labels", strings.Join(labelNames, ", ")},
-		{"Due", due},
-		{"URL", rec.URL},
+		{"Assignee", st.SanitizeLine(assignee)},
+		{"Project", st.SanitizeLine(project)},
+		{"Milestone", st.SanitizeLine(milestone)},
+		{"Cycle", st.SanitizeLine(cycle)},
+		{"Parent", st.SanitizeLine(parent)},
+		{"Labels", st.SanitizeLine(strings.Join(labelNames, ", "))},
+		{"Due", st.SanitizeLine(due)},
+		{"URL", st.SanitizeLine(rec.URL)},
 	}
 	st.RenderCard(rt.Stdout, fmt.Sprintf("%s  %s", rec.Identifier, rec.Title), rec.URL, fields, body)
 	renderIncludedSections(st, rt.Stdout, dataObj, inc, []includedSection{
-		{key: "comments", connField: "comments", title: "Comments", headers: []string{"ID", "AUTHOR", "CREATED", "BODY"}, maxWidths: []int{36, 20, 20, 60}, row: func(_ ui.Style, m map[string]any) []string {
+		{key: "comments", connField: "comments", title: "Comments", headers: []string{"ID", "AUTHOR", "CREATED", "BODY"}, maxWidths: []int{36, 20, 20, 60}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
-			author := n.User.Name
-			if author == "" {
-				author = n.BotActor.Name
-			}
-			return []string{n.ID, author, n.CreatedAt, strings.SplitN(n.Body, "\n", 2)[0]}
+			return s.SanitizeRow(n.ID, commentAuthorName(n), n.CreatedAt, strings.SplitN(n.Body, "\n", 2)[0])
 		}},
-		{key: "relations", connField: "relations", title: "Relations", headers: []string{"TYPE", "TARGET", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(_ ui.Style, m map[string]any) []string {
+		{key: "relations", connField: "relations", title: "Relations", headers: []string{"TYPE", "TARGET", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
-			return []string{n.Type, n.RelatedIssue.Identifier, n.RelatedIssue.Title}
+			return s.SanitizeRow(n.Type, n.RelatedIssue.Identifier, n.RelatedIssue.Title)
 		}},
-		{key: "relations", connField: "inverseRelations", title: "Inverse Relations", headers: []string{"TYPE", "SOURCE", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(_ ui.Style, m map[string]any) []string {
+		{key: "relations", connField: "inverseRelations", title: "Inverse Relations", headers: []string{"TYPE", "SOURCE", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
-			return []string{n.Type, n.Issue.Identifier, n.Issue.Title}
+			return s.SanitizeRow(n.Type, n.Issue.Identifier, n.Issue.Title)
 		}},
-		{key: "children", connField: "children", title: "Sub-issues", headers: []string{"ID", "STATE", "TITLE"}, maxWidths: []int{14, 16, 60}, row: func(_ ui.Style, m map[string]any) []string {
+		{key: "children", connField: "children", title: "Sub-issues", headers: []string{"ID", "STATE", "TITLE"}, maxWidths: []int{14, 16, 60}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
-			return []string{n.Identifier, n.State.Name, n.Title}
+			return s.SanitizeRow(n.Identifier, n.State.Name, n.Title)
 		}},
-		{key: "attachments", connField: "attachments", title: "Attachments", headers: []string{"TITLE", "URL"}, maxWidths: []int{36, 60}, row: func(_ ui.Style, m map[string]any) []string {
+		{key: "attachments", connField: "attachments", title: "Attachments", headers: []string{"TITLE", "URL"}, maxWidths: []int{36, 60}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
-			return []string{n.Title, n.URL}
+			return s.SanitizeRow(n.Title, n.URL)
 		}},
-		{key: "documents", connField: "documents", title: "Documents", headers: []string{"SLUG", "TITLE", "URL"}, maxWidths: []int{16, 36, 50}, row: func(_ ui.Style, m map[string]any) []string {
+		{key: "documents", connField: "documents", title: "Documents", headers: []string{"SLUG", "TITLE", "URL"}, maxWidths: []int{16, 36, 50}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
-			return []string{n.SlugID, n.Title, n.URL}
+			return s.SanitizeRow(n.SlugID, n.Title, n.URL)
 		}},
-		{key: "history", connField: "history", title: "History", headers: []string{"CREATED", "ACTOR", "CHANGE"}, maxWidths: []int{20, 20, 70}, row: func(_ ui.Style, m map[string]any) []string {
+		{key: "history", connField: "history", title: "History", headers: []string{"CREATED", "ACTOR", "CHANGE"}, maxWidths: []int{20, 20, 70}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
 			actor := n.Actor.Name
 			if actor == "" {
 				actor = n.BotActor.Name
 			}
-			return []string{n.CreatedAt, actor, summarizeHistory(m)}
+			if actor == "" {
+				actor = n.BotActor.UserDisplayName
+			}
+			if actor == "" {
+				actor = n.BotActor.Type
+			}
+			return s.SanitizeRow(n.CreatedAt, actor, summarizeHistory(m))
 		}},
 	})
 	return nil

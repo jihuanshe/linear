@@ -433,6 +433,8 @@ func fetchCommentSnap(ctx context.Context, client *graphql.Client, id string) (*
     issue { id identifier archivedAt trashed }
     parent { id }
     user { id name displayName }
+    externalUser { id name displayName email }
+    botActor { id name type subType userDisplayName }
     resolvingUser { id name displayName }
     resolvingComment { id }
   }
@@ -528,9 +530,9 @@ func (c *CommentGetCmd) Run(rt *Runtime) error {
 	var view linearNode
 	_ = json.Unmarshal(cs.Raw, &view)
 	st.RenderCard(rt.Stdout, fmt.Sprintf("Comment %s", cs.ID), view.URL, [][2]string{
-		{"Author", view.User.Name},
-		{"Issue", view.Issue.Identifier},
-		{"Created", view.CreatedAt},
+		{"Author", st.SanitizeLine(commentAuthorName(view))},
+		{"Issue", st.SanitizeLine(view.Issue.Identifier)},
+		{"Created", st.SanitizeLine(view.CreatedAt)},
 	}, body)
 	return nil
 }
