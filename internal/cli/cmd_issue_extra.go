@@ -209,7 +209,7 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 		_, err = fmt.Fprintln(rt.Stdout, att.Attachment.View.ID)
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Attached %s to %s (%s)\n", title, snap.Record.Identifier, uploaded.AssetURL)
+	_, err = fmt.Fprintf(rt.Stdout, "Attached %s to %s (%s)\n", rt.sanitizeLine(title), rt.sanitizeLine(snap.Record.Identifier), rt.sanitizeLine(uploaded.AssetURL))
 	return err
 }
 

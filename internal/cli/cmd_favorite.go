@@ -446,6 +446,6 @@ func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(s
 		}
 		return nil
 	}
-	_, _ = fmt.Fprintln(rt.Stdout, textLine(targets[0], eff))
+	_, _ = fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textLine(targets[0], eff)))
 	return nil
 }

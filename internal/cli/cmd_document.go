@@ -259,7 +259,10 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 				headers: []string{"ID", "AUTHOR", "STATE", "CREATED", "BODY"}, maxWidths: []int{36, 16, 10, 24, 60},
 				row: func(st ui.Style, m map[string]any) []string {
 					n := viewOf[linearNode](m)
-					author := commentAuthorName(n)
+					author := n.User.DisplayName
+					if author == "" {
+						author = commentAuthorName(n)
+					}
 					// Any non-null resolvedAt counts, so this stays a raw read.
 					state := "open"
 					if m["resolvedAt"] != nil {
@@ -377,7 +380,7 @@ func (c *DocumentCreateCmd) Run(rt *Runtime) error {
 		_, err = fmt.Fprintln(rt.Stdout, created.Document.View.ID)
 		return err
 	}
-	_, err = fmt.Fprintf(rt.Stdout, "Created document %s (%s)\n", created.Document.View.Title, created.Document.View.ID)
+	_, err = fmt.Fprintf(rt.Stdout, "Created document %s (%s)\n", rt.sanitizeLine(created.Document.View.Title), rt.sanitizeLine(created.Document.View.ID))
 	return err
 }
 

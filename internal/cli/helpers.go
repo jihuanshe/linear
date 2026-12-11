@@ -312,7 +312,7 @@ func runTargets(
 					_, _ = fmt.Fprintln(rt.Stdout, quietLine(t, data))
 				}
 			} else {
-				_, _ = fmt.Fprintln(rt.Stdout, textLine(t, eff))
+				_, _ = fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textLine(t, eff)))
 			}
 			continue
 		}
@@ -738,7 +738,7 @@ func emitWebOpen(rt *Runtime, u string, data map[string]any, org orgMeta) error 
 		}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
-		_, err := fmt.Fprintln(rt.Stdout, u)
+		_, err := fmt.Fprintln(rt.Stdout, rt.sanitizeLine(u))
 		return err
 	}
 	return nil

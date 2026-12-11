@@ -179,7 +179,8 @@ func (c *AuthWhoamiCmd) Run(rt *Runtime) error {
 	orgKey, _ := data.Organization["urlKey"].(string)
 	orgName, _ := data.Organization["name"].(string)
 	vName, _ := data.Viewer["name"].(string)
-	_, _ = fmt.Fprintf(rt.Stdout, "%s (%s) — %s [%s/%s]\n", orgName, orgKey, vName, actor, rt.principal.Source)
+	_, _ = fmt.Fprintf(rt.Stdout, "%s (%s) — %s [%s/%s]\n",
+		rt.sanitizeLine(orgName), rt.sanitizeLine(orgKey), rt.sanitizeLine(vName), actor, rt.principal.Source)
 	return nil
 }
 
@@ -484,7 +485,7 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Logged in to %s (%s, %s)\n", data.Organization.Name, ws, storage)
+		_, _ = fmt.Fprintf(rt.Stdout, "Logged in to %s (%s, %s)\n", rt.sanitizeLine(data.Organization.Name), rt.sanitizeLine(ws), storage)
 	}
 	return nil
 }
@@ -503,7 +504,7 @@ func keyringStoreHint(rt *Runtime, err error) string {
 		hint += " Note: LINEAR_API_KEY is already set in your environment, so other `linear` commands already use it."
 	} else if cid, _ := rt.mergedEnv("LINEAR_CLIENT_ID"); strings.TrimSpace(cid) != "" {
 		if csec, _ := rt.mergedEnv("LINEAR_CLIENT_SECRET"); strings.TrimSpace(csec) != "" {
-			hint += " Note: LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET are already set in your environment, so other `linear` commands already use them."
+			hint += " Note: LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET are set in your environment; other `linear` commands use them when no saved workspace takes precedence."
 		}
 	}
 	return hint

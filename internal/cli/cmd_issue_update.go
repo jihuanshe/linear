@@ -154,9 +154,9 @@ func (c *IssueUpdateCmd) Run(rt *Runtime) error {
 	case rt.Root.Quiet:
 		_, err = fmt.Fprintln(rt.Stdout, data["identifier"])
 	case r.Effect == clierr.EffectNone:
-		_, err = fmt.Fprintf(rt.Stdout, "No changes for %s\n", data["identifier"])
+		_, err = fmt.Fprintf(rt.Stdout, "No changes for %s\n", rt.sanitizeLine(fmt.Sprint(data["identifier"])))
 	default:
-		_, err = fmt.Fprintf(rt.Stdout, "Updated %s: %s\n", data["identifier"], data["title"])
+		_, err = fmt.Fprintf(rt.Stdout, "Updated %s: %s\n", rt.sanitizeLine(fmt.Sprint(data["identifier"])), rt.sanitizeLine(fmt.Sprint(data["title"])))
 	}
 	return err
 }
