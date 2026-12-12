@@ -621,7 +621,7 @@ func renderCommentThreads(s ui.Style, w io.Writer, entity map[string]any, author
 				}
 			}
 		}
-		body := strings.TrimRight(s.SanitizeBody(it.body), "\n")
+		body := strings.TrimRight(s.MarkdownBody(it.body, len(bodyIndent)), "\n")
 		if body != "" {
 			for line := range strings.SplitSeq(body, "\n") {
 				if line == "" {

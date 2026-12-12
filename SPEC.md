@@ -86,14 +86,14 @@
 
 ### 2.9 `auth`
 
-| 正式路径                          | writes | interactive | outputModes       | 关键参数与语义                                                                                                                                   |
-| --------------------------------- | ------ | ----------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `linear auth login`               | false  | true        | `text,json,quiet` | 交互终端下隐藏输入 API key 或 OAuth access token，非交互用 `--key-stdin`；存入系统密钥环（或 `--plaintext`）；联网核对 `organization`；扁平 JSON |
-| `linear auth logout [workspace]`  | false  | false       | `text,json,quiet` | 删除本地凭据与密钥环项（不修改远端 Linear 数据）；扁平 JSON `{removed, default}`                                                                 |
-| `linear auth list`                | false  | false       | `text,json,quiet` | 仅列本地凭据库存，不触碰密钥环与网络；扁平 JSON `{default, storage, workspaces}`                                                                 |
-| `linear auth default <workspace>` | false  | false       | `text,json,quiet` | 设置默认工作区；扁平 JSON `{default}`                                                                                                            |
-| `linear auth whoami`              | false  | false       | `text,json`       | 扁平顶层 JSON：`{source, workspace, actor, organization, viewer}`                                                                                |
-| `linear auth key`                 | false  | false       | `raw,quiet`       | 仅输出当前已保存凭据或 `LINEAR_API_KEY` 原值；client credentials 模式下拒绝；禁止 `--output`/`--spill`                                           |
+| 正式路径                          | writes | interactive | outputModes       | 关键参数与语义                                                                                                                       |
+| --------------------------------- | ------ | ----------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `linear auth login`               | false  | true        | `text,json,quiet` | 隐藏输入 API key 或 Bearer 令牌，非交互用 `--key-stdin`。浏览器登录用 `--oauth`，手动回调加 `--no-browser`。联网核对工作区后保存凭据 |
+| `linear auth logout [workspace]`  | false  | false       | `text,json,quiet` | 浏览器登录先吊销授权，成功后删除本地凭据。其他登录只删除本地凭据。扁平 JSON `{removed, default}`                                     |
+| `linear auth list`                | false  | false       | `text,json,quiet` | 仅列本地凭据库存，不触碰密钥环与网络；扁平 JSON `{default, storage, workspaces}`                                                     |
+| `linear auth default <workspace>` | false  | false       | `text,json,quiet` | 设置默认工作区；扁平 JSON `{default}`                                                                                                |
+| `linear auth whoami`              | false  | false       | `text,json`       | 扁平顶层 JSON：`{source, workspace, actor, organization, viewer}`                                                                    |
+| `linear auth key`                 | false  | false       | `raw,quiet`       | 仅输出手动保存的密钥、Bearer 令牌或 `LINEAR_API_KEY` 原值。浏览器和 client credentials 登录拒绝导出。禁止 `--output`/`--spill`       |
 
 ### 2.10 `schema`
 
@@ -160,6 +160,15 @@
 | `api --paginate` 的 `$after` / `$before` 变量                                                                                                                      | 必须定义可选 `String`（非 `String!`）；支持初始 `$after` 游标续翻与 `last`/`before` 反向分页                           |        `2` |
 | `--yes` 用于非删除命令                                                                                                                                             | 拒绝（仅 `delete` 类命令接受 `--yes`）                                                                                 |        `2` |
 | `document update` 修改 `content` 触发行内评论锚点丢失                                                                                                              | 仅 `--allow-anchor-loss` 可放行；`--unprotected` **不跳过**                                                            |        `6` |
+
+### 3.1 终端图片预览
+
+`issue get` 和 `document get` 的人类可读输出在 Rex、kitty、Ghostty 的 TTY 中默认预览正文及已请求评论里的 Markdown PNG 图片。`--no-pager` 只关闭分页。CLI 将 kitty 图形协议数据直接写入终端，只把文字和 Unicode 占位符交给 `less -FRX`。
+
+- `inline_images = false`、设置 `NO_COLOR`、tmux、screen、不支持的终端、管道、机器输出、`--output` 和 `--spill` 均不下载图片，不生成图形控制序列。
+- 初始地址和每次重定向只允许 `https://uploads.linear.app` 和 `https://public.linear.app`，禁止用户信息和显式端口。仅向原始 `uploads.linear.app` 及其同域重定向发送凭据。跨域后不再附带凭据或来源地址。
+- 单图最多 16 MiB，正文和评论每次命令合计最多 64 MiB，包含从缓存读取的图片。PNG 单边最多 16384 像素，总像素最多 4000 万。下载、校验或渲染失败时保留原链接，不影响详情读取。
+- 磁盘缓存仅供当前用户访问，目录权限 `0700`、文件权限 `0600`，无法验证时禁用磁盘缓存。
 
 ## 4. JSON 信封与输出样例
 
@@ -462,8 +471,10 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 - 专用命令与原生 `api` 共用同一传输层，默认单次逻辑请求总预算 `60s`（覆盖正文读取、`Retry-After` 等待、`viewer` 探测、换票与重试），保留调用方更短截止时刻。
 - 按实际选中的 GraphQL 操作类型分类：仅重试 `query`，**绝不重试 `mutation`**。
 - 配置 `http.Client.CheckRedirect` **禁止 307 / 308 自动重放 POST / mutation**。
-- 并发请求共用单次 OAuth 换票且共享调用方截止时刻 `end`；`query` 遇不含非空 `data` 的 HTTP 401，或仅含 `INPUT_ERROR` 的 HTTP 400 `Entity not found: User` 且单次 `viewer` 探测确认令牌被拒时，换票重试（最多 3 次）；被拒 `mutation` 不重发。
-- 双 `context` 生命周期：分离「拦截新派发（SIGINT / SIGTERM）」「等待在途回执」「退出时有界吊销退休与当前 OAuth 令牌（各 10s，不自动重试）」。
+- 应用身份（`client_credentials`）的并发请求共用单次换票且共享调用方截止时刻 `end`。`query` 遇不含非空 `data` 的 HTTP 401，或仅含 `INPUT_ERROR` 的 HTTP 400 `Entity not found: User` 且单次 `viewer` 探测确认令牌被拒时，换票重试（最多 3 次）。退出时吊销应用的临时令牌，每次限时 10 秒，不自动重试。
+- 收到 SIGINT 或 SIGTERM 后停止发送新请求，等待已发送请求的回执。
+- 浏览器登录（`source: "oauth"`、`actor: "user"`）用授权码和 PKCE S256，校验回调地址和 `state`。`--oauth` 与 `--key-stdin` 互斥。默认用系统密钥环，只有显式 `--plaintext` 才明文保存。令牌仅用于官方服务。
+- 浏览器令牌剩余有效期不超过 60 秒时刷新。查询收到不含非空 `data` 的 HTTP 401 时刷新并重试一次。跨进程加锁后重读凭据，成对保存新令牌。登录未能保存凭据时尝试吊销新授权。`auth logout` 吊销失败时返回 `AuthError` 并保留本地凭据。
 
 ## 8. 发行资产
 

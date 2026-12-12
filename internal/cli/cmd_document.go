@@ -252,6 +252,8 @@ func (c *DocumentGetCmd) Run(rt *Runtime) error {
 			{"Parent", s.SanitizeLine(parent)},
 			{"Updated", s.SanitizeLine(view.UpdatedAt)},
 		}
+		w, finish := imageView(rt, &s)
+		defer finish()
 		s.RenderCard(w, view.Title, view.URL, fields, view.Content)
 		if inc["comments"] {
 			renderCommentThreads(s, w, docObj, func(n linearNode) string {

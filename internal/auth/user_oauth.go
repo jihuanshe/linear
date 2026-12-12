@@ -1,0 +1,160 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/jihuanshe/linear/internal/clierr"
+	"github.com/jihuanshe/linear/internal/keyring"
+)
+
+const SourceOAuth Source = "oauth"
+const grantPrefix = "linear-oauth:"
+
+// A login ID survives refresh but changes on reauthorization. An in-flight
+// operation must never switch users when another process signs in.
+type UserGrant struct {
+	ClientID string `json:"client_id"`
+	LoginID  string `json:"login_id"`
+	Access   string `json:"access_token"`
+	Refresh  string `json:"refresh_token"`
+	Expires  int64  `json:"expires_at"`
+}
+
+func (g UserGrant) Secret() string {
+	b, _ := json.Marshal(g)
+	return grantPrefix + string(b)
+}
+
+func parseGrant(secret string) (*UserGrant, error) {
+	raw, ok := strings.CutPrefix(secret, grantPrefix)
+	if !ok {
+		return nil, nil
+	}
+	var g UserGrant
+	if json.Unmarshal([]byte(raw), &g) != nil || g.LoginID == "" || g.ClientID == "" || !bearerTokenRe.MatchString(g.Access) || g.Refresh == "" || g.Expires <= 0 {
+		return nil, clierr.Auth("Invalid saved OAuth credential.", "Run `linear auth login --oauth` again.")
+	}
+	return &g, nil
+}
+
+func ExchangeCode(ctx context.Context, clientID, redirect, code, verifier string) (*UserGrant, error) {
+	g := &UserGrant{ClientID: clientID, LoginID: rand.Text()}
+	return g.exchange(ctx, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier}})
+}
+
+func (g UserGrant) exchange(ctx context.Context, form url.Values) (*UserGrant, error) {
+	form.Set("client_id", g.ClientID)
+	var result struct {
+		Access   string `json:"access_token"`
+		Refresh  string `json:"refresh_token"`
+		Lifetime int64  `json:"expires_in"`
+		Type     string `json:"token_type"`
+	}
+	if !userPost(ctx, "token", form, &result) || !strings.EqualFold(result.Type, "Bearer") || !bearerTokenRe.MatchString(result.Access) || result.Refresh == "" || result.Lifetime <= 0 {
+		return nil, clierr.Auth("Linear OAuth token exchange failed.", "Check the application and callback URL. If authorization expired, run `linear auth login --oauth` again.")
+	}
+	g.Access, g.Refresh, g.Expires = result.Access, result.Refresh, time.Now().Unix()+result.Lifetime
+	return &g, nil
+}
+
+// Never send a user grant to a configurable GraphQL or OAuth origin. Do not
+// include transport errors or response bodies in diagnostics.
+func userPost(ctx context.Context, path string, form url.Values, result any) bool {
+	ctx, cancel := context.WithTimeout(ctx, oauthRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, defaultOAuthBaseURL+"/oauth/"+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	// Linear returns 401 when a token has already been revoked or expired.
+	if path == "revoke" && resp.StatusCode == http.StatusUnauthorized {
+		return true
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return false
+	}
+	return len(body) == 0 && path == "revoke" || json.Unmarshal(body, result) == nil
+}
+
+func RevokeUser(ctx context.Context, secret string) error {
+	g, err := parseGrant(secret)
+	if err != nil || g == nil {
+		return err
+	}
+	revoke := func(token, hint string) bool {
+		var result struct {
+			Success *bool `json:"success"`
+		}
+		return userPost(ctx, "revoke", url.Values{"token": {token}, "token_type_hint": {hint}}, &result) && (result.Success == nil || *result.Success)
+	}
+	// Revoking only the refresh token may leave an unexpired access token usable.
+	access := revoke(g.Access, "access_token")
+	if !revoke(g.Refresh, "refresh_token") || !access && time.Now().Unix() < g.Expires {
+		return clierr.Auth("Could not revoke Linear OAuth authorization.", "Check the connection and retry logout, or revoke access in Linear settings.")
+	}
+	return nil
+}
+
+type UserSession struct {
+	grant           atomic.Pointer[UserGrant]
+	path, workspace string
+	backend         keyring.Backend
+}
+
+func (s *UserSession) Token(ctx context.Context, rejected string) (string, error) {
+	current := s.grant.Load()
+	valid := func(g *UserGrant) bool { return time.Now().Unix()+60 < g.Expires && "Bearer "+g.Access != rejected }
+	if valid(current) {
+		return "Bearer " + current.Access, nil
+	}
+	lock, err := keyring.LockCredentials(ctx, s.path)
+	if err != nil {
+		return "", clierr.Auth("Could not lock credentials for refresh.", "Retry after other logins finish.")
+	}
+	defer lock.Unlock()
+	cf, err := keyring.LoadCredentialsFile(s.path)
+	if err != nil {
+		return "", clierr.Auth("Cannot read credentials during refresh.", "")
+	}
+	secret, _, err := cf.ResolveSecret(ctx, s.backend, s.workspace)
+	if err != nil {
+		return "", clierr.Auth("Saved OAuth credential unavailable.", "Check `linear auth list` and the system keyring.")
+	}
+	g, err := parseGrant(secret)
+	if err != nil || g == nil || g.LoginID != current.LoginID {
+		return "", clierr.Auth("Login changed during this command.", "Check `linear auth whoami` before continuing.")
+	}
+	if !valid(g) {
+		g, err = g.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})
+		if err != nil {
+			return "", err
+		}
+		if cf.Inline {
+			cf.InlineKeys[s.workspace] = g.Secret()
+			err = cf.Save()
+		} else {
+			err = s.backend.Set(ctx, s.workspace, g.Secret())
+		}
+		if err != nil {
+			return "", clierr.Auth("Failed to save refreshed OAuth credentials.", "Check credential storage before retrying.")
+		}
+	}
+	s.grant.Store(g)
+	return "Bearer " + g.Access, nil
+}

@@ -55,12 +55,29 @@ Release 同时提供 `install.sh.sha256`；需要独立检查脚本时，从同�
 
 ## 认证
 
+### 浏览器登录
+
+管理员先在 [Linear 的 OAuth 应用设置](https://linear.app/settings/api/applications/new) 登记回调地址 `http://127.0.0.1:43129/oauth/callback`。使用支持 PKCE 的授权码流程，不强制 DPoP。将应用的 Client ID 设为进程环境变量 `LINEAR_OAUTH_CLIENT_ID`，不要提供 Client secret。CLI 不从项目 `.env` 读取此 ID。
+
+```bash
+linear auth login --oauth
+linear auth whoami --json   # 检查 source 为 oauth、actor 为 user 和 organization.urlKey
+```
+
+登录请求个人读写权限。SSH 会自动改用手动回调，Orb 或本机端口被占用时运行 `linear auth login --oauth --no-browser`。在本机浏览器打开终端打印的链接，授权后即使页面无法连接，也可从地址栏复制完整回调 URL，在 5 分钟内粘回发起登录的终端。**回调地址含一次性授权码，不要贴进聊天或日志。**
+
+令牌自动刷新，`auth key` 不导出浏览器令牌。`linear auth logout <workspace>` 先吊销授权，失败时保留凭据供重试。浏览器登录只使用 Linear 官方 API，需要移除 `LINEAR_GRAPHQL_ENDPOINT` 的自定义地址。已配置 `LINEAR_API_KEY` 时，普通命令仍优先使用它。
+
+### 个人 API key
+
 在 Linear 的 Settings > Account > Security & Access 创建 Personal API key，再登录并核对身份：
 
 ```bash
 linear auth login           # 交互式隐藏输入 API key；无交互环境改用 --key-stdin
 linear auth whoami --json
 ```
+
+### 凭据优先级
 
 CLI 按以下顺序选择凭据：
 
@@ -100,7 +117,7 @@ CLI 按以下顺序选择凭据：
 
 ### 个人凭据的存储与切换
 
-首次登录默认使用系统密钥环（macOS Keychain、Linux Secret Service `secret-tool`、Windows Credential Manager `wincred`）。已有工作区时沿用原存储方式，包括明文存储。用 `linear auth list --json` 查看 `storage`。切换存储方式前，先确认能重新登录，再逐个退出所有已保存的工作区。
+首次登录默认使用系统密钥环（macOS Keychain、Linux Secret Service `secret-tool`、Windows Credential Manager `wincred`）。用 `linear auth list --json` 查看 `storage`。已有明文凭据时，个人 API key 沿用明文存储，浏览器登录必须显式加 `--plaintext` 才能继续。切换存储方式前，先确认能重新登录，再逐个退出所有已保存的工作区。
 
 工作区列表和默认值保存在以下文件中。使用 `--plaintext` 时，密钥也保存在这里。
 
@@ -146,6 +163,14 @@ issue_create_assign_self = "never"
 项目根或当前目录存在旧文件名 `linear.toml` 时，读取配置的命令报错；把其中的非密钥设置移到 `.linear.toml`。用户级 `$XDG_CONFIG_HOME/linear/linear.toml`、`$HOME/.config/linear/linear.toml` 和 Windows `%APPDATA%\linear\linear.toml` 不受此项目文件名规则影响。
 
 根／领域导航、帮助、`version`、`usage`、`guide` 和离线 `schema` 不读取配置、`.env` 或私有凭据，配置损坏时仍可离线查阅。实际使用配置或凭据的命令会报告对应错误。
+
+## 在终端查看截图
+
+在 Rex、kitty 或 Ghostty 里直接运行 `linear issue get ENG-1` 或 `linear document get <slug>`，CLI 默认在 Markdown 图片链接下方预览 Linear 托管的 PNG。加 `--include comments` 也能看到评论里的截图。预览成功且安装了 `less` 时，长内容自动分页，按 `q` 退出。加 `--no-pager` 可直接输出。用管道把输出交给 `less` 时只会得到原文。
+
+在项目或用户 TOML 中设置 `inline_images = false` 可关闭预览。也可以临时运行 `LINEAR_INLINE_IMAGES=0 linear issue get ENG-1`。环境变量接受 `true`、`false`、`1` 和 `0`。使用 tmux、screen、其他不支持的终端或设置 `NO_COLOR` 时，CLI 保留链接，不下载图片。
+
+在 macOS 和 Linux 上，预览过的截图存入当前用户缓存目录下的 `jihuanshe-linear-images`。如需清除本地副本，可删除该子目录。缓存目录权限不安全或无法确认时，CLI 跳过磁盘缓存。
 
 ## 运行时开关
 
