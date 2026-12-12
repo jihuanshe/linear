@@ -55,7 +55,7 @@ linear usage --summary -j    # 精简目录（顶层 {distribution, contract, co
 
 - 使用已存凭据时，`auth list` 仅查看本地凭据库存，不触碰密钥环与网络。`--workspace <slug>` 选择单次命令身份，无需改默认工作区。
 - `LINEAR_API_KEY` 与 `--workspace` 互斥；使用环境密钥时，不带 `--workspace` 核对身份。
-- 缺凭据或 401 时，通过 `auth login`（交互终端）或 `auth login --key-stdin`（无交互）写入凭据，不把密钥粘贴进命令行参数；无系统密钥环时用 `--plaintext`。
+- 遇到 401 时先检查凭据来源。`LINEAR_API_KEY` 优先于已保存的登录凭据，重新登录不会替换环境变量。保存个人密钥用 `auth login`（交互终端）或 `auth login --key-stdin`（无交互），不把密钥放进命令行参数。`--plaintext` 会将密钥明文写入文件。
 
 身份不匹配、凭据损坏或密钥环锁定时，CLI 直接返回 `AuthError`（退出码 `4`），不会静默回退到其他工作区或 OAuth 客户端凭据。
 
@@ -63,10 +63,10 @@ linear usage --summary -j    # 精简目录（顶层 {distribution, contract, co
 
 ## 从 URL 定位对象
 
-已知 Issue、Project、Initiative 或 Document URL 时可直接传给对应的 `get`、`update`、`delete` 或 `favorite add`；CLI 会解析标识并核对 URL 中的工作区 slug，与当前凭据所属组织不一致时返回 `ConflictError`（退出码 `6`），防止跨工作区误操作。
+Issue、Project、Initiative 和 Document 的 `get`、`update` 都接受 Linear URL。`issue delete` 接受 Issue URL，`favorite add` 接受 Issue 或 Project URL。如果链接指向其他工作区，CLI 返回 `ConflictError`（退出码 `6`）。
 
 ## 确定查询范围
 
 - `issue list` 默认 `--limit 50`，完整翻页传 `--all`。未传 `--team`、`--all-teams` 与 `--filter` 时，沿用 `LINEAR_TEAM_KEY` 或 `.linear.toml` 中的 `team_key`。
-- 个人未开始待办：`linear issue list --team ENG --assignee self --state-type unstarted`。状态和成员分别用 `team states <team> --json`、`user list --json` 查询。
+- 个人未开始待办：`linear issue list --team ENG --assignee self --state-type unstarted`。团队状态用 `team states <team> --json` 查询，完整成员列表用 `user list --all --json` 查询。
 - 按已知编号或 URL 精确批量读取用 `issue list --id`／`--id-file` 或 `--url`／`--url-file`（不可与筛选、排序或 `--limit` 混用）；全文搜索用 `issue search <text>`（默认跨团队，`--team` 使用 `filter` 严格限定团队）。

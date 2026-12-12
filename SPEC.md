@@ -6,14 +6,14 @@
 
 契约只约束可观察行为：参数、stdin、环境变量和文件进，stdout、stderr、退出码、写入效果和 Linear 状态出。[conformance/](conformance/) 黑盒用例是语言无关的验收依据。`contract: 2` 的命令和机器输出不兼容 v1，第 2.12 节列出已移除的 v1 命令及替代路径；已保存的凭据文件与系统密钥环条目继续按第 7 节读取。
 
-## 2. Canonical 命令表（45 个叶子）
+## 2. 正式命令与输出模式
 
 每个命令只有一个正式名称，不提供别名。v2 不向各域注入 `<domain> usage` 子命令，统一通过 `linear <domain> [--json]` 或 `linear usage [domain]` 发现。
 
-- 含顶层 `usage` 共 **45** 个叶子（`usage --json` 过滤 `usage` 自身，共 **44** 个）。
+- `usage --json` 不列出 `usage` 自身。
 - `outputModes` 取值：`text`、`json`、`jsonl`、`raw`、`quiet`。不支持的输出模式必须在认证、读文件或任何远端请求之前以退出码 `2` 拒绝。
 
-### 2.1 `issue`（7）
+### 2.1 `issue`
 
 | 正式路径                               | writes | interactive | outputModes             | 关键参数与语义                                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------------- | ------ | ----------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -25,7 +25,7 @@
 | `linear issue delete <id>`             | true   | true        | `text,json,quiet`       | 软删除（`--permanent` 永久删除）；非 TTY 需 `--yes` 跳过确认                                                                                                                                                                                                                                                                                                                                                    |
 | `linear issue attach <id> <file\|url>` | true   | false       | `text,json,quiet`       | 第二个参数是 http(s) URL 时关联外部链接（支持 `--metadata`），否则上传本地文件（支持 `--content-type`、`--public`，保留独立上传回执与可见性检查）；均支持 `--title`、`--subtitle`                                                                                                                                                                                                                               |
 
-### 2.2 `issue comment`（5）
+### 2.2 `issue comment`
 
 | 正式路径                            | writes | interactive | outputModes       | 关键参数与语义                                                                                                         |
 | ----------------------------------- | ------ | ----------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -35,14 +35,14 @@
 | `linear issue comment delete <id>`  | true   | true        | `text,json,quiet` | 非 TTY 需 `--yes`                                                                                                      |
 | `linear issue comment resolve <id>` | true   | false       | `text,json,quiet` | 标记根评论已解决，支持 `--resolving-comment <id>`；`--reopen` 取消解决状态                                             |
 
-### 2.3 `issue relation`（2）
+### 2.3 `issue relation`
 
 | 正式路径                                                | writes | interactive | outputModes       | 关键参数与语义                                                                                                                                     |
 | ------------------------------------------------------- | ------ | ----------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `linear issue relation add <issue> <type> <related>`    | true   | false       | `text,json,quiet` | `type` 为 `blocks` / `blocked-by` / `related` / `duplicate` / `similar`；校验唯一性与非自指                                                        |
 | `linear issue relation delete <issue> <type> <related>` | true   | false       | `text,json,quiet` | 按边三元组幂等删除关系；删除成功返回 `effect: "applied"` 与 `data: {id, deleted: true}`，边不存在返回 `effect: "none"` 与 `data: {deleted: false}` |
 
-### 2.4 `favorite`（3）
+### 2.4 `favorite`
 
 | 正式路径                             | writes | interactive | outputModes             | 关键参数与语义                                                                                                                      |
 | ------------------------------------ | ------ | ----------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -50,7 +50,7 @@
 | `linear favorite add <target...>`    | true   | false       | `text,json,jsonl,quiet` | 支持 `--folder <name>`；先查去重保持幂等；支持 `--type issue\|project` 对裸 UUID／名称消歧（歧义退出码 `3`）；多目标输出流式 NDJSON |
 | `linear favorite remove <target...>` | true   | false       | `text,json,jsonl,quiet` | 先查去重保持幂等；支持 `--type issue\|project` 消歧；多目标输出流式 NDJSON                                                          |
 
-### 2.5 `project`（3）
+### 2.5 `project`
 
 | 正式路径                     | writes | interactive | outputModes             | 关键参数与语义                                                                                                                                                   |
 | ---------------------------- | ------ | ----------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -58,7 +58,7 @@
 | `linear project get <id>`    | false  | false       | `text,json,quiet`       | 严格 1 个 ID；默认不翻项目下全部 Issue；支持 `--include teams,updates,issues,labels,milestones,documents`、`--full`、`--web`                                     |
 | `linear project update <id>` | true   | false       | `text,json,quiet`       | 支持 `--description` / `--description-file`（上限 255 字符）与 `--content` / `--content-file`；`teams`/`labels` 支持增量 `--add-*`/`--remove-*` 与受保护全量替换 |
 
-### 2.6 `initiative`（3）
+### 2.6 `initiative`
 
 | 正式路径                        | writes | interactive | outputModes             | 关键参数与语义                                                                                                                    |
 | ------------------------------- | ------ | ----------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -66,7 +66,7 @@
 | `linear initiative get <id>`    | false  | false       | `text,json,quiet`       | 严格 1 个 ID；续页不重拉正文、`--web` 不拉正文、已翻完子连接不重置 `after`；支持 `--include projects,updates,documents`、`--full` |
 | `linear initiative update <id>` | true   | false       | `text,json,quiet`       | 支持 `--description` / `--description-file`（上限 255 字符）与 `--content` / `--content-file`；保护规则见第 6 节                  |
 
-### 2.7 `document`（4）
+### 2.7 `document`
 
 | 正式路径                      | writes | interactive | outputModes             | 关键参数与语义                                                                                                                                                                       |
 | ----------------------------- | ------ | ----------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -75,7 +75,7 @@
 | `linear document create`      | true   | false       | `text,json,quiet`       | 必填 `--title` 与三选一父对象 `--project` / `--issue` / `--initiative`；支持 `--content` / `--content-file <path\|->`、`--edit`、`--icon`                                            |
 | `linear document update <id>` | true   | false       | `text,json,quiet`       | `content` 走 `--content` / `--content-file` 或 `--replace-old` / `--replace-new`；修改 `content` 强制执行行内评论锚点守卫，仅 `--allow-anchor-loss` 可放行（`--unprotected` 不跳过） |
 
-### 2.8 `team`、`user`、`label`（4）
+### 2.8 `team`、`user`、`label`
 
 | 正式路径                    | writes | interactive | outputModes             | 关键参数与语义                                                                                     |
 | --------------------------- | ------ | ----------- | ----------------------- | -------------------------------------------------------------------------------------------------- |
@@ -84,7 +84,7 @@
 | `linear user list`          | false  | false       | `text,json,jsonl,quiet` | 支持 `--include-disabled`、`--include teams`；节点含 `isAssignable`、`disableReason`、`lastSeen`   |
 | `linear label list`         | false  | false       | `text,json,jsonl,quiet` | 支持 `--team`、`--include-archived`、`--limit`、`--all`                                            |
 
-### 2.9 `auth`（6）
+### 2.9 `auth`
 
 | 正式路径                          | writes | interactive | outputModes       | 关键参数与语义                                                                                                                                   |
 | --------------------------------- | ------ | ----------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -95,13 +95,13 @@
 | `linear auth whoami`              | false  | false       | `text,json`       | 扁平顶层 JSON：`{source, workspace, actor, organization, viewer}`                                                                                |
 | `linear auth key`                 | false  | false       | `raw,quiet`       | 仅输出当前已保存凭据或 `LINEAR_API_KEY` 原值；client credentials 模式下拒绝；禁止 `--output`/`--spill`                                           |
 
-### 2.10 `schema`（1）
+### 2.10 `schema`
 
 | 正式路径                           | writes | interactive | outputModes     | 关键参数与语义                                                                                                                                          |
 | ---------------------------------- | ------ | ----------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `linear schema [Type\|Type.field]` | false  | false       | `raw,text,json` | 无参数输出内嵌 `graphql/schema.graphql`（可配 `-o`）；`Type` 查类型定义，`Type.field` 查字段签名，`--search <pattern> [--limit]` 搜索名称；三种用法互斥 |
 
-### 2.11 顶层工具（7）
+### 2.11 顶层工具
 
 | 正式路径                 | writes | interactive | outputModes       | 关键参数与语义                                                                                                                                                                                     |
 | ------------------------ | ------ | ----------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -117,7 +117,7 @@
 
 - `issue plan` / `issue apply`：幂等批量操作改用多 ID `issue update` / `favorite add|remove`；跨步骤编排由调用方脚本处理。
 - `recipe` 与内嵌 `docs/guides/doctor.md`、`docs/guides/issue-delivery.md`：移除。
-- `cycle`、`milestone`、`project-update`、`initiative-update`：只读列表并入 `project get --include updates` / `initiative get --include updates`，其余走 `linear api` + `linear schema`。
+- `cycle` 用 `linear api` 查询。`milestone` 改用 `project get <id> --include milestones`。读取 `project-update` 和 `initiative-update` 分别用 `project get <id> --include updates` 和 `initiative get <id> --include updates`。发布进展用 `linear api`。
 - `issue pick|title|url|identifier|export`：改用 `issue get --fields` 与 `--if-match` / `--base-file`。
 - `project create|delete|teams`：`teams` 并入 `project get --include teams`，其余走 `linear api`。
 - `initiative create|delete|archive|unarchive|add-project|remove-project`：走 `linear api`。
@@ -440,7 +440,7 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 
 1. `LINEAR_API_KEY`（值原样作为 `Authorization` 请求头；与 `--workspace` 互斥）；
 2. `--workspace <slug>` 指定的已保存凭据；
-3. 项目／用户配置 `workspace` 指定的已保存凭据；
+3. `LINEAR_WORKSPACE`（环境变量优先于 `.env`）、项目配置 `workspace`、用户配置 `workspace` 中第一个已设置的值对应的已保存凭据；
 4. `credentials.toml` 中的 `default` 工作区；
 5. `LINEAR_CLIENT_ID` + `LINEAR_CLIENT_SECRET`（自动 OAuth client credentials，`actor=app`，默认 `LINEAR_CLIENT_SCOPE=read`）。
 

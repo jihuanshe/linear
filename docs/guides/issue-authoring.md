@@ -35,7 +35,9 @@ commands:
 3. `linear initiative get <id> --json`：读取跨项目分流条件。
 4. `linear issue list --url <稳定来源 URL> --json` 或 `linear issue search <关键词>` 查重。
 
-创建 Issue 时用 `issue create --team <key> --title <标题> --body-file body.md --json`；不希望套用团队默认模板时加 `--no-use-default-template`。需要基于已有父 Issue 创建子任务时传 `--parent <id>`，未显式传 `--project` 时会自动继承父 Issue 的项目。需要委派给工作区 Agent 账号（`user list --json` 中 `app: true` 且 `isAssignable: true`）时传 `--delegate <agent>`（与人类负责人 `--assignee` 相互独立，更新时可用 `--clear-delegate` 清空）；设置或变更 `delegate` 可能直接启动该 Agent 的会话。
+用 `linear issue create --team <key> --title <标题> --body-file body.md --json` 创建 Issue。跳过团队默认模板加 `--no-use-default-template`。创建子任务时传 `--parent <id>`，未指定 `--project` 时继承父 Issue 的项目。
+
+**设置或更换 Agent 可能立即启动任务。** 用 `linear user list --all --json` 查找 `app: true` 且 `isAssignable: true` 的账号。用 `--delegate <agent>` 委派，更新时用 `--clear-delegate` 取消。委派不会改变负责人 `--assignee`。
 
 ## 证据放置
 
@@ -51,7 +53,9 @@ commands:
 
 ## 维护正文与讨论
 
-编辑已有正文前，先用 `linear issue get <issue> --json > original.json` 保存完整快照（不要加 `--fields`），或记下 `meta.hashes.description`，再用 `issue update --base-file original.json --body-file desired.md --json` 提交；局部微调可直接用 `--replace-old`／`--replace-new`。详细保护与冲突处理见 `linear guide automation`，Markdown 提及与折叠语法见 `linear guide markdown`。
+编辑前用 `linear issue get ENG-123 --json > original.json` 保存完整快照，不加 `--fields`。将新正文写入 `desired.md` 后，运行 `linear issue update ENG-123 --base-file original.json --body-file desired.md --json`。
+
+只改一处可用 `--replace-old` 和 `--replace-new`。原值检查和冲突处理见 `linear guide automation`，成员提及与折叠语法见 `linear guide markdown`。
 
 讨论形成结论后，用 `issue comment resolve <rootCommentId>` 收束线程；如需指定结论回复，先在同一根评论下发回复再传入 `--resolving-comment <replyId>`：
 
