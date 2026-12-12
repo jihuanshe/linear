@@ -30,7 +30,7 @@ commands:
 
 # 无人值守执行与写入结果
 
-v2 契约（`contract: 2`）统一了 JSON 信封、写入效果与退出码。自动化写脚本运行前应先通过 `linear version --json` 核对 `.contract == 2`。
+自动化脚本写入前，先用 `linear version --json` 确认 `.contract == 2`。
 
 ## 保存讨论开始时的依据
 
@@ -63,9 +63,9 @@ linear issue update ENG-123 \
 
 ## CLI 能检查什么
 
-Linear API 不提供服务端条件写入、锁或事务，所有写前比较都是基于**最终窄读**的原值比较：只要初读后经过按名 lookup、外部编辑器、文件上传或 Document 锚点分页，派发 mutation 前都会再读一次目标对象检测并发漂移。
+如果读取后还需解析名称、打开编辑器、上传文件或分页检查行内评论，CLI 会在提交前重新读取相关字段。发现原值冲突时返回 `ConflictError`（退出码 `6`），不发送更新请求。Linear 不会锁定对象，最后一次检查与写入之间仍可能有其他人修改。
 
-- 全量替换长文本或集合字段（`--label` 与 `project update --team`）默认要求 `--if-match`／`--base-file` 或 `--unprotected`（`issue update --team` 是单引用字段，按需用 `--expect-field team` 校验）；发现冲突返回 `ConflictError`（退出码 `6`）且不发 mutation。
+- 替换整段长文本用 `--if-match` 或 `--base-file`。替换整组标签（`--label`）或项目团队（`project update --team`）只能用 `--base-file` 检查原值。移动单条 Issue 到其他团队时，可用 `--base-file` 配合 `--expect-field team` 检查原团队。
 - `--unprotected` 仅跳过原值比较，不跳过身份、归档拒写、跨工作区 URL 核对等校验。**`document update` 修改 `content` 时的开放行内评论锚点守卫只能由 `--allow-anchor-loss` 放行，`--unprotected` 不会跳过。**
 - `issue update` 与 `project update` 的 `--add-label`／`--remove-label` 均使用原生增量 mutation，不覆盖他人并发添加的标签。
 - `issue relation add` 检查唯一性与非自指；`issue relation delete <issue> <type> <related>` 按边三元组幂等删除，边不存在时返回 `effect: "none"`。
@@ -99,4 +99,8 @@ Linear API 不提供服务端条件写入、锁或事务，所有写前比较都
 
 列表命令默认 `--limit 50`，返回 `{nodes, pageInfo, meta}`（含 `meta.organization`）；全量翻页传 `--all`。使用完整集合前检查 `.pageInfo.hasNextPage == false`。
 
-已知一批 Issue 编号时用 `issue list --id` 或 `--id-file <path|->`（每行一个编号，不可与筛选或 `--limit` 混用），即使只传 1 个 ID 也返回 `{nodes, pageInfo, meta, resolutions, reconciliation}`（`pageInfo` 游标固定为 `null`），自动处理迁移前旧编号并逐项对账缺失项；仅对无部分数据的 GraphQL complexity 错误拆批并同步收紧 `first`，绝不对 HTTP 429 拆批。
+按编号查 Issue 用 `issue list --id` 或 `--id-file <path|->`（每行一个编号），支持迁移前的旧编号，不能与筛选或 `--limit` 混用。即使只传一个编号，JSON 也包含 `resolutions` 和 `reconciliation`，`pageInfo` 的游标为 `null`。
+
+**退出码为 `0` 也可能有编号未找到。** 检查 `reconciliation.notFound`，从 `resolutions` 中筛出 `status` 为 `not_found` 的 `input`。
+
+只有 GraphQL 报查询复杂度超限且未返回部分数据时，CLI 才会拆批并调小 `first`。HTTP 429 不会触发拆批。

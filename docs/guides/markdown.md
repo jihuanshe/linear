@@ -22,7 +22,7 @@ commands:
 
 提及成员时写入查询返回的完整 Linear 资料 URL；命名成员链接同样会触发提及。不要写裸 `@name`。
 
-用 `linear user list --include teams --json`（含已停用成员加 `--include-disabled`）核对 `id`、名称与邮箱后，原样复制 `url` 字段，不手工拼接：
+用 `linear user list --all --include teams --json` 核对 `id`、名称与邮箱，原样复制 `url` 字段。查已停用成员时加 `--include-disabled`。
 
 ```text
 https://linear.app/acme/profiles/someuser 请确认这个接口的验收标准。
@@ -45,7 +45,7 @@ Issue 描述、评论和文档正文使用 `+++` 折叠块，结论、阻塞与�
 ## 提交、编辑器与读回边界
 
 - 行内参数 `--body`／`--description`／`--content` 一律按字面文本处理，不解析 `@file` 或 `-`；多行正文请走 `*-file <path|->`（UTF-8）或 `--edit`。
-- `--edit` 按 `git config --global core.editor` → `$EDITOR` → `$VISUAL` 解析并按 POSIX 引号拆分为 argv（支持 `code --wait`）；编辑前冻结当前令牌，编辑后经最终窄读检测并发修改。
+- `--edit` 依次查找 `git config --global core.editor`、`$EDITOR`、`$VISUAL`，按 POSIX 引号规则解析参数（支持 `code --wait`）。CLI 在打开编辑器前记录原值，提交前重新读取并检查是否有人修改。
 - 原值比较始终字节精确比较。写后读回时，Issue `description`、Document／Project／Initiative `content` 与 Comment `body` 使用有方向 Markdown 等价比较，接受以下 Linear 已知改写（反方向改写、目标 URL 或文本语义变化仍判为不一致）：
   - **列表与任务列表**：无序列表符号统一为 `*`、列表紧凑／松散切换（如嵌套引用块前插空行）、GFM 任务列表 `[x]` 转为 `[X]`。
   - **GFM 表格**：分隔行归一并去掉列对齐标记（如 `| :--- | ---: |` 改为 `| -- | -- |`）。

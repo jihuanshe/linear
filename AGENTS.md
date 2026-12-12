@@ -42,7 +42,7 @@
 
 - Issue、Comment、Project、Initiative、Document 的字段替换通过 `internal/basis` 共用原值比较；读取保留 `{data, meta}`（含 `meta.organization` 与 `meta.hashes`）、稳定 ID，以及字段缺失与显式 `null` 的区别。透传给用户的 Linear 数据、GraphQL 变量与过滤条件保持原始 JSON，不为读取方便改成结构体。
 - 原始读取在讨论或编辑前保存，提交前再做最终窄读，不能临时读取新值冒充原值。只提交判定为写入的字段，一个字段冲突就拒绝整个更新。写前对受保护的长文本按原始字节比较，引用字段只比较 ID，其余字段按 SPEC 第 6.1 节的类型规则比较；写后读回才对 Markdown 字段按 `internal/markdown` 的往返等价验证（SPEC 第 6.2 节）。不要把 Markdown 等价比较用在写前，否则会覆盖并发编辑。
-- 默认缺依据就拒绝；`--unprotected` 只跳过原值比较，保留领域校验。Document 行内评论锚点检查是独立守卫，只有 `--allow-anchor-loss` 能放行。原生增量 mutation（如 `projectAddLabel`）不改成整集合替换，读回按目标成员关系核验。
+- 全量替换受保护的长文本或集合时，默认要求原值依据。离散字段按显式 `--expect` 或 `--expect-field` 检查。`--unprotected` 只跳过原值比较，保留领域校验。只有 `--allow-anchor-loss` 能允许丢失 Document 行内评论锚点。原生增量 mutation（如 `projectAddLabel`）不改成整集合替换，读回按目标成员关系核验。
 - 实际 mutation 使用解析后的同一 UUID；按名解析里程碑或团队作用域字段后，最终窄读核验所依赖的项目或团队没有漂移。
 - 原生 `api` 是明确例外：mutation 要求 `--unprotected`，原样保留 GraphQL 响应，自动分页只处理 query。
 
