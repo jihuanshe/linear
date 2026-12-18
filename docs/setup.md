@@ -19,10 +19,15 @@ LINEAR_VERSION="<tag>" bash install.sh --strict                   # 安装指定
 
 ### Orb setup
 
-Linux x86_64、Linux aarch64／arm64 和 macOS arm64 可以使用 Release 资产 `install.sh`。依赖 Bash、curl、tar（支持 xz）及 `sha256sum` 或 `shasum`。在各仓库 `.agents/setup` 的其他 PATH 初始化之后加入：
+在集换社的 Amp Orb 中，工作区的 Linear Skill 会在需要操作 Linear 时准备 CLI。下游仓库无需把安装脚本复制到 `.agents/setup`。
+
+如果构建或测试直接调用 `linear`，仓库仍需显式安装这个依赖。固定 Release 版本，下载对应的 `install.sh`，运行 `bash install.sh --version <tag> --strict`，让安装失败时构建也失败。
+
+### 手动安装
+
+Linux x86_64、Linux aarch64／arm64 和 macOS arm64 可以使用 Release 资产 `install.sh`。依赖 Bash、curl、tar（支持 xz）及 `sha256sum` 或 `shasum`。下面的示例适用于安装失败也能继续的环境：
 
 ```bash
-# Linear CLI：https://github.com/jihuanshe/linear/blob/main/docs/setup.md#orb-setup
 if linear_installer="$(mktemp 2>/dev/null)"; then
   linear_curl=0
   linear_http="$(curl -q -fsSL --proto '=https' --retry 2 --retry-all-errors --retry-max-time 60 \
