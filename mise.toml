@@ -2,7 +2,7 @@ min_version = "2026.10.6"
 
 [tools]
 go = "1.27.4"
-node = "26.11.1"
+node = "26.15.1"
 dprint = "0.66.2"
 "npm:markdownlint-cli2" = "0.23.3"
 "github:huacnlee/autocorrect" = "2.16.3"
