@@ -64,9 +64,9 @@ linear auth login --oauth
 linear auth whoami --json   # 检查 source 为 oauth、actor 为 user 和 organization.urlKey
 ```
 
-登录请求个人读写权限。SSH 会自动改用手动回调，Orb 或本机端口被占用时运行 `linear auth login --oauth --no-browser`。在本机浏览器打开终端打印的链接，授权后即使页面无法连接，也可从地址栏复制完整回调 URL，在 5 分钟内粘回发起登录的终端。**回调地址含一次性授权码，不要贴进聊天或日志。**
+登录请求个人读写权限，应用需要返回 `refresh_token` 才能让 CLI 自动续期。SSH 会自动改用手动回调，Orb 或本机端口被占用时运行 `linear auth login --oauth --no-browser`。在本机浏览器打开终端打印的链接，授权后即使页面无法连接，也可从地址栏复制完整回调 URL，在 5 分钟内粘回发起登录的终端。**回调地址含一次性授权码，不要贴进聊天或日志。**
 
-令牌自动刷新，`auth key` 不导出浏览器令牌。`linear auth logout <workspace>` 先吊销授权，失败时保留凭据供重试。浏览器登录只使用 Linear 官方 API，需要移除 `LINEAR_GRAPHQL_ENDPOINT` 的自定义地址。已配置 `LINEAR_API_KEY` 时，普通命令仍优先使用它。
+令牌自动刷新，`auth key` 不导出浏览器令牌。`linear auth logout <workspace>` 先吊销授权，失败时保留凭据供重试，无法解析的 OAuth 条目会直接清理本地记录。浏览器登录只使用 Linear 官方 API，需要移除 `LINEAR_GRAPHQL_ENDPOINT` 的自定义地址。已配置 `LINEAR_API_KEY` 时，普通命令仍优先使用它。
 
 ### 个人 API key
 
@@ -166,11 +166,11 @@ issue_create_assign_self = "never"
 
 ## 在终端查看截图
 
-在 Rex、kitty 或 Ghostty 里直接运行 `linear issue get ENG-1` 或 `linear document get <slug>`，CLI 默认在 Markdown 图片链接下方预览 Linear 托管的 PNG。加 `--include comments` 也能看到评论里的截图。预览成功且安装了 `less` 时，长内容自动分页，按 `q` 退出。用管道把输出交给 `less` 时只会得到原文。
+在 Rex、kitty 或 Ghostty 里直接运行 `linear issue get ENG-1` 或 `linear document get <slug>`，CLI 默认在 Markdown 图片链接下方预览 Linear 托管的 PNG。加 `--include comments` 也能看到评论里的截图。预览成功且安装了 `less` 时，长内容自动分页，按 `q` 退出。设置 `PAGER=cat` 可关闭自动分页。用管道把输出交给 `less` 时只会得到原文。
 
 在项目或用户 TOML 中设置 `inline_images = false` 可关闭预览。也可以临时运行 `LINEAR_INLINE_IMAGES=0 linear issue get ENG-1`。环境变量接受 `true`、`false`、`1` 和 `0`。使用 tmux、screen、其他不支持的终端或设置 `NO_COLOR` 时，CLI 保留链接，不下载图片。
 
-在 macOS 和 Linux 上，预览过的截图存入当前用户缓存目录下的 `jihuanshe-linear-images`。如需清除本地副本，可删除该子目录。缓存目录权限不安全或无法确认时，CLI 跳过磁盘缓存。
+在 macOS 和 Linux 上，用静态 API key 预览过的截图存入当前用户缓存目录下的 `jihuanshe-linear-images`。浏览器 OAuth 和 client credentials 使用临时令牌，不写入磁盘缓存。如需清除本地副本，可删除该子目录。缓存目录权限不安全或无法确认时，CLI 跳过磁盘缓存。
 
 ## 运行时开关
 

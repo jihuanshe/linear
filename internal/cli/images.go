@@ -18,10 +18,14 @@ func imageView(rt *Runtime, style *ui.Style) (io.Writer, func()) {
 		return rt.Stdout, func() {}
 	}
 	ctx, cancel := context.WithTimeout(rt.DispatchCtx, min(rt.Timeout, 15*time.Second))
-	cachePrivate := rt.principal != nil && rt.principal.OAuth == nil && rt.principal.UserOAuth == nil
+	if rt.principal == nil {
+		return rt.Stdout, cancel
+	}
+	cachePrivate := rt.principal.OAuth == nil && rt.principal.UserOAuth == nil
 	enabled := style.EnableImages(ctx, rt.Stdout, rt.principal.AuthorizationHeader, cachePrivate)
 	stdout, ok := rt.Stdout.(*os.File)
-	if !ok || os.Getenv("PAGER") == "cat" || !enabled {
+	pager, _ := rt.mergedEnv("PAGER")
+	if !ok || pager == "cat" || !enabled {
 		return rt.Stdout, cancel
 	}
 	var page bytes.Buffer
@@ -33,6 +37,11 @@ func imageView(rt *Runtime, style *ui.Style) (io.Writer, func()) {
 			// The pager only needs xterm controls. Host-specific terminfo may
 			// be absent on SSH hosts. Mark kitty's private-use cell printable.
 			cmd.Env = []string{"TERM=xterm-256color", "LESSSECURE=1", "LESSCHARSET=utf-8", "LESSUTFCHARDEF=10EEEE:p"}
+			for _, name := range []string{"TERMINFO", "TERMINFO_DIRS"} {
+				if value, ok := os.LookupEnv(name); ok {
+					cmd.Env = append(cmd.Env, name+"="+value)
+				}
+			}
 			if cmd.Start() == nil {
 				_ = cmd.Wait()
 				return

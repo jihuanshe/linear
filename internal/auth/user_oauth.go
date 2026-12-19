@@ -60,6 +60,9 @@ func (g UserGrant) exchange(ctx context.Context, form url.Values) (*UserGrant, e
 	}
 	status, ok := userPost(ctx, "token", form, &result)
 	if !ok || status < http.StatusOK || status >= http.StatusMultipleChoices || !strings.EqualFold(result.Type, "Bearer") || !bearerTokenRe.MatchString(result.Access) || result.Refresh == "" || result.Lifetime <= 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, clierr.Auth("Linear OAuth token exchange failed.", "Check the application and callback URL. If authorization expired, run `linear auth login --oauth` again.")
 	}
 	g.Access, g.Refresh, g.Expires = result.Access, result.Refresh, time.Now().Unix()+result.Lifetime
@@ -101,16 +104,35 @@ func IsUserOAuthCredential(secret string) bool {
 	return strings.HasPrefix(secret, grantPrefix)
 }
 
+// IsValidUserOAuthCredential reports whether secret contains a complete saved
+// browser grant without exposing any token fields to callers.
+func IsValidUserOAuthCredential(secret string) bool {
+	g, err := parseGrant(secret)
+	return err == nil && g != nil
+}
+
+type revokeResponse struct {
+	Success          *bool  `json:"success"`
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+}
+
+func revocationAlreadyGone(result revokeResponse) bool {
+	code := strings.ToLower(strings.TrimSpace(result.Error))
+	if code == "invalid_grant" || code == "invalid_token" || code == "token_expired" || code == "token_revoked" {
+		return true
+	}
+	detail := strings.ToLower(strings.TrimSpace(result.Error + " " + result.ErrorDescription))
+	return strings.Contains(detail, "already revoked") || strings.Contains(detail, "expired") || strings.Contains(detail, "revoked")
+}
+
 func RevokeUser(ctx context.Context, secret string) error {
 	g, err := parseGrant(secret)
 	if err != nil || g == nil {
 		return err
 	}
 	revoke := func(token, hint string) bool {
-		var result struct {
-			Success *bool  `json:"success"`
-			Error   string `json:"error"`
-		}
+		var result revokeResponse
 		status, ok := userPost(ctx, "revoke", url.Values{"token": {token}, "token_type_hint": {hint}}, &result)
 		if !ok {
 			return false
@@ -118,7 +140,7 @@ func RevokeUser(ctx context.Context, secret string) error {
 		if status >= http.StatusOK && status < http.StatusMultipleChoices {
 			return result.Success == nil || *result.Success
 		}
-		return (status == http.StatusBadRequest || status == http.StatusUnauthorized) && result.Error == "Token has already been revoked."
+		return (status == http.StatusBadRequest || status == http.StatusUnauthorized) && revocationAlreadyGone(result)
 	}
 	// Revoking only the refresh token may leave an unexpired access token usable.
 	access := revoke(g.Access, "access_token")
@@ -135,14 +157,44 @@ type UserSession struct {
 	dispatchCtx     context.Context
 }
 
+func withDispatchCancellation(ctx, dispatch context.Context) (context.Context, context.CancelFunc) {
+	if dispatch == nil {
+		return ctx, func() {}
+	}
+	merged, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-dispatch.Done():
+			cancel()
+		case <-merged.Done():
+		}
+	}()
+	return merged, cancel
+}
+
 func (s *UserSession) Token(ctx context.Context, rejected string) (string, error) {
+	if s.dispatchCtx != nil {
+		if err := s.dispatchCtx.Err(); err != nil {
+			return "", err
+		}
+	}
 	current := s.grant.Load()
-	valid := func(g *UserGrant) bool { return time.Now().Unix()+60 < g.Expires && "Bearer "+g.Access != rejected }
+	valid := func(g *UserGrant) bool {
+		return g != nil && time.Now().Unix()+60 < g.Expires && "Bearer "+g.Access != rejected
+	}
 	if valid(current) {
 		return "Bearer " + current.Access, nil
 	}
-	lock, err := keyring.LockCredentials(ctx, s.path)
+	if current == nil {
+		return "", clierr.Auth("Saved OAuth credential unavailable.", "Run `linear auth login --oauth` again.")
+	}
+	requestCtx, cancel := withDispatchCancellation(ctx, s.dispatchCtx)
+	defer cancel()
+	lock, err := keyring.LockCredentials(requestCtx, s.path)
 	if err != nil {
+		if requestCtx.Err() != nil {
+			return "", requestCtx.Err()
+		}
 		return "", clierr.Auth("Could not lock credentials for refresh.", "Retry after other logins finish.")
 	}
 	defer lock.Unlock()
@@ -150,29 +202,33 @@ func (s *UserSession) Token(ctx context.Context, rejected string) (string, error
 	if err != nil {
 		return "", clierr.Auth("Cannot read credentials during refresh.", "")
 	}
-	secret, _, err := cf.ResolveSecret(ctx, s.backend, s.workspace)
+	secret, _, err := cf.ResolveSecret(requestCtx, s.backend, s.workspace)
 	if err != nil {
+		if requestCtx.Err() != nil {
+			return "", requestCtx.Err()
+		}
 		return "", clierr.Auth("Saved OAuth credential unavailable.", "Check `linear auth list` and the system keyring.")
 	}
 	g, err := parseGrant(secret)
 	if err != nil || g == nil || g.LoginID != current.LoginID {
 		return "", clierr.Auth("Login changed during this command.", "Check `linear auth whoami` before continuing.")
 	}
-	if s.dispatchCtx != nil {
-		if err := s.dispatchCtx.Err(); err != nil {
-			return "", err
-		}
+	if err := requestCtx.Err(); err != nil {
+		return "", err
 	}
 	if !valid(g) {
-		g, err = g.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})
+		g, err = g.exchange(requestCtx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})
 		if err != nil {
+			return "", err
+		}
+		if err := requestCtx.Err(); err != nil {
 			return "", err
 		}
 		if cf.Inline {
 			cf.InlineKeys[s.workspace] = g.Secret()
 			err = cf.Save()
 		} else {
-			err = s.backend.Set(ctx, s.workspace, g.Secret())
+			err = s.backend.Set(requestCtx, s.workspace, g.Secret())
 		}
 		if err != nil {
 			return "", clierr.Auth("Failed to save refreshed OAuth credentials.", "Check credential storage before retrying.")

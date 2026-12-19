@@ -436,6 +436,24 @@ func TestDownloadAuthHeaderTrustBoundary(t *testing.T) {
 	}
 }
 
+func TestDownloadReturnsSignalWhenDispatchIsCanceled(t *testing.T) {
+	dispatchCtx, cancelDispatch := context.WithCancel(t.Context())
+	cancelDispatch()
+	rt := &Runtime{
+		Root:        &Root{},
+		DispatchCtx: dispatchCtx,
+		InflightCtx: t.Context(),
+		Timeout:     time.Second,
+		Stdout:      io.Discard,
+		Stderr:      io.Discard,
+	}
+	err := (&DownloadCmd{URL: "http://127.0.0.1:1/asset"}).Run(rt)
+	ce := clierr.As(err)
+	if ce.ExitCode() != 130 {
+		t.Fatalf("download exit code = %d, want 130: %v", ce.ExitCode(), err)
+	}
+}
+
 func TestUploadNoAuthHeaderAndNoRedirect(t *testing.T) {
 	var putAuth, putSigned string
 	var putBody []byte

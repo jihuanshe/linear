@@ -232,3 +232,70 @@ func TestUserOAuthLoginDoesNotReplaceSavedGrant(t *testing.T) {
 		t.Fatalf("saved OAuth grant changed: err=%v credentials=%+v", err, reloaded)
 	}
 }
+
+func TestUserOAuthLoginRepairsInvalidSavedGrant(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("LINEAR_API_KEY", "")
+	_ = os.Unsetenv("LINEAR_API_KEY")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "lin_api_new" {
+			t.Errorf("unexpected login probe auth=%q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"organization":{"urlKey":"demo","name":"Demo","id":"org"}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	path := filepath.Join(dir, "linear", "credentials.toml")
+	cf := &keyring.CredentialsFile{
+		Path:       path,
+		Default:    "demo",
+		Workspaces: []string{"demo"},
+		Inline:     true,
+		InlineKeys: map[string]string{"demo": "linear-oauth:corrupt"},
+	}
+	if err := cf.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	rc := Run([]string{"auth", "login", "--key-stdin", "--plaintext"}, BuildInfo{Version: "test"}, strings.NewReader("lin_api_new\n"), &out, &diag, false)
+	if rc != 0 {
+		t.Fatalf("rc=%d stdout=%q stderr=%q", rc, out.String(), diag.String())
+	}
+	reloaded, err := keyring.LoadCredentialsFile(path)
+	if err != nil || reloaded.InlineKeys["demo"] != "lin_api_new" {
+		t.Fatalf("invalid OAuth grant was not replaced: err=%v credentials=%+v", err, reloaded)
+	}
+}
+
+func TestUserOAuthLogoutRemovesInvalidSavedGrant(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	_ = os.Unsetenv("LINEAR_API_KEY")
+
+	path := filepath.Join(dir, "linear", "credentials.toml")
+	cf := &keyring.CredentialsFile{
+		Path:       path,
+		Default:    "demo",
+		Workspaces: []string{"demo"},
+		Inline:     true,
+		InlineKeys: map[string]string{"demo": "linear-oauth:corrupt"},
+	}
+	if err := cf.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	rc := Run([]string{"auth", "logout", "demo", "--json"}, BuildInfo{Version: "test"}, strings.NewReader(""), &out, &diag, false)
+	if rc != 0 {
+		t.Fatalf("rc=%d stdout=%q stderr=%q", rc, out.String(), diag.String())
+	}
+	reloaded, err := keyring.LoadCredentialsFile(path)
+	if err != nil || len(reloaded.Workspaces) != 0 {
+		t.Fatalf("invalid OAuth grant was not removed: err=%v credentials=%+v", err, reloaded)
+	}
+}

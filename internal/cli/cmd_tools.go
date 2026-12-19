@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -769,6 +770,12 @@ func (c *DownloadCmd) Run(rt *Runtime) error {
 		}
 		authHeader, err = p.AuthorizationHeader(rt.InflightCtx)
 		if err != nil {
+			if rt.DispatchCtx != nil && rt.DispatchCtx.Err() != nil {
+				return clierr.Signal(graphql.SignalCodeFromContext(rt.DispatchCtx), clierr.EffectNone)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return clierr.New(clierr.TimeoutError, "Download authentication exceeded its deadline.", "")
+			}
 			return err
 		}
 	}
@@ -796,7 +803,10 @@ func (c *DownloadCmd) Run(rt *Runtime) error {
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
+		if rt.DispatchCtx != nil && rt.DispatchCtx.Err() != nil {
+			return clierr.Signal(graphql.SignalCodeFromContext(rt.DispatchCtx), clierr.EffectNone)
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return clierr.New(clierr.TimeoutError, "Download timed out.", "")
 		}
 		return clierr.Wrap(clierr.NetworkError, fmt.Sprintf("Download failed: %v", err), "", err)
@@ -816,6 +826,9 @@ func (c *DownloadCmd) Run(rt *Runtime) error {
 	}
 	if rt.Root.Output == "" {
 		_, err = io.Copy(rt.Stdout, resp.Body)
+		if err != nil && rt.DispatchCtx != nil && rt.DispatchCtx.Err() != nil {
+			return clierr.Signal(graphql.SignalCodeFromContext(rt.DispatchCtx), clierr.EffectNone)
+		}
 		return err
 	}
 	if dir := filepath.Dir(rt.Root.Output); dir != "" && dir != "." {
@@ -831,6 +844,12 @@ func (c *DownloadCmd) Run(rt *Runtime) error {
 	n, copyErr := io.Copy(io.MultiWriter(f, h), resp.Body)
 	closeErr := f.Close()
 	if copyErr != nil {
+		if rt.DispatchCtx != nil && rt.DispatchCtx.Err() != nil {
+			return clierr.Signal(graphql.SignalCodeFromContext(rt.DispatchCtx), clierr.EffectNone)
+		}
+		if errors.Is(copyErr, context.DeadlineExceeded) {
+			return clierr.New(clierr.TimeoutError, "Download timed out.", "")
+		}
 		return clierr.Wrap(clierr.NetworkError, fmt.Sprintf("Failed writing download: %v", copyErr), "", copyErr)
 	}
 	if closeErr != nil {

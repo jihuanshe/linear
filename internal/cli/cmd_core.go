@@ -329,11 +329,18 @@ func (c *AuthLogoutCmd) Run(rt *Runtime) error {
 		}
 	}
 	secret, _, err := cf.ResolveSecret(rt.InflightCtx, b, target)
-	if err != nil && !errors.Is(err, keyring.ErrCredentialMissing) {
+	localOnly := errors.Is(err, keyring.ErrCredentialMissing)
+	if err != nil && !localOnly {
 		return clierr.Auth(err.Error(), "")
 	}
-	if err := auth.RevokeUser(rt.InflightCtx, secret); err != nil {
-		return err
+	if err == nil {
+		if revokeErr := auth.RevokeUser(rt.InflightCtx, secret); revokeErr != nil {
+			if auth.IsUserOAuthCredential(secret) && !auth.IsValidUserOAuthCredential(secret) {
+				localOnly = true
+			} else {
+				return revokeErr
+			}
+		}
 	}
 	if !cf.Inline {
 		if err := b.Delete(rt.InflightCtx, target); err != nil {
@@ -370,7 +377,11 @@ func (c *AuthLogoutCmd) Run(rt *Runtime) error {
 		return output.EmitJSON(rt.Stdout, map[string]any{"removed": target, "default": newDef}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Removed credentials for %s\n", target)
+		if localOnly {
+			_, _ = fmt.Fprintf(rt.Stdout, "Removed credentials for %s (local cleanup)\n", target)
+		} else {
+			_, _ = fmt.Fprintf(rt.Stdout, "Removed credentials for %s\n", target)
+		}
 	}
 	return nil
 }
@@ -464,7 +475,8 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 			return clierr.Validation("Browser OAuth requires the official Linear endpoint.", "Unset LINEAR_GRAPHQL_ENDPOINT.")
 		}
 		clientID, _ := rt.BaseEnv("LINEAR_OAUTH_CLIENT_ID")
-		if strings.TrimSpace(clientID) == "" {
+		clientID = strings.TrimSpace(clientID)
+		if clientID == "" {
 			return clierr.Validation("Set LINEAR_OAUTH_CLIENT_ID to the Linear OAuth application's client ID.", "Register this callback URL: "+oauthRedirect)
 		}
 		code, verifier, err := browserCode(rt, clientID, c.NoBrowser)
@@ -509,13 +521,13 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 	}
 	if slices.Contains(cf.Workspaces, ws) {
 		previous, _, previousErr := cf.ResolveSecret(rt.InflightCtx, backend, ws)
-		if previousErr != nil {
+		if previousErr != nil && !errors.Is(previousErr, keyring.ErrCredentialMissing) {
 			return clierr.Auth(
 				fmt.Sprintf("Could not inspect the existing credential for %q: %v", ws, previousErr),
 				"Repair or log out the existing workspace credential before retrying.",
 			)
 		}
-		if auth.IsUserOAuthCredential(previous) {
+		if previousErr == nil && auth.IsUserOAuthCredential(previous) && auth.IsValidUserOAuthCredential(previous) {
 			return clierr.Conflict(
 				fmt.Sprintf("Workspace %q already has browser OAuth credentials.", ws),
 				fmt.Sprintf("Run `linear auth logout %s` first so the old access and refresh tokens can be revoked, then retry this login.", ws),
