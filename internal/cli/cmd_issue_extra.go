@@ -1029,113 +1029,72 @@ type IssueRelationCmd struct {
 	Delete RelationDeleteCmd `cmd:"" outputs:"text,json,quiet" writes:"true" help:"Delete a typed relation between two issues (idempotent)."`
 }
 
-type relationEdge struct {
-	ID           string         `json:"id"`
-	Type         string         `json:"type"`
-	Issue        map[string]any `json:"issue,omitempty"`
-	RelatedIssue map[string]any `json:"relatedIssue,omitempty"`
-	// issueID and relatedIssueID are the typed reads of Issue.id and
-	// RelatedIssue.id; unexported, so the JSON output is unchanged.
-	issueID, relatedIssueID string
-}
-
-// relationRow is the typed view of a relation node (see teamRow).
 type relationRow struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Issue struct {
-		ID string `json:"id"`
-	} `json:"issue"`
-	RelatedIssue struct {
-		ID string `json:"id"`
-	} `json:"relatedIssue"`
+	ID           string `json:"id"`
+	Type         string `json:"type"`
+	Issue        idNode `json:"issue"`
+	RelatedIssue idNode `json:"relatedIssue"`
 }
 
-func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID string) ([]relationEdge, error) {
-	out, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[relationRow]], error) {
-		raw, err := queryExec(ctx, client, `query OutRelations($id: String!, $first: Int, $after: String) {
+func (r relationRow) matches(kind, from, to string) bool {
+	if r.Type != kind {
+		return false
+	}
+	return (r.Issue.ID == from && r.RelatedIssue.ID == to) ||
+		((kind == "related" || kind == "similar") && r.Issue.ID == to && r.RelatedIssue.ID == from)
+}
+
+func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID string) ([]passNode[relationRow], error) {
+	const outgoing = `query OutRelations($id: String!, $first: Int, $after: String) {
   issue(id: $id) {
     relations(first: $first, after: $after) {
       nodes { id type issue { id identifier title } relatedIssue { id identifier title } }
       pageInfo { hasNextPage endCursor }
     }
   }
-}`, map[string]any{"id": issueID, "first": first, "after": after})
-		if err != nil {
-			return Connection[passNode[relationRow]]{}, err
-		}
-		var d struct {
-			Issue *struct {
-				Relations Connection[passNode[relationRow]] `json:"relations"`
-			} `json:"issue"`
-		}
-		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[relationRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
-		}
-		if d.Issue == nil {
-			return Connection[passNode[relationRow]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
-		}
-		return d.Issue.Relations, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	inc, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[relationRow]], error) {
-		raw, err := queryExec(ctx, client, `query InRelations($id: String!, $first: Int, $after: String) {
+}`
+	const incoming = `query InRelations($id: String!, $first: Int, $after: String) {
   issue(id: $id) {
-    inverseRelations(first: $first, after: $after) {
+    relations: inverseRelations(first: $first, after: $after) {
       nodes { id type issue { id identifier title } relatedIssue { id identifier title } }
       pageInfo { hasNextPage endCursor }
     }
   }
-}`, map[string]any{"id": issueID, "first": first, "after": after})
+}`
+	var edges []passNode[relationRow]
+	for _, query := range []string{outgoing, incoming} {
+		nodes, _, err := fetchAllPages(ctx, 0, true, 100, func(ctx context.Context, after *string, first int) (Connection[passNode[relationRow]], error) {
+			raw, err := queryExec(ctx, client, query, map[string]any{"id": issueID, "first": first, "after": after})
+			if err != nil {
+				return Connection[passNode[relationRow]]{}, err
+			}
+			var d struct {
+				Issue *struct {
+					Relations Connection[passNode[relationRow]] `json:"relations"`
+				} `json:"issue"`
+			}
+			if err := raw.DecodeData(&d); err != nil {
+				return Connection[passNode[relationRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
+			}
+			if d.Issue == nil {
+				return Connection[passNode[relationRow]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
+			}
+			return d.Issue.Relations, nil
+		})
 		if err != nil {
-			return Connection[passNode[relationRow]]{}, err
+			return nil, err
 		}
-		var d struct {
-			Issue *struct {
-				InverseRelations Connection[passNode[relationRow]] `json:"inverseRelations"`
-			} `json:"issue"`
-		}
-		if err := raw.DecodeData(&d); err != nil {
-			return Connection[passNode[relationRow]]{}, clierr.Wrap(clierr.GraphQLError, "Invalid issue relations response.", "", err)
-		}
-		if d.Issue == nil {
-			return Connection[passNode[relationRow]]{}, clierr.NotFound(fmt.Sprintf("Issue %q not found.", issueID), "")
-		}
-		return d.Issue.InverseRelations, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	edges := make([]relationEdge, 0, len(out)+len(inc))
-	edge := func(n passNode[relationRow]) relationEdge {
-		im, _ := n.Raw["issue"].(map[string]any)
-		rm, _ := n.Raw["relatedIssue"].(map[string]any)
-		return relationEdge{ID: n.View.ID, Type: n.View.Type, Issue: im, RelatedIssue: rm,
-			issueID: n.View.Issue.ID, relatedIssueID: n.View.RelatedIssue.ID}
-	}
-	for _, n := range out {
-		edges = append(edges, edge(n))
-	}
-	for _, n := range inc {
-		edges = append(edges, edge(n))
+		edges = append(edges, nodes...)
 	}
 	return edges, nil
 }
 
 func normalizeRelationType(raw string) (apiType string, flipped bool, err error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "blocks":
-		return "blocks", false, nil
-	case "blocked-by", "blocked_by":
+	switch kind := strings.ToLower(strings.TrimSpace(raw)); kind {
+	case "blocks", "related", "duplicate", "similar":
+		return kind, false, nil
+	case "blocked-by":
 		return "blocks", true, nil
-	case "related":
-		return "related", false, nil
-	case "duplicate":
-		return "duplicate", false, nil
-	case "similar":
-		return "similar", false, nil
 	default:
 		return "", false, clierr.Validation(
 			fmt.Sprintf("Invalid relation type %q.", raw),
@@ -1146,7 +1105,7 @@ func normalizeRelationType(raw string) (apiType string, flipped bool, err error)
 
 type RelationAddCmd struct {
 	Issue   string `arg:"" help:"Source issue UUID, identifier, or URL."`
-	Type    string `arg:"" help:"Relation type: blocks, blocked-by, related, duplicate, or similar (deprecated)."`
+	Type    string `arg:"" help:"Relation type: blocks, blocked-by, related, duplicate, or similar."`
 	Related string `arg:"" help:"Target issue UUID, identifier, or URL."`
 }
 
@@ -1185,25 +1144,24 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 		return err
 	}
 	for _, e := range edges {
-		eidFrom, eidTo := e.issueID, e.relatedIssueID
+		eidFrom, eidTo := e.View.Issue.ID, e.View.RelatedIssue.ID
 		betweenPair := (eidFrom == src.Record.ID && eidTo == dst.Record.ID) || (eidFrom == dst.Record.ID && eidTo == src.Record.ID)
 		if !betweenPair {
 			continue
 		}
-		same := e.Type == apiType && ((eidFrom == fromID && eidTo == toID) || apiType == "related" || apiType == "similar")
-		if same {
+		if e.View.matches(apiType, fromID, toID) {
 			if rt.Root.JSON {
 				return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: e})
 			}
 			return nil
 		}
 		return clierr.Conflict(
-			fmt.Sprintf("Cannot add %s %s %s: conflicting relation (%s) already exists.", src.Record.Identifier, c.Type, dst.Record.Identifier, e.Type),
+			fmt.Sprintf("Cannot add %s %s %s: conflicting relation (%s) already exists.", src.Record.Identifier, c.Type, dst.Record.Identifier, e.View.Type),
 			"Delete the existing relation explicitly before adding a different type or direction.",
 		)
 	}
 	var rcpt struct {
-		IssueRelation passNode[linearNode] `json:"issueRelation"`
+		IssueRelation passNode[relationRow] `json:"issueRelation"`
 	}
 	if err := mutate(rt, client, `mutation AddRelation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } } } }`, map[string]any{"input": map[string]any{"issueId": fromID, "relatedIssueId": toID, "type": apiType}}, "issueRelationCreate", "Relation creation", &rcpt); err != nil {
 		return err
@@ -1254,31 +1212,24 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	var match *relationEdge
-	for i := range edges {
-		e := &edges[i]
-		eidFrom, eidTo := e.issueID, e.relatedIssueID
-		if e.Type == apiType && ((eidFrom == fromID && eidTo == toID) || ((apiType == "related" || apiType == "similar") && eidFrom == toID && eidTo == fromID)) {
-			match = e
-			break
-		}
-	}
-	if match == nil {
+	i := slices.IndexFunc(edges, func(e passNode[relationRow]) bool {
+		return e.View.matches(apiType, fromID, toID)
+	})
+	if i < 0 {
 		if rt.Root.JSON {
 			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"deleted": false}})
 		}
 		return nil
 	}
-	var rcpt struct {
-	}
-	if err := mutate(rt, client, `mutation DeleteRelation($id: String!) { issueRelationDelete(id: $id) { success entityId } }`, map[string]any{"id": match.ID}, "issueRelationDelete", "Relation deletion", &rcpt); err != nil {
+	id := edges[i].View.ID
+	if err := mutate(rt, client, `mutation DeleteRelation($id: String!) { issueRelationDelete(id: $id) { success } }`, map[string]any{"id": id}, "issueRelationDelete", "Relation deletion", nil); err != nil {
 		return err
 	}
 	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": match.ID, "deleted": true}})
+		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": id, "deleted": true}})
 	}
 	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Deleted relation %s\n", match.ID)
+		_, _ = fmt.Fprintf(rt.Stdout, "Deleted relation %s\n", id)
 	}
 	return nil
 }

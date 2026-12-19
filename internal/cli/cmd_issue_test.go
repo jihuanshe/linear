@@ -175,13 +175,14 @@ func TestExpectComparesIDsAndEmptyForNull(t *testing.T) {
 		{[]string{"--expect", "state=Backlog"}, 6},
 		{[]string{"--expect", "team=ENG"}, 6},
 		{[]string{"--expect", "assignee=null"}, 6},
+		{[]string{"--expect", "milestone=stale", "--expect", "projectMilestone="}, 2},
 		{[]string{"--expect-field", "state=" + stateID}, 2},
-		{[]string{"--expect", "state=" + stateID, "--expect", "assignee="}, 0},
+		{[]string{"--expect", "state=" + stateID, "--expect", "assignee=", "--expect", "projectMilestone="}, 0},
 	} {
 		muts.Store(0)
 		args := append([]string{"issue", "update", "ENG-1", "--title", "New", "--json"}, tc.args...)
-		if rc, out, _ := runCLI("", args...); rc != tc.rc {
-			t.Errorf("%v: rc=%d, want %d; stdout=%s", tc.args, rc, tc.rc, out)
+		if rc, out, _ := runCLI("", args...); rc != tc.rc || (tc.rc != 0 && muts.Load() != 0) {
+			t.Errorf("%v: rc=%d, want %d; mutations=%d stdout=%s", tc.args, rc, tc.rc, muts.Load(), out)
 		}
 	}
 }

@@ -14,8 +14,7 @@ import (
 
 var projectURLRe = regexp.MustCompile(`(?i)^https?://linear\.app/([^/]+)/project/([^/?#]+)(?:[/?#].*)?$`)
 
-// FavoriteCmd unifies v1's separate `issue favorite` and `project favorite`
-// domains into 3 leaves (`list`, `add`, `remove`).
+// FavoriteCmd exposes one favorite domain for issues and projects.
 type FavoriteCmd struct {
 	List   FavoriteListCmd   `cmd:"" outputs:"text,json,jsonl,quiet" help:"List favorites (includes createdAt)."`
 	Add    FavoriteAddCmd    `cmd:"" outputs:"text,json,jsonl,quiet" writes:"true" help:"Add one or more issues/projects to favorites (idempotent)."`

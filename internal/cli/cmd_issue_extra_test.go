@@ -639,7 +639,7 @@ func TestIssueRelationAddReceiptShapeConsistent(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":{"issue":{"relations":{"nodes":` + nodes + `,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
 		case strings.Contains(req.Query, "InRelations"):
-			_, _ = w.Write([]byte(`{"data":{"issue":{"inverseRelations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
+			_, _ = w.Write([]byte(`{"data":{"issue":{"relations":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
 		case strings.Contains(req.Query, "issueRelationCreate"):
 			created = true
 			_, _ = w.Write([]byte(`{"data":{"issueRelationCreate":{"success":true,"issueRelation":{"id":"` + relID + `","type":"blocks","issue":{"id":"` + iss1 + `","identifier":"ENG-1","title":"One"},"relatedIssue":{"id":"` + iss2 + `","identifier":"ENG-2","title":"Two"}}}}}`))

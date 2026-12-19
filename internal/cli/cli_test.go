@@ -8,17 +8,20 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alecthomas/kong"
 	"github.com/charmbracelet/x/ansi"
@@ -30,6 +33,29 @@ import (
 	"github.com/jihuanshe/linear/internal/ui"
 	"github.com/vektah/gqlparser/v2"
 )
+
+func TestRunReleasesSignalWatcher(t *testing.T) {
+	watchersBefore := countSignalWatchers()
+	for range 50 {
+		if rc := Run([]string{"version", "--json"}, BuildInfo{}, strings.NewReader(""), io.Discard, io.Discard, false); rc != 0 {
+			t.Fatalf("version failed with exit code %d", rc)
+		}
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && countSignalWatchers() > watchersBefore {
+		time.Sleep(time.Millisecond)
+	}
+	if watchersAfter := countSignalWatchers(); watchersAfter != watchersBefore {
+		t.Fatalf("signal watchers grew from %d to %d", watchersBefore, watchersAfter)
+	}
+}
+
+func countSignalWatchers() int {
+	var stacks bytes.Buffer
+	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)
+	return strings.Count(stacks.String(), "created by github.com/jihuanshe/linear/internal/cli.Run in goroutine")
+}
 
 // TestEmbeddedGraphQLQueriesValidateAgainstSchema enforces Defense #2: every
 // static GraphQL query/mutation string literal inside internal/cli/*.go and

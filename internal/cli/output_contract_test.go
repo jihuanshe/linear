@@ -759,7 +759,6 @@ func TestAuthCommandsRejectWorkspaceFlag(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	t.Setenv("LINEAR_READONLY_API_KEY", "shared-token")
-	t.Setenv("LINEAR_TEST_OS", "linux")
 
 	credDir := filepath.Join(xdg, "linear")
 	if err := os.MkdirAll(credDir, 0o700); err != nil {
@@ -1013,7 +1012,6 @@ func TestPaginationOrderAndPageInfoPreservation(t *testing.T) {
 func TestTextAndQuietOutputAndSpillUniversal(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	t.Setenv("LINEAR_TEST_OS", "linux")
 	credDir := filepath.Join(xdg, "linear")
 	if err := os.MkdirAll(credDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1160,7 +1158,6 @@ func TestTextAndQuietOutputAndSpillUniversal(t *testing.T) {
 
 func TestBatchWriteUnauthenticatedPreDispatchConsistency(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("LINEAR_TEST_OS", "linux")
 	t.Setenv("LINEAR_READONLY_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_READONLY_API_KEY")
 	t.Setenv("LINEAR_API_KEY", "")

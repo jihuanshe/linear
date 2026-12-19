@@ -1,5 +1,5 @@
 // Package graphql implements the shared Linear GraphQL transport, operation
-// classification, bounded retries (queries only), PR #126 OAuth token renewal
+// classification, bounded retries (queries only), OAuth token renewal
 // and viewer probe, 307/308 POST redirect blocking, dual-context shutdown, and
 // forward/reverse/resumable cursor pagination.
 package graphql
@@ -187,7 +187,6 @@ type Client struct {
 	DispatchCtx context.Context // Cancelled on SIGINT/SIGTERM to stop new dispatches.
 	InflightCtx context.Context // Kept alive on SIGINT/SIGTERM so in-flight receipts complete.
 	HTTPClient  *http.Client
-	Sleep       func(ctx context.Context, d time.Duration) error // Test hook.
 }
 
 func NewClient(endpoint string, principal *auth.Principal, timeout time.Duration, userAgent string, dispatchCtx, inflightCtx context.Context) *Client {
@@ -230,9 +229,6 @@ func (c *Client) httpClient() *http.Client {
 func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return nil
-	}
-	if c.Sleep != nil {
-		return c.Sleep(ctx, d)
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -319,7 +315,7 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 		return raw, err
 	}
 
-	// PR #126 invariant: renew rejected client_credentials tokens up to 3 times,
+	// Renew rejected client_credentials tokens up to 3 times,
 	// sharing one exchange across concurrent requests and sharing `end`.
 	for renewal := range maxOAuthRenews {
 		if c.DispatchCtx.Err() != nil {

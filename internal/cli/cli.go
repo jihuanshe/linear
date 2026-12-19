@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -46,7 +47,6 @@ type Root struct {
 	Output    string `name:"output" short:"o" help:"Write output directly to this file (stdout stays empty)."`
 	Spill     string `name:"spill" help:"Write output into a 0700/0600 file in this directory and print {path,bytes,sha256}."`
 	Timeout   string `name:"timeout" help:"Logical request timeout duration (e.g. 30s, 2m). Default 60s."`
-	NoPager   bool   `name:"no-pager" help:"Disable output paging (accepted as no-op when no pager is active)."`
 	ShowVer   bool   `name:"version" help:"Print linear version and exit."`
 
 	Issue      IssueCmd      `cmd:"" help:"Read, search, create, update, and manage Linear issues."`
@@ -87,7 +87,6 @@ type Runtime struct {
 	Fields      []string
 	DispatchCtx context.Context
 	InflightCtx context.Context
-	SignalCode  func() int
 
 	cfg         *config.Config
 	dotEnv      map[string]string
@@ -232,7 +231,7 @@ func (rt *Runtime) graphqlClient() (*graphql.Client, error) {
 }
 
 func (rt *Runtime) credentialsPath() string {
-	return keyring.CredentialsPath(osName(), func(k string) string {
+	return keyring.CredentialsPath(runtime.GOOS, func(k string) string {
 		v, _ := rt.BaseEnv(k)
 		return v
 	})
@@ -314,15 +313,24 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
+	signalDone := make(chan struct{})
+	defer func() {
+		signal.Stop(sigCh)
+		close(signalDone)
+	}()
 	go func() {
-		for sig := range sigCh {
-			code := int32(130)
-			if sig == syscall.SIGTERM {
-				code = 143
+		for {
+			select {
+			case <-signalDone:
+				return
+			case sig := <-sigCh:
+				code := int32(130)
+				if sig == syscall.SIGTERM {
+					code = 143
+				}
+				sigCode.CompareAndSwap(0, code)
+				cancelDispatch()
 			}
-			sigCode.CompareAndSwap(0, code)
-			cancelDispatch()
 		}
 	}()
 
@@ -374,7 +382,6 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 			Timeout:     graphql.DefaultTimeout,
 			DispatchCtx: dispatchCtx,
 			InflightCtx: inflightCtx,
-			SignalCode:  func() int { return int(sigCode.Load()) },
 			effect:      clierr.EffectNone,
 			jsonMode:    jsonMode,
 			debug:       debug,
@@ -642,13 +649,6 @@ func givenFlags(kctx *kong.Context) map[string]bool {
 
 // flagSet reports whether the flag with this long name was given.
 func (rt *Runtime) flagSet(name string) bool { return rt.flags[name] }
-
-func osName() string {
-	if v := os.Getenv("LINEAR_TEST_OS"); v != "" {
-		return v
-	}
-	return runtimeGOOS()
-}
 
 func isEnvelopedCommand(n *kong.Node) bool {
 	switch nodePath(n) {

@@ -1,4 +1,4 @@
-// Package auth resolves Linear CLI credentials according to the v2 5-step
+// Package auth resolves Linear CLI credentials according to the v2 6-step
 // precedence chain (SPEC.md section 7.1) and manages per-invocation OAuth 2.0
 // client_credentials tokens with shared renewal and bounded exit revocation.
 package auth
@@ -57,8 +57,7 @@ type Options struct {
 	Endpoint        string
 	Backend         keyring.Backend
 	DispatchCtx     context.Context
-	HTTPClient      *http.Client // Optional override for tests.
-	ForDisplay      bool         // True for `auth key`.
+	ForDisplay      bool // True for `auth key`.
 }
 
 // OAuthBaseURL returns the OAuth server origin. For safety, client_secret is
@@ -174,7 +173,6 @@ func Resolve(ctx context.Context, opts Options) (*Principal, error) {
 			ClientSecret: strings.TrimSpace(clientSecret),
 			Scope:        scope,
 			DispatchCtx:  opts.DispatchCtx,
-			HTTPClient:   opts.HTTPClient,
 		})
 		return &Principal{
 			Source: SourceClientCredentials,
@@ -252,7 +250,6 @@ type OAuthConfig struct {
 	ClientSecret string
 	Scope        string
 	DispatchCtx  context.Context
-	HTTPClient   *http.Client
 }
 
 type exchangeCall struct {
@@ -283,13 +280,10 @@ func NewOAuthSession(cfg OAuthConfig) *OAuthSession {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultOAuthBaseURL
 	}
-	c := cfg.HTTPClient
-	if c == nil {
-		c = &http.Client{
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("redirects are disallowed for OAuth requests")
-			},
-		}
+	c := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("redirects are disallowed for OAuth requests")
+		},
 	}
 	return &OAuthSession{
 		cfg:    cfg,

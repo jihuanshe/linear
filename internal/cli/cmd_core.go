@@ -161,12 +161,6 @@ func (c *AuthWhoamiCmd) Run(rt *Runtime) error {
 	if rt.principal.Workspace != "" {
 		ws = rt.principal.Workspace
 	}
-	// Backfill organization from nested viewer.organization if a minimal mock only supplies viewer.
-	if data.Organization == nil {
-		if nested, ok := data.Viewer["organization"].(map[string]any); ok {
-			data.Organization = nested
-		}
-	}
 	if rt.Root.JSON {
 		return output.EmitJSON(rt.Stdout, map[string]any{
 			"source":       rt.principal.Source,
@@ -496,7 +490,7 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 func keyringStoreHint(rt *Runtime, err error) string {
 	var hint string
 	switch {
-	case osName() == "linux" && (errors.Is(err, exec.ErrNotFound) || (err != nil && strings.Contains(err.Error(), "secret-tool"))):
+	case runtime.GOOS == "linux" && (errors.Is(err, exec.ErrNotFound) || (err != nil && strings.Contains(err.Error(), "secret-tool"))):
 		hint = "Install `secret-tool` (for example `sudo apt install libsecret-tools`) with a running Secret Service / D-Bus session, or pass `--plaintext` to store credentials in credentials.toml."
 	case errors.Is(err, keyring.ErrUnsupported):
 		hint = "Pass `--plaintext` to store credentials in credentials.toml on environments without a system keyring."
