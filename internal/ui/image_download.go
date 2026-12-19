@@ -38,7 +38,10 @@ func (im *InlineImages) load(raw string) ([]byte, image.Config) {
 			return nil, image.Config{}
 		}
 	}
-	path := imageCachePath(auth, raw)
+	path := ""
+	if auth == "" || im.cachePrivate {
+		path = imageCachePath(auth, raw)
+	}
 	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && privateImageFile(info) && info.Size() <= int64(min(maxImageBytes, im.remaining)) {
 		if f, err := os.Open(path); err == nil {
 			data, size := im.readPNG(f)

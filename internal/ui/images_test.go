@@ -2,8 +2,14 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/png"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -42,3 +48,51 @@ func TestInlineImageByteBudget(t *testing.T) {
 		t.Fatal("accepted a valid image beyond the command budget")
 	}
 }
+
+func TestPrivateImageCacheSkipsEphemeralToken(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	var requests atomic.Int32
+	pngBytes := new(bytes.Buffer)
+	if err := png.Encode(pngBytes, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	http.DefaultTransport = imageDownloadTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "uploads.linear.app" || r.Header.Get("Authorization") != "Bearer ephemeral" {
+			t.Fatalf("unexpected image request: %s auth=%q", r.URL, r.Header.Get("Authorization"))
+		}
+		requests.Add(1)
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			Header:        make(http.Header),
+			ContentLength: int64(pngBytes.Len()),
+			Body:          io.NopCloser(bytes.NewReader(pngBytes.Bytes())),
+		}, nil
+	})
+
+	im := InlineImages{
+		ctx:          t.Context(),
+		remaining:    maxTotalBytes,
+		cachePrivate: false,
+		authorize: func(context.Context) (string, error) {
+			return "Bearer ephemeral", nil
+		},
+	}
+	for range 2 {
+		if data, _ := im.load("https://uploads.linear.app/private"); len(data) == 0 {
+			t.Fatal("private image did not load")
+		}
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("private image unexpectedly reused a disk cache: requests=%d", requests.Load())
+	}
+	cacheDir := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "jihuanshe-linear-images")
+	if _, err := os.ReadDir(cacheDir); !os.IsNotExist(err) {
+		t.Fatalf("ephemeral-token image cache exists: err=%v", err)
+	}
+}
+
+type imageDownloadTransport func(*http.Request) (*http.Response, error)
+
+func (f imageDownloadTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

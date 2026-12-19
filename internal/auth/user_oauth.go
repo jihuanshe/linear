@@ -58,7 +58,8 @@ func (g UserGrant) exchange(ctx context.Context, form url.Values) (*UserGrant, e
 		Lifetime int64  `json:"expires_in"`
 		Type     string `json:"token_type"`
 	}
-	if !userPost(ctx, "token", form, &result) || !strings.EqualFold(result.Type, "Bearer") || !bearerTokenRe.MatchString(result.Access) || result.Refresh == "" || result.Lifetime <= 0 {
+	status, ok := userPost(ctx, "token", form, &result)
+	if !ok || status < http.StatusOK || status >= http.StatusMultipleChoices || !strings.EqualFold(result.Type, "Bearer") || !bearerTokenRe.MatchString(result.Access) || result.Refresh == "" || result.Lifetime <= 0 {
 		return nil, clierr.Auth("Linear OAuth token exchange failed.", "Check the application and callback URL. If authorization expired, run `linear auth login --oauth` again.")
 	}
 	g.Access, g.Refresh, g.Expires = result.Access, result.Refresh, time.Now().Unix()+result.Lifetime
@@ -67,29 +68,37 @@ func (g UserGrant) exchange(ctx context.Context, form url.Values) (*UserGrant, e
 
 // Never send a user grant to a configurable GraphQL or OAuth origin. Do not
 // include transport errors or response bodies in diagnostics.
-func userPost(ctx context.Context, path string, form url.Values, result any) bool {
+func userPost(ctx context.Context, path string, form url.Values, result any) (int, bool) {
 	ctx, cancel := context.WithTimeout(ctx, oauthRequestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, defaultOAuthBaseURL+"/oauth/"+path, strings.NewReader(form.Encode()))
 	if err != nil {
-		return false
+		return 0, false
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	defer resp.Body.Close()
-	// Linear returns 401 when a token has already been revoked or expired.
-	if path == "revoke" && resp.StatusCode == http.StatusUnauthorized {
-		return true
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return false
+	if err != nil {
+		return resp.StatusCode, false
 	}
-	return len(body) == 0 && path == "revoke" || json.Unmarshal(body, result) == nil
+	if len(body) == 0 {
+		return resp.StatusCode, path == "revoke" && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
+	}
+	if json.Unmarshal(body, result) != nil {
+		return resp.StatusCode, false
+	}
+	return resp.StatusCode, true
+}
+
+// IsUserOAuthCredential identifies a saved browser grant without parsing or
+// exposing its token fields.
+func IsUserOAuthCredential(secret string) bool {
+	return strings.HasPrefix(secret, grantPrefix)
 }
 
 func RevokeUser(ctx context.Context, secret string) error {
@@ -99,9 +108,17 @@ func RevokeUser(ctx context.Context, secret string) error {
 	}
 	revoke := func(token, hint string) bool {
 		var result struct {
-			Success *bool `json:"success"`
+			Success *bool  `json:"success"`
+			Error   string `json:"error"`
 		}
-		return userPost(ctx, "revoke", url.Values{"token": {token}, "token_type_hint": {hint}}, &result) && (result.Success == nil || *result.Success)
+		status, ok := userPost(ctx, "revoke", url.Values{"token": {token}, "token_type_hint": {hint}}, &result)
+		if !ok {
+			return false
+		}
+		if status >= http.StatusOK && status < http.StatusMultipleChoices {
+			return result.Success == nil || *result.Success
+		}
+		return (status == http.StatusBadRequest || status == http.StatusUnauthorized) && result.Error == "Token has already been revoked."
 	}
 	// Revoking only the refresh token may leave an unexpired access token usable.
 	access := revoke(g.Access, "access_token")

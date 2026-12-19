@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jihuanshe/linear/internal/auth"
 	"github.com/jihuanshe/linear/internal/config"
+	"github.com/jihuanshe/linear/internal/keyring"
 )
 
 type oauthTransport func(*http.Request) (*http.Response, error)
@@ -80,7 +82,7 @@ func TestUserOAuthLifecycle(t *testing.T) {
 			case 2:
 				status, body = 500, "refresh-2"
 			case 3:
-				status, body = 401, "already revoked"
+				status, body = 400, `{"error":"Token has already been revoked."}`
 			default:
 				body = `{"success":true}`
 			}
@@ -151,5 +153,82 @@ func TestUserOAuthLifecycle(t *testing.T) {
 	run(0, "auth", "logout", "demo")
 	if revokes.Load() != 4 || strings.Contains(run(0, "auth", "list", "--json"), "demo") {
 		t.Fatal("incomplete logout")
+	}
+}
+
+func TestUserOAuthRevokeRejectsOrdinaryUnauthorized(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	var revokes atomic.Int32
+	http.DefaultTransport = oauthTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/oauth/revoke" {
+			return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+		}
+		n := revokes.Add(1)
+		if n == 1 {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"unauthorized"}`))}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"success":true}`))}, nil
+	})
+
+	grant := auth.UserGrant{
+		ClientID: "client",
+		LoginID:  "login",
+		Access:   "access-token",
+		Refresh:  "refresh-token",
+		Expires:  1 << 62,
+	}
+	if err := auth.RevokeUser(t.Context(), grant.Secret()); err == nil {
+		t.Fatal("ordinary 401 must not count as an already-revoked token")
+	}
+	if revokes.Load() != 2 {
+		t.Fatalf("revoke requests = %d, want access and refresh", revokes.Load())
+	}
+}
+
+func TestUserOAuthLoginDoesNotReplaceSavedGrant(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", "")
+	_ = os.Unsetenv("LINEAR_API_KEY")
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) != 1 || r.Header.Get("Authorization") != "lin_api_new" {
+			t.Errorf("unexpected login probe: request=%d auth=%q", requests.Load(), r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"organization":{"urlKey":"demo","name":"Demo","id":"org"}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
+
+	grant := auth.UserGrant{
+		ClientID: "client",
+		LoginID:  "login",
+		Access:   "access-token",
+		Refresh:  "refresh-token",
+		Expires:  1 << 62,
+	}
+	path := filepath.Join(dir, "linear", "credentials.toml")
+	cf := &keyring.CredentialsFile{
+		Path:       path,
+		Default:    "demo",
+		Workspaces: []string{"demo"},
+		Inline:     true,
+		InlineKeys: map[string]string{"demo": grant.Secret()},
+	}
+	if err := cf.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, diag bytes.Buffer
+	rc := Run([]string{"auth", "login", "--key-stdin"}, BuildInfo{Version: "test"}, strings.NewReader("lin_api_new\n"), &out, &diag, false)
+	if rc != 6 || !strings.Contains(diag.String(), "already has browser OAuth credentials") {
+		t.Fatalf("rc=%d stdout=%q stderr=%q", rc, out.String(), diag.String())
+	}
+	reloaded, err := keyring.LoadCredentialsFile(path)
+	if err != nil || reloaded.InlineKeys["demo"] != grant.Secret() {
+		t.Fatalf("saved OAuth grant changed: err=%v credentials=%+v", err, reloaded)
 	}
 }

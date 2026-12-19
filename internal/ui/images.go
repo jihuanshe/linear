@@ -38,6 +38,7 @@ type InlineImages struct {
 	remaining     int
 	grids         map[string]string
 	cells         int
+	cachePrivate  bool
 }
 
 func supportsImages() bool {
@@ -55,7 +56,7 @@ func supportsImages() bool {
 	return false
 }
 
-func (s *Style) EnableImages(ctx context.Context, out io.Writer, authorize func(context.Context) (string, error)) bool {
+func (s *Style) EnableImages(ctx context.Context, out io.Writer, authorize func(context.Context) (string, error), cachePrivate bool) bool {
 	if !s.TTY || !s.Enabled || !supportsImages() {
 		return false
 	}
@@ -68,7 +69,7 @@ func (s *Style) EnableImages(ctx context.Context, out io.Writer, authorize func(
 			w, h = x, y
 		}
 	}
-	s.images = &InlineImages{ctx: ctx, out: out, authorize: authorize, width: w, height: h, remaining: maxTotalBytes, grids: make(map[string]string)}
+	s.images = &InlineImages{ctx: ctx, out: out, authorize: authorize, width: w, height: h, remaining: maxTotalBytes, grids: make(map[string]string), cachePrivate: cachePrivate}
 	return true
 }
 

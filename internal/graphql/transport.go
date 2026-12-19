@@ -312,6 +312,9 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 
 	raw, err := c.doWithRetries(budgetCtx, end, payload, authHeader, isQuery, maxTries)
 	if err == nil && isQuery && c.Principal.UserOAuth != nil && classifyTokenRejection(raw, true) == tokenRejectionRejected {
+		if err := c.checkDispatch(); err != nil {
+			return nil, err
+		}
 		fresh, refreshErr := c.Principal.UserOAuth.Token(budgetCtx, authHeader)
 		if refreshErr != nil {
 			return nil, c.wrapAuthOrCancel(refreshErr, clierr.EffectNone)

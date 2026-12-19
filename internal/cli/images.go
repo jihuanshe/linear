@@ -18,7 +18,8 @@ func imageView(rt *Runtime, style *ui.Style) (io.Writer, func()) {
 		return rt.Stdout, func() {}
 	}
 	ctx, cancel := context.WithTimeout(rt.DispatchCtx, min(rt.Timeout, 15*time.Second))
-	enabled := style.EnableImages(ctx, rt.Stdout, rt.principal.AuthorizationHeader)
+	cachePrivate := rt.principal != nil && rt.principal.OAuth == nil && rt.principal.UserOAuth == nil
+	enabled := style.EnableImages(ctx, rt.Stdout, rt.principal.AuthorizationHeader, cachePrivate)
 	stdout, ok := rt.Stdout.(*os.File)
 	if !ok || rt.Root.NoPager || os.Getenv("PAGER") == "cat" || !enabled {
 		return rt.Stdout, cancel

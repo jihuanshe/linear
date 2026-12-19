@@ -507,6 +507,21 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 	if err != nil || len(cf.Workspaces) > 0 && cf.Inline != useInline {
 		return clierr.Auth("Credential storage changed during login.", "Check `linear auth list` and retry.")
 	}
+	if slices.Contains(cf.Workspaces, ws) {
+		previous, _, previousErr := cf.ResolveSecret(rt.InflightCtx, backend, ws)
+		if previousErr != nil {
+			return clierr.Auth(
+				fmt.Sprintf("Could not inspect the existing credential for %q: %v", ws, previousErr),
+				"Repair or log out the existing workspace credential before retrying.",
+			)
+		}
+		if auth.IsUserOAuthCredential(previous) {
+			return clierr.Conflict(
+				fmt.Sprintf("Workspace %q already has browser OAuth credentials.", ws),
+				fmt.Sprintf("Run `linear auth logout %s` first so the old access and refresh tokens can be revoked, then retry this login.", ws),
+			)
+		}
+	}
 	if !useInline {
 		if err := backend.Set(rt.InflightCtx, ws, secret); err != nil {
 			return clierr.Auth(
