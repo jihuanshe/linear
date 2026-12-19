@@ -372,11 +372,13 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 		{"Updated", st.SanitizeLine(rec.UpdatedAt)},
 		{"URL", st.SanitizeLine(rec.URL)},
 	}
-	st.RenderCard(rt.Stdout, fmt.Sprintf("%s  %s", rec.Identifier, rec.Title), rec.URL, fields, body)
+	w, finish := imageView(rt, &st)
+	defer finish()
+	st.RenderCard(w, fmt.Sprintf("%s  %s", rec.Identifier, rec.Title), rec.URL, fields, body)
 	if inc["comments"] {
-		renderCommentThreads(st, rt.Stdout, dataObj, commentAuthorName)
+		renderCommentThreads(st, w, dataObj, commentAuthorName)
 	}
-	renderIncludedSections(st, rt.Stdout, dataObj, inc, []includedSection{
+	renderIncludedSections(st, w, dataObj, inc, []includedSection{
 		{key: "relations", connField: "relations", title: "Relations", headers: []string{"TYPE", "TARGET", "TITLE"}, maxWidths: []int{14, 14, 60}, row: func(s ui.Style, m map[string]any) []string {
 			n := viewOf[linearNode](m)
 			return s.SanitizeRow(n.Type, n.RelatedIssue.Identifier, n.RelatedIssue.Title)
@@ -412,7 +414,7 @@ func (c *IssueGetCmd) Run(rt *Runtime) error {
 			return s.SanitizeRow(n.CreatedAt, actor, summarizeHistory(m))
 		}},
 	})
-	st.RenderFooter(rt.Stdout, "issue", rec.URL)
+	st.RenderFooter(w, "issue", rec.URL)
 	return nil
 }
 

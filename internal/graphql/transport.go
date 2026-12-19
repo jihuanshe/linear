@@ -311,15 +311,25 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 	}
 
 	raw, err := c.doWithRetries(budgetCtx, end, payload, authHeader, isQuery, maxTries)
-	if err != nil || c.Principal.OAuth == nil {
+	if err == nil && isQuery && c.Principal.UserOAuth != nil && classifyTokenRejection(raw, true) == tokenRejectionRejected {
+		if err := c.checkDispatch(); err != nil {
+			return nil, err
+		}
+		fresh, refreshErr := c.Principal.UserOAuth.Token(budgetCtx, authHeader)
+		if refreshErr != nil {
+			return nil, c.wrapAuthOrCancel(refreshErr, clierr.EffectNone)
+		}
+		raw, err = c.doWithRetries(budgetCtx, end, payload, fresh, true, 1)
+	}
+	if err != nil {
 		return raw, err
 	}
 
 	// Renew rejected client_credentials tokens up to 3 times,
 	// sharing one exchange across concurrent requests and sharing `end`.
 	for renewal := range maxOAuthRenews {
-		if c.DispatchCtx.Err() != nil {
-			return raw, nil
+		if c.Principal.OAuth == nil || c.DispatchCtx.Err() != nil {
+			break
 		}
 		rejection := classifyTokenRejection(raw, isQuery)
 		if rejection == tokenRejectionNone {
@@ -528,7 +538,7 @@ func (c *Client) doWithRetries(
 		if validEnvelope {
 			return parsed, nil
 		}
-		if resp.StatusCode == http.StatusUnauthorized && c.Principal.OAuth != nil {
+		if resp.StatusCode == http.StatusUnauthorized && (c.Principal.OAuth != nil || c.Principal.UserOAuth != nil) {
 			// Allow outer OAuth renewal loop to see non-JSON 401.
 			return &RawResponse{StatusCode: resp.StatusCode, RawBody: body}, nil
 		}

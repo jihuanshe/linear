@@ -14,6 +14,7 @@ import (
 
 	"github.com/jihuanshe/linear/internal/auth"
 	"github.com/jihuanshe/linear/internal/clierr"
+	"github.com/jihuanshe/linear/internal/config"
 	"github.com/jihuanshe/linear/internal/graphql"
 	"github.com/jihuanshe/linear/internal/keyring"
 	"github.com/jihuanshe/linear/internal/output"
@@ -108,12 +109,12 @@ func (c *RateLimitCmd) Run(rt *Runtime) error {
 // auth
 
 type AuthCmd struct {
-	Login   AuthLoginCmd   `cmd:"" outputs:"text,json,quiet" interactive:"true" help:"Save a Linear API key or OAuth token for a workspace."`
-	Logout  AuthLogoutCmd  `cmd:"" outputs:"text,json,quiet" help:"Remove saved local credentials for a workspace."`
+	Login   AuthLoginCmd   `cmd:"" outputs:"text,json,quiet" interactive:"true" help:"Sign in with a browser or save a Linear API key or Bearer token."`
+	Logout  AuthLogoutCmd  `cmd:"" outputs:"text,json,quiet" help:"Revoke browser OAuth access and remove saved workspace credentials."`
 	List    AuthListCmd    `cmd:"" outputs:"text,json,quiet" help:"List locally configured workspaces without reading secrets."`
 	Default AuthDefaultCmd `cmd:"" outputs:"text,json,quiet" help:"Set the default saved workspace."`
 	Whoami  AuthWhoamiCmd  `cmd:"" outputs:"text,json" help:"Inspect the active authenticated identity and workspace."`
-	Key     AuthKeyCmd     `cmd:"" outputs:"raw,quiet" help:"Print the active saved or environment credential verbatim."`
+	Key     AuthKeyCmd     `cmd:"" outputs:"raw,quiet" help:"Print a static API key or Bearer token. Browser OAuth credentials cannot be exported."`
 }
 
 const whoamiQuery = `query Whoami {
@@ -259,6 +260,11 @@ func (c *AuthDefaultCmd) Run(rt *Runtime) error {
 			"Pass the workspace slug as a positional argument: `linear auth default <slug>`.",
 		)
 	}
+	lock, err := keyring.LockCredentials(rt.InflightCtx, rt.credentialsPath())
+	if err != nil {
+		return clierr.Auth(err.Error(), "")
+	}
+	defer lock.Unlock()
 	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before changing default workspace.")
@@ -293,6 +299,11 @@ func (c *AuthLogoutCmd) Run(rt *Runtime) error {
 			"Pass the workspace slug as a positional argument: `linear auth logout <slug>`.",
 		)
 	}
+	lock, err := keyring.LockCredentials(rt.InflightCtx, rt.credentialsPath())
+	if err != nil {
+		return clierr.Auth(err.Error(), "")
+	}
+	defer lock.Unlock()
 	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before logging out.")
@@ -310,15 +321,28 @@ func (c *AuthLogoutCmd) Run(rt *Runtime) error {
 			"Run `linear auth list` to see configured workspaces.",
 		)
 	}
-	if !cf.Inline {
-		b := rt.Backend
-		if b == nil {
-			var bErr error
-			b, bErr = keyring.Default()
-			if bErr != nil {
-				return clierr.Auth(bErr.Error(), "")
+	b := rt.Backend
+	if !cf.Inline && b == nil {
+		b, err = keyring.Default()
+		if err != nil {
+			return clierr.Auth(err.Error(), "")
+		}
+	}
+	secret, _, err := cf.ResolveSecret(rt.InflightCtx, b, target)
+	localOnly := errors.Is(err, keyring.ErrCredentialMissing)
+	if err != nil && !localOnly {
+		return clierr.Auth(err.Error(), "")
+	}
+	if err == nil {
+		if revokeErr := auth.RevokeUser(rt.InflightCtx, secret); revokeErr != nil {
+			if auth.IsUserOAuthCredential(secret) && !auth.IsValidUserOAuthCredential(secret) {
+				localOnly = true
+			} else {
+				return revokeErr
 			}
 		}
+	}
+	if !cf.Inline {
 		if err := b.Delete(rt.InflightCtx, target); err != nil {
 			return clierr.Auth(fmt.Sprintf("Failed to remove keyring credential for %q: %v", target, err), "")
 		}
@@ -353,12 +377,18 @@ func (c *AuthLogoutCmd) Run(rt *Runtime) error {
 		return output.EmitJSON(rt.Stdout, map[string]any{"removed": target, "default": newDef}, rt.outputOptions(false))
 	}
 	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Removed credentials for %s\n", target)
+		if localOnly {
+			_, _ = fmt.Fprintf(rt.Stdout, "Removed credentials for %s (local cleanup)\n", target)
+		} else {
+			_, _ = fmt.Fprintf(rt.Stdout, "Removed credentials for %s\n", target)
+		}
 	}
 	return nil
 }
 
 type AuthLoginCmd struct {
+	OAuth     bool `name:"oauth" help:"Sign in as a user with browser OAuth (requires LINEAR_OAUTH_CLIENT_ID)."`
+	NoBrowser bool `name:"no-browser" help:"With --oauth, print the authorization link and paste the callback URL instead."`
 	KeyStdin  bool `name:"key-stdin" help:"Read API key or Bearer token from stdin non-interactively."`
 	Plaintext bool `name:"plaintext" help:"Store credentials in credentials.toml instead of the OS keyring."`
 }
@@ -370,6 +400,9 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 			"Remove `--workspace`; the workspace slug is detected automatically from the provided credential.",
 		)
 	}
+	if c.NoBrowser && !c.OAuth || c.OAuth && c.KeyStdin {
+		return clierr.Validation("--no-browser requires --oauth, which cannot be combined with --key-stdin.", "")
+	}
 	var secret string
 	if c.KeyStdin {
 		rawKey, err := rt.StdinGuard.Read("--key-stdin")
@@ -380,7 +413,7 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		if secret == "" {
 			return clierr.Validation("API key read from stdin is empty.", "")
 		}
-	} else {
+	} else if !c.OAuth {
 		f, isFile := rt.Stdin.(*os.File)
 		if !isFile || !term.IsTerminal(int(f.Fd())) {
 			return clierr.Validation(
@@ -408,7 +441,7 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before logging in.")
 	}
 	useInline := c.Plaintext
-	if !c.Plaintext && len(cf.Workspaces) > 0 {
+	if !c.OAuth && !c.Plaintext && len(cf.Workspaces) > 0 {
 		useInline = cf.Inline
 	}
 	if len(cf.Workspaces) > 0 && useInline != cf.Inline {
@@ -436,6 +469,31 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		}
 	}
 
+	var grant *auth.UserGrant
+	if c.OAuth {
+		if cfg.Endpoint != config.DefaultGraphQLEndpoint {
+			return clierr.Validation("Browser OAuth requires the official Linear endpoint.", "Unset LINEAR_GRAPHQL_ENDPOINT.")
+		}
+		clientID, _ := rt.BaseEnv("LINEAR_OAUTH_CLIENT_ID")
+		clientID = strings.TrimSpace(clientID)
+		if clientID == "" {
+			return clierr.Validation("Set LINEAR_OAUTH_CLIENT_ID to the Linear OAuth application's client ID.", "Register this callback URL: "+oauthRedirect)
+		}
+		code, verifier, err := browserCode(rt, clientID, c.NoBrowser)
+		if err != nil {
+			return err
+		}
+		grant, err = auth.ExchangeCode(rt.InflightCtx, clientID, oauthRedirect, code, verifier)
+		if err != nil {
+			return err
+		}
+		secret = "Bearer " + grant.Access
+		defer func() {
+			if grant != nil {
+				_ = auth.RevokeUser(rt.InflightCtx, grant.Secret())
+			}
+		}()
+	}
 	probePrincipal := &auth.Principal{Source: auth.SourceEnv, Authorization: secret}
 	probeClient := graphql.NewClient(cfg.Endpoint, probePrincipal, rt.Timeout, "jihuanshe-linear/"+rt.Build.Version, rt.DispatchCtx, rt.InflightCtx)
 	raw, err := queryExec(rt.InflightCtx, probeClient, whoamiQuery, nil)
@@ -446,9 +504,36 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 		Organization orgMeta `json:"organization"`
 	}
 	if err := raw.DecodeData(&data); err != nil || data.Organization.URLKey == "" {
-		return clierr.Auth("Could not verify workspace identity for provided key.", "")
+		return clierr.Auth("Could not verify the workspace for this credential.", "")
 	}
 	ws := data.Organization.URLKey
+	if grant != nil {
+		secret = grant.Secret()
+	}
+	lock, err := keyring.LockCredentials(rt.InflightCtx, rt.credentialsPath())
+	if err != nil {
+		return clierr.Auth(err.Error(), "")
+	}
+	defer lock.Unlock()
+	cf, err = keyring.LoadCredentialsFile(rt.credentialsPath())
+	if err != nil || len(cf.Workspaces) > 0 && cf.Inline != useInline {
+		return clierr.Auth("Credential storage changed during login.", "Check `linear auth list` and retry.")
+	}
+	if slices.Contains(cf.Workspaces, ws) {
+		previous, _, previousErr := cf.ResolveSecret(rt.InflightCtx, backend, ws)
+		if previousErr != nil && !errors.Is(previousErr, keyring.ErrCredentialMissing) {
+			return clierr.Auth(
+				fmt.Sprintf("Could not inspect the existing credential for %q: %v", ws, previousErr),
+				"Repair or log out the existing workspace credential before retrying.",
+			)
+		}
+		if previousErr == nil && auth.IsUserOAuthCredential(previous) && auth.IsValidUserOAuthCredential(previous) {
+			return clierr.Conflict(
+				fmt.Sprintf("Workspace %q already has browser OAuth credentials.", ws),
+				fmt.Sprintf("Run `linear auth logout %s` first so the old access and refresh tokens can be revoked, then retry this login.", ws),
+			)
+		}
+	}
 	if !useInline {
 		if err := backend.Set(rt.InflightCtx, ws, secret); err != nil {
 			return clierr.Auth(
@@ -469,6 +554,7 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 	if err := cf.Save(); err != nil {
 		return clierr.Wrap(clierr.InternalError, "Failed to save credentials file.", "", err)
 	}
+	grant = nil // The saved workspace now owns the authorization.
 	storage := "keyring"
 	if useInline {
 		storage = "plaintext"

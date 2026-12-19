@@ -9,7 +9,7 @@
 
 ```bash
 mise use -g "github:jihuanshe/linear[minimum_release_age=0s]@latest"
-linear auth login           # 粘贴在 Settings > Account > Security & Access 创建的 Personal API key
+linear auth login           # 输入个人 API key，已配置浏览器授权时改用 linear auth login --oauth
 linear auth whoami --json   # 核对 organization.urlKey 是目标工作区
 ```
 

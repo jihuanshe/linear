@@ -43,7 +43,8 @@ const (
 // Principal is the credential resolved once for a single CLI invocation.
 type Principal struct {
 	Source        Source
-	Workspace     string // Non-empty only when Source == SourceCredentials.
+	Workspace     string // Set for saved credentials.
+	UserOAuth     *UserSession
 	Authorization string // Static Authorization header (empty until fetched for OAuth).
 	OAuth         *OAuthSession
 }
@@ -130,13 +131,13 @@ func Resolve(ctx context.Context, opts Options) (*Principal, error) {
 	}
 
 	if opts.HasCLIWorkspace {
-		return resolveStored(ctx, cf, backend, opts.CLIWorkspace, true)
+		return resolveStored(ctx, cf, backend, opts.CLIWorkspace, true, opts)
 	}
 	if opts.ConfigWorkspace != "" {
-		return resolveStored(ctx, cf, backend, opts.ConfigWorkspace, true)
+		return resolveStored(ctx, cf, backend, opts.ConfigWorkspace, true, opts)
 	}
 	if cf.Default != "" {
-		return resolveStored(ctx, cf, backend, cf.Default, false)
+		return resolveStored(ctx, cf, backend, cf.Default, false, opts)
 	}
 	if len(cf.Workspaces) > 0 {
 		return nil, clierr.Auth(
@@ -196,7 +197,7 @@ func Resolve(ctx context.Context, opts Options) (*Principal, error) {
 	)
 }
 
-func resolveStored(ctx context.Context, cf *keyring.CredentialsFile, backend keyring.Backend, ws string, explicit bool) (*Principal, error) {
+func resolveStored(ctx context.Context, cf *keyring.CredentialsFile, backend keyring.Backend, ws string, explicit bool, opts Options) (*Principal, error) {
 	secret, selected, err := cf.ResolveSecret(ctx, backend, ws)
 	if err != nil {
 		if errors.Is(err, keyring.ErrCredentialMissing) && explicit {
@@ -209,6 +210,21 @@ func resolveStored(ctx context.Context, cf *keyring.CredentialsFile, backend key
 			err.Error(),
 			"Unlock or repair the OS keyring; the CLI does not silently fall back to another identity.",
 		)
+	}
+	g, err := parseGrant(secret)
+	if err != nil {
+		return nil, err
+	}
+	if g != nil {
+		if opts.ForDisplay {
+			return nil, clierr.Auth("`auth key` cannot export browser OAuth credentials.", "Run the target command directly.")
+		}
+		if opts.Endpoint != config.DefaultGraphQLEndpoint {
+			return nil, clierr.Auth("Browser OAuth requires the official Linear endpoint.", "Unset LINEAR_GRAPHQL_ENDPOINT.")
+		}
+		s := &UserSession{workspace: selected, path: cf.Path, backend: backend, dispatchCtx: opts.DispatchCtx}
+		s.grant.Store(g)
+		return &Principal{Source: SourceOAuth, Workspace: selected, UserOAuth: s}, nil
 	}
 	return &Principal{
 		Source:        SourceCredentials,
@@ -228,6 +244,9 @@ func (p *Principal) RequirePersonalContext() error {
 // AuthorizationHeader returns the current Authorization header, performing the
 // initial OAuth token exchange on first call for client_credentials sessions.
 func (p *Principal) AuthorizationHeader(ctx context.Context) (string, error) {
+	if p.UserOAuth != nil {
+		return p.UserOAuth.Token(ctx, "")
+	}
 	if p.OAuth != nil {
 		return p.OAuth.Token(ctx)
 	}

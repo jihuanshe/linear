@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,8 +17,14 @@ import (
 
 	"github.com/jihuanshe/linear/internal/auth"
 	"github.com/jihuanshe/linear/internal/clierr"
+	"github.com/jihuanshe/linear/internal/config"
 	"github.com/jihuanshe/linear/internal/graphql"
+	"github.com/jihuanshe/linear/internal/keyring"
 )
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestOAuthBaseURLSafetyBoundary(t *testing.T) {
 	if got := auth.OAuthBaseURL("http://127.0.0.1:4321/graphql"); got != "http://127.0.0.1:4321" {
@@ -174,6 +183,89 @@ func TestOAuthViewerProbeDistinguishesMissingUserFromStaleToken(t *testing.T) {
 				t.Fatalf("DataNonNil = %v, want %v", resp.DataNonNil, tc.wantData)
 			}
 		})
+	}
+}
+
+func TestUserOAuthDoesNotRefreshAfterDispatchCancellation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	clearEnv := func(key string) {
+		old, had := os.LookupEnv(key)
+		_ = os.Unsetenv(key)
+		t.Cleanup(func() {
+			if had {
+				_ = os.Setenv(key, old)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+	for _, key := range []string{"LINEAR_API_KEY", "LINEAR_WORKSPACE", "LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET", "LINEAR_CLIENT_SCOPE"} {
+		clearEnv(key)
+	}
+	grant := auth.UserGrant{
+		ClientID: "client",
+		LoginID:  "login",
+		Access:   "access-token",
+		Refresh:  "refresh-token",
+		Expires:  time.Now().Add(time.Hour).Unix(),
+	}
+	path := filepath.Join(dir, "linear", "credentials.toml")
+	cf := &keyring.CredentialsFile{
+		Path:       path,
+		Default:    "demo",
+		Workspaces: []string{"demo"},
+		Inline:     true,
+		InlineKeys: map[string]string{"demo": grant.Secret()},
+	}
+	if err := cf.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	dispatchBase, cancelDispatch := context.WithCancel(t.Context())
+	dispatchCtx := graphql.WithSignalCode(dispatchBase, func() int { return 143 })
+	var refreshes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			t.Fatalf("unexpected request %s", r.URL.Path)
+		}
+		cancelDispatch()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"errors":[{"message":"expired","extensions":{"code":"AUTHENTICATION_ERROR"}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	http.DefaultTransport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.linear.app" && r.URL.Path == "/oauth/token" {
+			refreshes.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"token_type":"Bearer","access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`)),
+			}, nil
+		}
+		return oldTransport.RoundTrip(r)
+	})
+
+	principal, err := auth.Resolve(t.Context(), auth.Options{
+		Env:         os.LookupEnv,
+		Endpoint:    config.DefaultGraphQLEndpoint,
+		DispatchCtx: dispatchCtx,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := graphql.NewClient(srv.URL+"/graphql", principal, 5*time.Second, "test", dispatchCtx, t.Context())
+	_, err = client.Do(t.Context(), graphql.Request{Query: `query { viewer { id } }`})
+	ce := clierr.As(err)
+	if ce == nil || ce.ExitCode() != 143 {
+		t.Fatalf("expected dispatch signal, got %v", err)
+	}
+	if refreshes.Load() != 0 {
+		t.Fatalf("refresh ran after dispatch cancellation: %d", refreshes.Load())
 	}
 }
 

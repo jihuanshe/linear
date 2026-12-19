@@ -23,6 +23,7 @@ type Config struct {
 	TeamKey               string
 	IssueSort             string
 	IssueCreateAssignSelf string
+	InlineImages          bool
 	Endpoint              string
 	Debug                 bool
 }
@@ -111,6 +112,28 @@ func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 		)
 	}
 
+	inlineImages := true
+	if v, ok := lookup("LINEAR_INLINE_IMAGES"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true":
+		case "0", "false":
+			inlineImages = false
+		default:
+			return nil, nil, clierr.Validation("Invalid LINEAR_INLINE_IMAGES.", "Use true, false, 1 or 0.")
+		}
+	} else {
+		v, ok := projMap["inline_images"]
+		if !ok {
+			v, ok = userMap["inline_images"]
+		}
+		if ok {
+			inlineImages, ok = v.(bool)
+			if !ok {
+				return nil, nil, clierr.Validation("Invalid inline_images.", "Use a TOML boolean (true or false).")
+			}
+		}
+	}
+
 	endpoint := DefaultGraphQLEndpoint
 	if ep, ok := lookup("LINEAR_GRAPHQL_ENDPOINT"); ok {
 		if strings.TrimSpace(ep) == "" {
@@ -125,6 +148,7 @@ func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 		TeamKey:               teamKey,
 		IssueSort:             issueSort,
 		IssueCreateAssignSelf: assignSelf,
+		InlineImages:          inlineImages,
 		Endpoint:              endpoint,
 		Debug:                 debugVal == "1" || strings.EqualFold(debugVal, "true"),
 	}, dotEnv, nil

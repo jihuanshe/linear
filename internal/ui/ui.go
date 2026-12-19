@@ -17,6 +17,7 @@ import (
 type Style struct {
 	TTY     bool
 	Enabled bool
+	images  *InlineImages
 }
 
 func NewStyle(tty bool) Style {
@@ -342,7 +343,7 @@ func (s Style) RenderCard(w io.Writer, title string, url string, fields [][2]str
 		_, _ = fmt.Fprintf(w, "  %s  %s\n", s.Dim(PadRight(kv[0]+":", labelW+1)), kv[1])
 	}
 	if strings.TrimSpace(body) != "" {
-		_, _ = fmt.Fprintf(w, "\n%s\n", strings.TrimRight(s.SanitizeBody(body), "\n"))
+		_, _ = fmt.Fprintf(w, "\n%s\n", strings.TrimRight(s.MarkdownBody(body, 0), "\n"))
 	}
 }
 

@@ -56,6 +56,7 @@ linear usage --summary -j    # 精简目录（顶层 {distribution, contract, co
 - 使用已存凭据时，`auth list` 仅查看本地凭据库存，不触碰密钥环与网络。`--workspace <slug>` 选择单次命令身份，无需改默认工作区。
 - `LINEAR_API_KEY` 与 `--workspace` 互斥；使用环境密钥时，不带 `--workspace` 核对身份。
 - `source=shared_readonly` 表示共享查询。`viewer` 和用户列表里的 `isMe` 指向密钥签发人。查询自己的待办、收藏或写入前，先用个人凭据登录并核对 `viewer.id`。
+- 浏览器登录用 `auth login --oauth`，需要环境变量 `LINEAR_OAUTH_CLIENT_ID`。远端可加 `--no-browser`，让用户在原终端粘贴回调地址，不通过聊天转交授权码。`auth whoami --json` 返回 `source: "oauth"`，`auth key` 不导出令牌。
 - 遇到 401 时先检查凭据来源。`LINEAR_API_KEY` 优先于已保存的登录凭据，重新登录不会替换环境变量。保存个人密钥用 `auth login`（交互终端）或 `auth login --key-stdin`（无交互），不把密钥放进命令行参数。`--plaintext` 会将密钥明文写入文件。
 
 身份不匹配、凭据损坏或密钥环锁定时，CLI 直接返回 `AuthError`（退出码 `4`），不会静默回退到其他工作区或 OAuth 客户端凭据。

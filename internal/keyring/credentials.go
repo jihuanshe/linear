@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
+	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/gofrs/flock"
 )
 
 // ErrCredentialsCorrupt reports an unreadable, unparseable, or invalid
@@ -146,6 +147,24 @@ func LoadCredentialsFile(path string) (*CredentialsFile, error) {
 	return cf, nil
 }
 
+// LockCredentials serializes changes to the inventory and associated keyring
+// entries. Lock a separate inode because Save replaces the inventory atomically.
+func LockCredentials(ctx context.Context, path string) (*flock.Flock, error) {
+	if path == "" {
+		return nil, errors.New("could not determine credentials path")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	lock := flock.New(path+".lock", flock.SetPermissions(0o600))
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if ok, err := lock.TryLockContext(ctx, 50*time.Millisecond); !ok || err != nil {
+		return nil, fmt.Errorf("cannot lock credentials: %w", err)
+	}
+	return lock, nil
+}
+
 // Save writes the credentials file in v1-compatible TOML format with mode 0600
 // on Unix systems.
 func (cf *CredentialsFile) Save() error {
@@ -188,18 +207,16 @@ func (cf *CredentialsFile) Save() error {
 		}
 	}
 
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(cf.Path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	if err := os.WriteFile(cf.Path, buf.Bytes(), 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(cf.Path), ".credentials-*")
+	if err != nil {
 		return err
 	}
-	if runtime.GOOS != "windows" {
-		return os.Chmod(cf.Path, 0o600)
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(buf.Bytes())
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
 	}
-	return nil
+	return os.Rename(f.Name(), cf.Path)
 }
 
 func writeTOMLLine(buf *bytes.Buffer, key, value string) error {
