@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jihuanshe/linear/internal/clierr"
+	"github.com/jihuanshe/linear/internal/graphql"
 	"golang.org/x/term"
 )
 
@@ -54,8 +55,8 @@ func authorizeBrowser(rt *Runtime, clientID string, manual bool, open func(strin
 		}
 	}
 	if ctx.Err() != nil {
-		if rt.SignalCode != nil && rt.SignalCode() != 0 {
-			return "", "", clierr.Signal(rt.SignalCode(), clierr.EffectNone)
+		if ctx.Err() == context.Canceled && rt.DispatchCtx != nil {
+			return "", "", clierr.Signal(graphql.SignalCodeFromContext(rt.DispatchCtx), clierr.EffectNone)
 		}
 		if ctx.Err() == context.DeadlineExceeded {
 			return "", "", clierr.Auth("Linear authorization timed out.", "Retry login.")

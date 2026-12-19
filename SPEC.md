@@ -163,7 +163,7 @@
 
 ### 3.1 终端图片预览
 
-`issue get` 和 `document get` 的人类可读输出在 Rex、kitty、Ghostty 的 TTY 中默认预览正文及已请求评论里的 Markdown PNG 图片。`--no-pager` 只关闭分页。CLI 将 kitty 图形协议数据直接写入终端，只把文字和 Unicode 占位符交给 `less -FRX`。
+`issue get` 和 `document get` 的人类可读输出在 Rex、kitty、Ghostty 的 TTY 中默认预览正文及已请求评论里的 Markdown PNG 图片。CLI 将 kitty 图形协议数据直接写入终端，只把文字和 Unicode 占位符交给 `less -FRX`。
 
 - `inline_images = false`、设置 `NO_COLOR`、tmux、screen、不支持的终端、管道、机器输出、`--output` 和 `--spill` 均不下载图片，不生成图形控制序列。
 - 初始地址和每次重定向只允许 `https://uploads.linear.app` 和 `https://public.linear.app`，禁止用户信息和显式端口。仅向原始 `uploads.linear.app` 及其同域重定向发送凭据。跨域后不再附带凭据或来源地址。

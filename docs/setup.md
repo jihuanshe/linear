@@ -166,7 +166,7 @@ issue_create_assign_self = "never"
 
 ## 在终端查看截图
 
-在 Rex、kitty 或 Ghostty 里直接运行 `linear issue get ENG-1` 或 `linear document get <slug>`，CLI 默认在 Markdown 图片链接下方预览 Linear 托管的 PNG。加 `--include comments` 也能看到评论里的截图。预览成功且安装了 `less` 时，长内容自动分页，按 `q` 退出。加 `--no-pager` 可直接输出。用管道把输出交给 `less` 时只会得到原文。
+在 Rex、kitty 或 Ghostty 里直接运行 `linear issue get ENG-1` 或 `linear document get <slug>`，CLI 默认在 Markdown 图片链接下方预览 Linear 托管的 PNG。加 `--include comments` 也能看到评论里的截图。预览成功且安装了 `less` 时，长内容自动分页，按 `q` 退出。用管道把输出交给 `less` 时只会得到原文。
 
 在项目或用户 TOML 中设置 `inline_images = false` 可关闭预览。也可以临时运行 `LINEAR_INLINE_IMAGES=0 linear issue get ENG-1`。环境变量接受 `true`、`false`、`1` 和 `0`。使用 tmux、screen、其他不支持的终端或设置 `NO_COLOR` 时，CLI 保留链接，不下载图片。
 

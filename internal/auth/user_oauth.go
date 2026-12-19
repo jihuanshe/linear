@@ -132,6 +132,7 @@ type UserSession struct {
 	grant           atomic.Pointer[UserGrant]
 	path, workspace string
 	backend         keyring.Backend
+	dispatchCtx     context.Context
 }
 
 func (s *UserSession) Token(ctx context.Context, rejected string) (string, error) {
@@ -156,6 +157,11 @@ func (s *UserSession) Token(ctx context.Context, rejected string) (string, error
 	g, err := parseGrant(secret)
 	if err != nil || g == nil || g.LoginID != current.LoginID {
 		return "", clierr.Auth("Login changed during this command.", "Check `linear auth whoami` before continuing.")
+	}
+	if s.dispatchCtx != nil {
+		if err := s.dispatchCtx.Err(); err != nil {
+			return "", err
+		}
 	}
 	if !valid(g) {
 		g, err = g.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})

@@ -222,7 +222,7 @@ func resolveStored(ctx context.Context, cf *keyring.CredentialsFile, backend key
 		if opts.Endpoint != config.DefaultGraphQLEndpoint {
 			return nil, clierr.Auth("Browser OAuth requires the official Linear endpoint.", "Unset LINEAR_GRAPHQL_ENDPOINT.")
 		}
-		s := &UserSession{workspace: selected, path: cf.Path, backend: backend}
+		s := &UserSession{workspace: selected, path: cf.Path, backend: backend, dispatchCtx: opts.DispatchCtx}
 		s.grant.Store(g)
 		return &Principal{Source: SourceOAuth, Workspace: selected, UserOAuth: s}, nil
 	}
