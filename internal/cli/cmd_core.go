@@ -179,6 +179,9 @@ func (c *AuthWhoamiCmd) Run(rt *Runtime) error {
 	orgKey, _ := data.Organization["urlKey"].(string)
 	orgName, _ := data.Organization["name"].(string)
 	vName, _ := data.Viewer["name"].(string)
+	if rt.principal.Source == auth.SourceSharedReadOnly {
+		vName = "Shared read-only access (key owner: " + vName + ")"
+	}
 	_, _ = fmt.Fprintf(rt.Stdout, "%s (%s) — %s [%s/%s]\n",
 		rt.sanitizeLine(orgName), rt.sanitizeLine(orgKey), rt.sanitizeLine(vName), actor, rt.principal.Source)
 	return nil

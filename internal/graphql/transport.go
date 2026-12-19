@@ -258,6 +258,9 @@ func (c *Client) Do(callerCtx context.Context, req Request) (*RawResponse, error
 			return nil, err
 		}
 	}
+	if op.Kind == OpMutation && c.Principal.Source == auth.SourceSharedReadOnly {
+		return nil, clierr.Auth("Shared read-only access cannot write to Linear.", "Run `linear auth login` with your own credentials.")
+	}
 	if err := c.checkDispatch(); err != nil {
 		return nil, err
 	}

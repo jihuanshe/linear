@@ -68,11 +68,18 @@ CLI 按以下顺序选择凭据：
 2. `--workspace` 指定的已保存凭据；
 3. 配置指定的已保存凭据，依次检查 `LINEAR_WORKSPACE`（环境变量优先于 `.env`）、项目配置的 `workspace`、用户配置的 `workspace`，取第一个已设置的值；
 4. 已保存凭据中的默认工作区；
-5. 环境变量 `LINEAR_CLIENT_ID` 和 `LINEAR_CLIENT_SECRET`，自动换取临时 OAuth client credentials 令牌。
+5. 环境变量 `LINEAR_CLIENT_ID` 和 `LINEAR_CLIENT_SECRET`，自动换取临时 OAuth client credentials 令牌；
+6. 环境变量 `LINEAR_READONLY_API_KEY`，仅在没有上述凭据时使用。
 
 `LINEAR_API_KEY` 不能与 `--workspace` 同用。已保存的登录凭据优先于 client credentials，即使环境中同时存在 client id／secret。显式选择的工作区不存在、已保存凭据损坏或密钥环读取失败时直接报错，不切换到 app 身份。每次切换工作区都运行 `auth whoami --json`，核对 `organization.id` 和 `organization.urlKey`。
 
 本地存在凭据但没有有效默认工作区时，用 `--workspace` 或 `linear auth default <workspace>` 选择身份。
+
+### 共享只读查询
+
+在 Linear 签发独立密钥，只勾选 `Read` 并限定团队。将 `LINEAR_READONLY_API_KEY` 设为密钥管理器注入的值。使用 Amp Secret Proxy 时，填入代理为 `api.linear.app` 的 `Authorization` 请求头生成的占位符，不加 `Bearer`。其他域名的附件需要单独授权。
+
+`auth whoami --json` 返回 `source=shared_readonly` 时，CLI 拒绝导出共享密钥、解析用户参数 `me` 或 `self`、执行 `favorite` 命令及发送 mutation。共享密钥不接受项目 `.env` 指定的自定义 API 地址。原生 GraphQL 查询和 `--filter` 仍能读取密钥授权范围内的数据，`viewer` 和 `isMe` 都指向签发人。
 
 ### 给 AI 配置独立身份
 

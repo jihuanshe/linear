@@ -63,6 +63,9 @@ func fetchFavorites(
 	filterType string,
 ) ([]passNode[favoriteRow], PageInfo, orgMeta, error) {
 	var org orgMeta
+	if err := client.Principal.RequirePersonalContext(); err != nil {
+		return nil, PageInfo{}, org, err
+	}
 	nodes, pi, err := fetchAllPages(ctx, limit, fetchAll, defaultPage, func(ctx context.Context, after *string, first int) (Connection[passNode[favoriteRow]], error) {
 		reqFirst := first
 		if filterType != "" && reqFirst < defaultPage {

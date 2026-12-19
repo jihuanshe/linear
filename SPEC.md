@@ -442,9 +442,10 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 2. `--workspace <slug>` 指定的已保存凭据；
 3. `LINEAR_WORKSPACE`（环境变量优先于 `.env`）、项目配置 `workspace`、用户配置 `workspace` 中第一个已设置的值对应的已保存凭据；
 4. `credentials.toml` 中的 `default` 工作区；
-5. `LINEAR_CLIENT_ID` + `LINEAR_CLIENT_SECRET`（自动 OAuth client credentials，`actor=app`，默认 `LINEAR_CLIENT_SCOPE=read`）。
+5. `LINEAR_CLIENT_ID` + `LINEAR_CLIENT_SECRET`（自动 OAuth client credentials，`actor=app`，默认 `LINEAR_CLIENT_SCOPE=read`）；
+6. `LINEAR_READONLY_API_KEY`（共享只读，`source=shared_readonly`）。`viewer` 是签发人。`auth key`、`me`／`self` 用户解析、收藏命令与 GraphQL mutation 均返回 `AuthError`（退出码 `4`），不发送写请求。
 
-**红线**：显式工作区不存在、凭据文件损坏／混用格式、或 OS 密钥环锁定／故障时，必须直接返回 `AuthError`（退出码 `4`），严禁静默回退到另一工作区或 `LINEAR_CLIENT_ID`。
+**红线**：显式工作区不存在、凭据文件损坏／混用格式、OS 密钥环锁定／故障或应用凭据不完整时，必须直接返回 `AuthError`（退出码 `4`），严禁静默回退到其他身份。
 
 ### 7.2 凭据文件与三端 Keyring 兼容
 
