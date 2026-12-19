@@ -130,7 +130,7 @@
 
 ## 3. 全局选项与参数互斥表
 
-全局选项：`--workspace <slug>`（对应配置 `workspace` 与环境变量 `LINEAR_WORKSPACE`）、`--json`（`-j`）、`--jsonl`、`--quiet`（`-q`）、`--fields <comma-paths>`、`--output <path>`（`-o`）、`--spill <dir>`、`--timeout <duration>`、`--no-pager`、`--version`、`--help`（`-h`）。
+全局选项：`--workspace <slug>`（对应配置 `workspace` 与环境变量 `LINEAR_WORKSPACE`）、`--json`（`-j`）、`--jsonl`、`--quiet`（`-q`）、`--fields <comma-paths>`、`--output <path>`（`-o`）、`--spill <dir>`、`--timeout <duration>`、`--version`、`--help`（`-h`）。
 
 正文与 JSON 输入规则：
 

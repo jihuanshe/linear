@@ -1105,7 +1105,7 @@ func normalizeRelationType(raw string) (apiType string, flipped bool, err error)
 
 type RelationAddCmd struct {
 	Issue   string `arg:"" help:"Source issue UUID, identifier, or URL."`
-	Type    string `arg:"" help:"Relation type: blocks, blocked-by, related, duplicate, or similar (deprecated)."`
+	Type    string `arg:"" help:"Relation type: blocks, blocked-by, related, duplicate, or similar."`
 	Related string `arg:"" help:"Target issue UUID, identifier, or URL."`
 }
 
