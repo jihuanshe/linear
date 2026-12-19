@@ -53,8 +53,8 @@ type IssueUpdateCmd struct {
 
 	IfMatch       []string `name:"if-match" help:"Basis token for observed-value check: field=token (e.g. description=v2:...)."`
 	BaseFile      string   `name:"base-file" help:"Saved v2 get --json snapshot file path or '-' (stdin)."`
-	Expect        []string `name:"expect" help:"Assert the current value of a discrete field: field=value (references by ID, empty for none; repeatable)."`
-	ExpectField   []string `name:"expect-field" help:"Assert the field still matches --base-file (field name; repeatable)."`
+	Expect        []string `name:"expect" help:"Check a JSON field with field=value (e.g. projectMilestone=<id>). Use IDs for references and an empty value for none. Repeatable."`
+	ExpectField   []string `name:"expect-field" help:"Check a JSON field against --base-file by name (e.g. projectMilestone). Repeatable."`
 	Unprotected   bool     `name:"unprotected" help:"Skip observed-value check (keeps domain checks)."`
 	IncludeValues bool     `name:"include-values" help:"Include written values in change summary."`
 }
@@ -315,17 +315,6 @@ func (c *IssueUpdateCmd) prepare(rt *Runtime) (*preparedIssueUpdate, error) {
 	if pr, ok := expectMap["priority"]; ok {
 		if n, err := parsePriority(pr); err == nil {
 			expectMap["priority"] = strconv.Itoa(n)
-		}
-	}
-	if v, ok := expectMap["milestone"]; ok {
-		if _, hasPM := expectMap["projectMilestone"]; !hasPM {
-			expectMap["projectMilestone"] = v
-		}
-		delete(expectMap, "milestone")
-	}
-	for i, f := range expectFields {
-		if f == "milestone" {
-			expectFields[i] = "projectMilestone"
 		}
 	}
 	p.ifMatchMap = ifMatchMap
@@ -1113,8 +1102,7 @@ func matchesExpectedIssueField(r *issueRecord, key string, want any) bool {
 }
 
 // discreteIssueFieldString returns a discrete field as compared by --expect and
-// --expect-field: references by ID, absent values as "". The base-file key of
-// `milestone` is `projectMilestone`, so both names are accepted.
+// --expect-field: references by ID, absent values as "".
 func discreteIssueFieldString(r *issueRecord, field string) (string, bool) {
 	switch field {
 	case "title":
@@ -1152,7 +1140,7 @@ func discreteIssueFieldString(r *issueRecord, field string) (string, bool) {
 		if r.Parent != nil {
 			return r.Parent.ID, true
 		}
-	case "milestone", "projectMilestone":
+	case "projectMilestone":
 		if r.ProjectMilestone != nil {
 			return r.ProjectMilestone.ID, true
 		}

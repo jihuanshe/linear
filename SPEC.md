@@ -417,9 +417,9 @@ Linear 的 `update` mutation 不提供服务端 CAS。`--if-match`、`--base-fil
 | Initiative（8 字段） | `description`（≤255 字符）、`content`                                     | `content`                                                         | —                                                                                       | `name`、`status`、`targetDate`、`color`、`icon`、`owner`（6 项）                                                                                                                    |
 | Document（4 字段）   | `content`（另受 `--allow-anchor-loss` 锚点守卫）                          | `content`（仍受 `--allow-anchor-loss` 锚点守卫）                  | —                                                                                       | `title`、`icon`、`project`（3 项）                                                                                                                                                  |
 
-离散字段的写前条件在五个实体上语义一致：
+离散字段的写前条件使用 `get --json` 返回的字段名。例如，`--milestone` 设置里程碑，`--expect projectMilestone=<id>` 或 `--expect-field projectMilestone` 检查原值。
 
-- `--expect <field>=<value>`（可重复）对照最终窄读的当前值；引用字段（如 `state`、`team`、`assignee`、`delegate`、`project`、`parent`、`projectMilestone`（兼容 `milestone`）、`cycle`、`status`、`lead`、`owner`）一律按 ID 比较，值为空写 `""`（如 `--expect assignee=`、`--expect delegate=`）；`priority` 另接受 `none|urgent|high|medium|low`。
+- `--expect <field>=<value>`（可重复）对照最终窄读的当前值。引用字段按 ID 比较，空值写作 `--expect assignee=` 或 `--expect delegate=`。`priority` 另接受 `none|urgent|high|medium|low`。
 - `--expect-field <field>`（可重复）只接字段名，必须配 `--base-file`，比较该字段在快照中的值（引用取 `id`）与当前值；带 `=` 的写法以退出码 `2` 拒绝。
 - 不一致时返回 `ConflictError`（退出码 `6`），不派发 mutation。
 
