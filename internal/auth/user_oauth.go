@@ -172,11 +172,18 @@ func withDispatchCancellation(ctx, dispatch context.Context) (context.Context, c
 	return merged, cancel
 }
 
-func (s *UserSession) Token(ctx context.Context, rejected string) (string, error) {
+func (s *UserSession) cancellationError(ctx context.Context) error {
 	if s.dispatchCtx != nil {
 		if err := s.dispatchCtx.Err(); err != nil {
-			return "", err
+			return err
 		}
+	}
+	return ctx.Err()
+}
+
+func (s *UserSession) Token(ctx context.Context, rejected string) (string, error) {
+	if err := s.cancellationError(ctx); err != nil {
+		return "", err
 	}
 	current := s.grant.Load()
 	valid := func(g *UserGrant) bool {
@@ -192,8 +199,8 @@ func (s *UserSession) Token(ctx context.Context, rejected string) (string, error
 	defer cancel()
 	lock, err := keyring.LockCredentials(requestCtx, s.path)
 	if err != nil {
-		if requestCtx.Err() != nil {
-			return "", requestCtx.Err()
+		if err := s.cancellationError(requestCtx); err != nil {
+			return "", err
 		}
 		return "", clierr.Auth("Could not lock credentials for refresh.", "Retry after other logins finish.")
 	}
@@ -204,8 +211,8 @@ func (s *UserSession) Token(ctx context.Context, rejected string) (string, error
 	}
 	secret, _, err := cf.ResolveSecret(requestCtx, s.backend, s.workspace)
 	if err != nil {
-		if requestCtx.Err() != nil {
-			return "", requestCtx.Err()
+		if err := s.cancellationError(requestCtx); err != nil {
+			return "", err
 		}
 		return "", clierr.Auth("Saved OAuth credential unavailable.", "Check `linear auth list` and the system keyring.")
 	}
@@ -213,7 +220,7 @@ func (s *UserSession) Token(ctx context.Context, rejected string) (string, error
 	if err != nil || g == nil || g.LoginID != current.LoginID {
 		return "", clierr.Auth("Login changed during this command.", "Check `linear auth whoami` before continuing.")
 	}
-	if err := requestCtx.Err(); err != nil {
+	if err := s.cancellationError(requestCtx); err != nil {
 		return "", err
 	}
 	if !valid(g) {
@@ -221,7 +228,7 @@ func (s *UserSession) Token(ctx context.Context, rejected string) (string, error
 		if err != nil {
 			return "", err
 		}
-		if err := requestCtx.Err(); err != nil {
+		if err := s.cancellationError(requestCtx); err != nil {
 			return "", err
 		}
 		if cf.Inline {
