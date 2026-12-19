@@ -713,9 +713,52 @@ func TestFavoriteListMetaOrganizationAndLimitAll(t *testing.T) {
 	}
 }
 
+func TestSharedReadOnlyFallback(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("LINEAR_READONLY_API_KEY", "shared-token")
+	var hits atomic.Int32
+	serveLinear(t, func(w http.ResponseWriter, r *http.Request, _ gqlRequest) {
+		hits.Add(1)
+		if r.Header.Get("Authorization") != "shared-token" {
+			t.Error("wrong credential")
+		}
+		_, _ = w.Write([]byte(`{"data":{"organization":{"urlKey":"ws"},"viewer":{"name":"Owner","app":false}}}`))
+	})
+	for _, key := range []string{"LINEAR_API_KEY", "LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"} {
+		t.Setenv(key, "")
+		_ = os.Unsetenv(key)
+	}
+	rc, out, stderr := runCLI("", "auth", "whoami", "--json")
+	if rc != 0 || !strings.Contains(out, `"source":"shared_readonly"`) || !strings.Contains(out, `"actor":"user"`) {
+		t.Fatalf("whoami: rc=%d stdout=%s stderr=%s", rc, out, stderr)
+	}
+	for _, args := range [][]string{
+		{"auth", "key"},
+		{"auth", "whoami", "--workspace", "missing"},
+		{"issue", "list", "--all-teams", "--assignee", "me"},
+		{"project", "list", "--lead", "self"},
+		{"favorite", "list"},
+		{"api", "mutation { issueArchive(id: \"id\") { success } }", "--unprotected"},
+	} {
+		rc, out, stderr := runCLI("", args...)
+		if rc != 4 || strings.Contains(out+stderr, "shared-token") || hits.Load() != 1 {
+			t.Fatalf("%v: rc=%d stdout=%s stderr=%s requests=%d", args, rc, out, stderr, hits.Load())
+		}
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(".env", []byte("LINEAR_GRAPHQL_ENDPOINT="+os.Getenv("LINEAR_GRAPHQL_ENDPOINT")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Unsetenv("LINEAR_GRAPHQL_ENDPOINT")
+	if rc, _, _ := runCLI("", "auth", "whoami"); rc != 4 || hits.Load() != 1 {
+		t.Fatalf("project redirected shared credentials: rc=%d requests=%d", rc, hits.Load())
+	}
+}
+
 func TestAuthCommandsRejectWorkspaceFlag(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("LINEAR_READONLY_API_KEY", "shared-token")
 	t.Setenv("LINEAR_TEST_OS", "linux")
 
 	credDir := filepath.Join(xdg, "linear")
@@ -1118,6 +1161,8 @@ func TestTextAndQuietOutputAndSpillUniversal(t *testing.T) {
 func TestBatchWriteUnauthenticatedPreDispatchConsistency(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("LINEAR_TEST_OS", "linux")
+	t.Setenv("LINEAR_READONLY_API_KEY", "")
+	_ = os.Unsetenv("LINEAR_READONLY_API_KEY")
 	t.Setenv("LINEAR_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_API_KEY")
 	t.Setenv("LINEAR_CLIENT_ID", "")

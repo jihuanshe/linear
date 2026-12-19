@@ -37,6 +37,7 @@ const (
 	SourceEnv               Source = "env"
 	SourceCredentials       Source = "credentials"
 	SourceClientCredentials Source = "client_credentials"
+	SourceSharedReadOnly    Source = "shared_readonly"
 )
 
 // Principal is the credential resolved once for a single CLI invocation.
@@ -57,7 +58,7 @@ type Options struct {
 	Backend         keyring.Backend
 	DispatchCtx     context.Context
 	HTTPClient      *http.Client // Optional override for tests.
-	ForDisplay      bool         // True for `auth key` (refuses client_credentials).
+	ForDisplay      bool         // True for `auth key`.
 }
 
 // OAuthBaseURL returns the OAuth server origin. For safety, client_secret is
@@ -84,6 +85,7 @@ func OAuthBaseURL(graphqlEndpoint string) string {
 //  3. config/env workspace saved credential
 //  4. default workspace in credentials.toml
 //  5. LINEAR_CLIENT_ID + LINEAR_CLIENT_SECRET (OAuth client_credentials)
+//  6. LINEAR_READONLY_API_KEY (shared fallback)
 //
 // A corrupt credentials file, missing explicit workspace, or locked/failing
 // OS keyring MUST fail with AuthError (exit 4) and never fall back.
@@ -180,6 +182,16 @@ func Resolve(ctx context.Context, opts Options) (*Principal, error) {
 		}, nil
 	}
 
+	if key, ok := opts.Env("LINEAR_READONLY_API_KEY"); ok {
+		if strings.TrimSpace(key) == "" {
+			return nil, clierr.Auth("LINEAR_READONLY_API_KEY is empty.", "Set a read-only key or unset it.")
+		}
+		if opts.ForDisplay {
+			return nil, clierr.Auth("`auth key` cannot export shared credentials.", "Run the target command directly.")
+		}
+		return &Principal{Source: SourceSharedReadOnly, Authorization: key}, nil
+	}
+
 	return nil, clierr.Auth(
 		"Not authenticated.",
 		"Set LINEAR_API_KEY, run `linear auth login`, or configure LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET.",
@@ -205,6 +217,14 @@ func resolveStored(ctx context.Context, cf *keyring.CredentialsFile, backend key
 		Workspace:     selected,
 		Authorization: secret,
 	}, nil
+}
+
+// RequirePersonalContext prevents treating a shared key's owner as the caller.
+func (p *Principal) RequirePersonalContext() error {
+	if p.Source == SourceSharedReadOnly {
+		return clierr.Auth("Shared read-only access cannot identify you.", "Run `linear auth login` with your own credentials.")
+	}
+	return nil
 }
 
 // AuthorizationHeader returns the current Authorization header, performing the

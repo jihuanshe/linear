@@ -238,6 +238,9 @@ type resolvedUser struct {
 
 func resolveUser(ctx context.Context, client *graphql.Client, ref string) (*resolvedUser, error) {
 	if strings.EqualFold(ref, "self") || strings.EqualFold(ref, "me") {
+		if err := client.Principal.RequirePersonalContext(); err != nil {
+			return nil, err
+		}
 		raw, err := queryExec(ctx, client, `query { viewer { id name displayName email app isAssignable } }`, nil)
 		if err != nil {
 			return nil, err

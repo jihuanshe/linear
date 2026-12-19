@@ -203,6 +203,11 @@ func (rt *Runtime) resolvePrincipal(forDisplay bool) (*auth.Principal, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.Source == auth.SourceSharedReadOnly && cfg.Endpoint != config.DefaultGraphQLEndpoint {
+		if _, explicit := rt.BaseEnv("LINEAR_GRAPHQL_ENDPOINT"); !explicit {
+			return nil, clierr.Auth("Cannot send shared credentials to an endpoint from .env.", "Remove LINEAR_GRAPHQL_ENDPOINT from .env.")
+		}
+	}
 	if !forDisplay {
 		rt.principal = p
 	}
