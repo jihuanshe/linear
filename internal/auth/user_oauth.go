@@ -122,8 +122,15 @@ func revocationAlreadyGone(result revokeResponse) bool {
 	if code == "invalid_grant" || code == "invalid_token" || code == "token_expired" || code == "token_revoked" {
 		return true
 	}
-	detail := strings.ToLower(strings.TrimSpace(result.Error + " " + result.ErrorDescription))
-	return strings.Contains(detail, "already revoked") || strings.Contains(detail, "expired") || strings.Contains(detail, "revoked")
+	for _, message := range []string{result.Error, result.ErrorDescription} {
+		switch strings.ToLower(strings.Join(strings.Fields(message), " ")) {
+		case "already revoked", "the token has already been revoked.", "token has already been revoked.",
+			"the token has expired.", "token has expired.",
+			"the token is expired or revoked.", "the refresh token is expired or revoked.", "the access token is expired or revoked.":
+			return true
+		}
+	}
+	return false
 }
 
 func RevokeUser(ctx context.Context, secret string) error {
@@ -224,19 +231,18 @@ func (s *UserSession) Token(ctx context.Context, rejected string) (string, error
 		return "", err
 	}
 	if !valid(g) {
-		g, err = g.exchange(requestCtx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})
+		g, err = g.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})
 		if err != nil {
 			return "", err
 		}
-		if err := s.cancellationError(requestCtx); err != nil {
-			return "", err
-		}
+		saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), oauthRequestTimeout)
 		if cf.Inline {
 			cf.InlineKeys[s.workspace] = g.Secret()
 			err = cf.Save()
 		} else {
-			err = s.backend.Set(requestCtx, s.workspace, g.Secret())
+			err = s.backend.Set(saveCtx, s.workspace, g.Secret())
 		}
+		cancelSave()
 		if err != nil {
 			return "", clierr.Auth("Failed to save refreshed OAuth credentials.", "Check credential storage before retrying.")
 		}
