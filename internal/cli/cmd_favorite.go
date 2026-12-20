@@ -28,6 +28,7 @@ type favoriteRow struct {
 	FolderName string `json:"folderName"`
 	CreatedAt  string `json:"createdAt"`
 	Parent     struct {
+		ID         string `json:"id"`
 		FolderName string `json:"folderName"`
 	} `json:"parent"`
 	Issue struct {
@@ -113,6 +114,11 @@ type resolvedFavTarget struct {
 	Kind  string // "issue" or "project"
 	ID    string
 	Label string
+}
+
+func (t resolvedFavTarget) matches(f favoriteRow) bool {
+	return (t.Kind == "issue" && strings.EqualFold(f.Issue.ID, t.ID)) ||
+		(t.Kind == "project" && strings.EqualFold(f.Project.ID, t.ID))
 }
 
 func resolveFavoriteTarget(ctx context.Context, client *graphql.Client, raw, explicitType string) (resolvedFavTarget, error) {
@@ -292,14 +298,10 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			}
 			return "", false, err
 		}
-		if fd.Favorite.View.ID == "" {
+		if fd.Favorite.View.ID == "" || !strings.EqualFold(fd.Favorite.View.FolderName, c.Folder) {
 			return "", false, stopBatch{receiptMismatch("Favorite folder creation")}
 		}
 		parentFolderID = fd.Favorite.View.ID
-		existing = append(existing, passNode[favoriteRow]{
-			Raw:  map[string]any{"id": parentFolderID, "type": "folder", "folderName": c.Folder},
-			View: favoriteRow{ID: parentFolderID, Type: "folder", FolderName: c.Folder},
-		})
 		return parentFolderID, true, nil
 	}
 
@@ -309,9 +311,7 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			return nil, clierr.EffectNone, err
 		}
 		for _, n := range existing {
-			matched := (target.Kind == "issue" && strings.EqualFold(n.View.Issue.ID, target.ID)) ||
-				(target.Kind == "project" && strings.EqualFold(n.View.Project.ID, target.ID))
-			if !matched {
+			if !target.matches(n.View) {
 				continue
 			}
 			if c.Folder != "" {
@@ -351,6 +351,9 @@ func (c *FavoriteAddCmd) Run(rt *Runtime) error {
 			merged := clierr.MergeEffect(ce.Effect, itemBaseEff)
 			return nil, merged, ce.WithEffect(merged)
 		}
+		if f := md.Favorite.View; f.ID == "" || !target.matches(f) || (folderID != "" && !strings.EqualFold(f.Parent.ID, folderID)) {
+			return nil, clierr.EffectApplied, receiptMismatch("Favorite creation")
+		}
 		existing = append(existing, md.Favorite)
 		return md.Favorite, clierr.EffectApplied, nil
 	}
@@ -387,11 +390,7 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 		}
 		matchIdx := -1
 		for i, n := range existing {
-			if target.Kind == "issue" && n.View.Issue.ID == target.ID {
-				matchIdx = i
-				break
-			}
-			if target.Kind == "project" && n.View.Project.ID == target.ID {
+			if target.matches(n.View) {
 				matchIdx = i
 				break
 			}
@@ -400,9 +399,15 @@ func (c *FavoriteRemoveCmd) Run(rt *Runtime) error {
 			return map[string]any{"removed": false, "target": target.ID, "type": target.Kind}, clierr.EffectNone, nil
 		}
 		favID := existing[matchIdx].View.ID
+		var deleted struct {
+			EntityID string `json:"entityId"`
+		}
 		if err := mutate(rt, client, `mutation RemoveFavorite($id: String!) { favoriteDelete(id: $id) { success entityId } }`,
-			map[string]any{"id": favID}, "favoriteDelete", "Favorite removal", nil); err != nil {
+			map[string]any{"id": favID}, "favoriteDelete", "Favorite removal", &deleted); err != nil {
 			return nil, clierr.As(err).Effect, err
+		}
+		if !strings.EqualFold(deleted.EntityID, favID) {
+			return nil, clierr.EffectApplied, receiptMismatch("Favorite removal")
 		}
 		existing = append(existing[:matchIdx], existing[matchIdx+1:]...)
 		return map[string]any{"id": favID, "removed": true, "target": target.ID, "type": target.Kind}, clierr.EffectApplied, nil

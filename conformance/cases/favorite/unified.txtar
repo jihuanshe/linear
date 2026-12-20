@@ -60,6 +60,16 @@ linear favorite list --limit 2 --json
     "organization": {"id": "{{*}}", "name": "{{*}}", "urlKey": "kadoraba"}
   }
 }
+-- faults.json --
+[{"on": "mutation:favoriteDelete", "action": "status", "status": 200, "body": {"data": {"favoriteDelete": {"success": true, "entityId": "wrong-favorite"}}}}]
+-- run --
+linear favorite remove proj11111111 --json
+-- stdout.json --
+{"ok": false, "effect": "applied", "error": {"code": "VerificationError", "details": {"verification": "different"}, "...": true}}
+-- stderr --
+{{*}}VerificationError{{*}}
+-- exit --
+8
 -- run --
 linear favorite remove ENG-1 proj11111111 --jsonl
 -- stdout.jsonl --
@@ -73,3 +83,13 @@ linear favorite remove ENG-1 --json
 {"ok": true, "effect": "none", "...": true}
 -- mutations.json --
 {}
+-- faults.json --
+[{"on": "mutation:favoriteCreate", "action": "status", "status": 200, "body": {"data": {"favoriteCreate": {"success": true, "favorite": {"id": "new-favorite", "type": "issue", "issue": {"id": "wrong-issue"}}}}}}]
+-- run --
+linear favorite add ENG-1 --json
+-- stdout.json --
+{"ok": false, "effect": "applied", "error": {"code": "VerificationError", "details": {"verification": "different"}, "...": true}}
+-- stderr --
+{{*}}VerificationError{{*}}
+-- exit --
+8
