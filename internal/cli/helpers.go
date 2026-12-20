@@ -631,22 +631,24 @@ func mutate(rt *Runtime, client *graphql.Client, query string, vars map[string]a
 	}
 	rt.recordEffect(clierr.EffectApplied)
 	if len(raw.Errors) > 0 {
-		return clierr.Wrap(clierr.VerificationError, fmt.Sprintf("%s succeeded, but Linear also returned an error: %s", what, raw.Errors[0].Message),
-			"Inspect Linear to confirm the final state before retrying.", raw.DebugError()).WithEffect(clierr.EffectApplied)
+		return receiptUnavailable(fmt.Sprintf("%s succeeded, but Linear also returned an error: %s", what, raw.Errors[0].Message), raw.DebugError())
 	}
 	if receipt != nil {
 		if err := json.Unmarshal(data[field], receipt); err != nil {
-			return clierr.Wrap(clierr.VerificationError, what+" succeeded, but the receipt payload was invalid.", "", err).
-				WithEffect(clierr.EffectApplied)
+			return receiptUnavailable(what+" succeeded, but the receipt payload was invalid.", err)
 		}
 	}
 	return nil
 }
 
-// receiptMismatch reports an applied write whose receipt payload is incomplete or mismatched.
+func receiptUnavailable(msg string, debug error) error {
+	ce := verificationFailureError(msg, "", "unavailable", nil, nil)
+	ce.Cause = debug // Debug diagnostics belong on stderr, not in public details.cause.
+	return ce
+}
+
 func receiptMismatch(what string) error {
-	return clierr.New(clierr.VerificationError, what+" succeeded, but the receipt payload was incomplete or mismatched.",
-		"Inspect Linear to confirm the final state before retrying.").WithEffect(clierr.EffectApplied)
+	return verificationFailureError(what+" succeeded, but the receipt payload was incomplete or mismatched.", "", "different", nil, nil)
 }
 
 // recordRawMutationEffect inspects a raw `linear api` mutation envelope and

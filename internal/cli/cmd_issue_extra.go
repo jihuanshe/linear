@@ -200,7 +200,11 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	if err != nil {
 		// The upload itself already applied; keep the asset URL so callers can link it.
 		ce := clierr.As(err)
-		return ce.WithEffect(clierr.MergeEffect(ce.Effect, clierr.EffectApplied)).WithDetails(map[string]any{"assetUrl": uploaded.AssetURL})
+		if ce.Details == nil {
+			ce.Details = make(map[string]any)
+		}
+		ce.Details["assetUrl"] = uploaded.AssetURL
+		return ce.WithEffect(clierr.MergeEffect(ce.Effect, clierr.EffectApplied))
 	}
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att.Attachment})
@@ -1036,12 +1040,15 @@ type relationRow struct {
 	RelatedIssue idNode `json:"relatedIssue"`
 }
 
+func (r relationRow) hasDirection(from, to string) bool {
+	return strings.EqualFold(r.Issue.ID, from) && strings.EqualFold(r.RelatedIssue.ID, to)
+}
+
 func (r relationRow) matches(kind, from, to string) bool {
 	if r.Type != kind {
 		return false
 	}
-	return (r.Issue.ID == from && r.RelatedIssue.ID == to) ||
-		((kind == "related" || kind == "similar") && r.Issue.ID == to && r.RelatedIssue.ID == from)
+	return r.hasDirection(from, to) || ((kind == "related" || kind == "similar") && r.hasDirection(to, from))
 }
 
 func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID string) ([]passNode[relationRow], error) {
@@ -1144,9 +1151,7 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 		return err
 	}
 	for _, e := range edges {
-		eidFrom, eidTo := e.View.Issue.ID, e.View.RelatedIssue.ID
-		betweenPair := (eidFrom == src.Record.ID && eidTo == dst.Record.ID) || (eidFrom == dst.Record.ID && eidTo == src.Record.ID)
-		if !betweenPair {
+		if !e.View.hasDirection(fromID, toID) && !e.View.hasDirection(toID, fromID) {
 			continue
 		}
 		if e.View.matches(apiType, fromID, toID) {
@@ -1166,11 +1171,8 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 	if err := mutate(rt, client, `mutation AddRelation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } } } }`, map[string]any{"input": map[string]any{"issueId": fromID, "relatedIssueId": toID, "type": apiType}}, "issueRelationCreate", "Relation creation", &rcpt); err != nil {
 		return err
 	}
-	if rel := rcpt.IssueRelation.View; rcpt.IssueRelation.Raw == nil ||
-		rel.ID == "" ||
-		!strings.EqualFold(rel.Issue.ID, fromID) ||
-		!strings.EqualFold(rel.RelatedIssue.ID, toID) {
-		return clierr.New(clierr.VerificationError, "Relation was created, but returned receipt did not match.", "").WithEffect(clierr.EffectApplied)
+	if rel := rcpt.IssueRelation.View; rel.ID == "" || !rel.matches(apiType, fromID, toID) {
+		return receiptMismatch("Relation creation")
 	}
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.IssueRelation})
