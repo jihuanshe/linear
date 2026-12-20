@@ -714,7 +714,7 @@ func TestFavoriteListMetaOrganizationAndLimitAll(t *testing.T) {
 }
 
 func TestSharedReadOnlyFallback(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	useTempConfig(t)
 	t.Setenv("LINEAR_READONLY_API_KEY", "shared-token")
 	var hits atomic.Int32
 	serveLinear(t, func(w http.ResponseWriter, r *http.Request, _ gqlRequest) {
@@ -756,8 +756,7 @@ func TestSharedReadOnlyFallback(t *testing.T) {
 }
 
 func TestAuthCommandsRejectWorkspaceFlag(t *testing.T) {
-	xdg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", xdg)
+	xdg := useTempConfig(t)
 	t.Setenv("LINEAR_READONLY_API_KEY", "shared-token")
 
 	credDir := filepath.Join(xdg, "linear")
@@ -1010,8 +1009,7 @@ func TestPaginationOrderAndPageInfoPreservation(t *testing.T) {
 }
 
 func TestTextAndQuietOutputAndSpillUniversal(t *testing.T) {
-	xdg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", xdg)
+	xdg := useTempConfig(t)
 	credDir := filepath.Join(xdg, "linear")
 	if err := os.MkdirAll(credDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1157,7 +1155,7 @@ func TestTextAndQuietOutputAndSpillUniversal(t *testing.T) {
 }
 
 func TestBatchWriteUnauthenticatedPreDispatchConsistency(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	useTempConfig(t)
 	t.Setenv("LINEAR_READONLY_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_READONLY_API_KEY")
 	t.Setenv("LINEAR_API_KEY", "")

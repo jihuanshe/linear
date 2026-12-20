@@ -22,6 +22,17 @@ import (
 	"github.com/jihuanshe/linear/internal/ui"
 )
 
+func emitActionResult(rt *Runtime, effect clierr.Effect, data any, text string) error {
+	if rt.Root.JSON {
+		return emitReceipt(rt, writeReceipt{Effect: effect, Data: data})
+	}
+	if rt.Root.Quiet {
+		return nil
+	}
+	_, err := fmt.Fprintln(rt.Stdout, rt.sanitizeLine(text))
+	return err
+}
+
 // ---------------------------------------------------------------------------
 // issue delete
 
@@ -50,19 +61,13 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	data := map[string]any{
+		"id":         snap.Record.ID,
+		"identifier": snap.Record.Identifier,
+		"permanent":  c.Permanent,
+	}
 	if !c.Permanent && snap.Record.Trashed != nil && *snap.Record.Trashed {
-		data := map[string]any{
-			"id":         snap.Record.ID,
-			"identifier": snap.Record.Identifier,
-			"permanent":  false,
-		}
-		if rt.Root.JSON {
-			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: data})
-		}
-		if !rt.Root.Quiet {
-			_, _ = fmt.Fprintf(rt.Stdout, "Issue %s already trashed\n", snap.Record.Identifier)
-		}
-		return nil
+		return emitActionResult(rt, clierr.EffectNone, data, "Issue "+snap.Record.Identifier+" already trashed")
 	}
 	vars := map[string]any{"id": snap.Record.ID}
 	if c.Permanent {
@@ -79,18 +84,7 @@ func (c *IssueDeleteCmd) Run(rt *Runtime) error {
 	if deleted.Entity != nil && deleted.Entity.ID != "" && !strings.EqualFold(deleted.Entity.ID, snap.Record.ID) {
 		return receiptMismatch("Issue deletion")
 	}
-	data := map[string]any{
-		"id":         snap.Record.ID,
-		"identifier": snap.Record.Identifier,
-		"permanent":  c.Permanent,
-	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: data})
-	}
-	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Deleted %s\n", snap.Record.Identifier)
-	}
-	return nil
+	return emitActionResult(rt, clierr.EffectApplied, data, "Deleted "+snap.Record.Identifier)
 }
 
 // ---------------------------------------------------------------------------
@@ -200,7 +194,11 @@ func (c *IssueAttachCmd) Run(rt *Runtime) error {
 	if err != nil {
 		// The upload itself already applied; keep the asset URL so callers can link it.
 		ce := clierr.As(err)
-		return ce.WithEffect(clierr.MergeEffect(ce.Effect, clierr.EffectApplied)).WithDetails(map[string]any{"assetUrl": uploaded.AssetURL})
+		if ce.Details == nil {
+			ce.Details = make(map[string]any)
+		}
+		ce.Details["assetUrl"] = uploaded.AssetURL
+		return ce.WithEffect(clierr.MergeEffect(ce.Effect, clierr.EffectApplied))
 	}
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: att.Attachment})
@@ -774,8 +772,8 @@ func (c *CommentUpdateCmd) Run(rt *Runtime) error {
 		_, err = fmt.Fprintln(rt.Stdout, cs.ID)
 		return err
 	}
-	_, _ = fmt.Fprintf(rt.Stdout, "Updated comment %s\n", cs.ID)
-	return nil
+	_, err = fmt.Fprintf(rt.Stdout, "Updated comment %s\n", cs.ID)
+	return err
 }
 
 type CommentDeleteCmd struct {
@@ -800,13 +798,7 @@ func (c *CommentDeleteCmd) Run(rt *Runtime) error {
 	if deleted.EntityID != "" && !strings.EqualFold(deleted.EntityID, c.ID) {
 		return receiptMismatch("Comment deletion")
 	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": c.ID}})
-	}
-	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Deleted comment %s\n", c.ID)
-	}
-	return nil
+	return emitActionResult(rt, clierr.EffectApplied, map[string]any{"id": c.ID}, "Deleted comment "+c.ID)
 }
 
 type CommentResolveCmd struct {
@@ -885,13 +877,7 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 			if curRC != "" {
 				data["resolvingComment"] = map[string]any{"id": curRC}
 			}
-			if rt.Root.JSON {
-				return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: data})
-			}
-			if !rt.Root.Quiet {
-				_, _ = fmt.Fprintf(rt.Stdout, "Comment %s already resolved\n", cs.ID)
-			}
-			return nil
+			return emitActionResult(rt, clierr.EffectNone, data, "Comment "+cs.ID+" already resolved")
 		}
 		msg := "Thread is already resolved without a resolving comment."
 		if curRC != "" {
@@ -926,13 +912,7 @@ func (c *CommentResolveCmd) Run(rt *Runtime) error {
 	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, true, resolvingID); err != nil {
 		return err
 	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
-	}
-	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Resolved comment %s\n", cs.ID)
-	}
-	return nil
+	return emitActionResult(rt, clierr.EffectApplied, rcpt.Comment, "Resolved comment "+cs.ID)
 }
 
 func reopenComment(rt *Runtime, id string) error {
@@ -948,13 +928,7 @@ func reopenComment(rt *Runtime, id string) error {
 		return err
 	}
 	if cs.ResolvedAt == nil || *cs.ResolvedAt == "" {
-		if rt.Root.JSON {
-			return emitReceipt(rt, writeReceipt{Effect: clierr.EffectNone, Data: map[string]any{"id": cs.ID, "resolvedAt": nil}})
-		}
-		if !rt.Root.Quiet {
-			_, _ = fmt.Fprintf(rt.Stdout, "Comment %s already open\n", cs.ID)
-		}
-		return nil
+		return emitActionResult(rt, clierr.EffectNone, map[string]any{"id": cs.ID, "resolvedAt": nil}, "Comment "+cs.ID+" already open")
 	}
 	var rcpt struct {
 		Comment passNode[linearNode] `json:"comment"`
@@ -971,13 +945,7 @@ func reopenComment(rt *Runtime, id string) error {
 	if err := verifyCommentResolution(rt.InflightCtx, client, cs.ID, false, ""); err != nil {
 		return err
 	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.Comment})
-	}
-	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Reopened comment %s\n", cs.ID)
-	}
-	return nil
+	return emitActionResult(rt, clierr.EffectApplied, rcpt.Comment, "Reopened comment "+cs.ID)
 }
 
 func verifyCommentResolution(parentCtx context.Context, client *graphql.Client, commentID string, wantResolved bool, wantResolvingID string) error {
@@ -1036,12 +1004,15 @@ type relationRow struct {
 	RelatedIssue idNode `json:"relatedIssue"`
 }
 
+func (r relationRow) hasDirection(from, to string) bool {
+	return strings.EqualFold(r.Issue.ID, from) && strings.EqualFold(r.RelatedIssue.ID, to)
+}
+
 func (r relationRow) matches(kind, from, to string) bool {
 	if r.Type != kind {
 		return false
 	}
-	return (r.Issue.ID == from && r.RelatedIssue.ID == to) ||
-		((kind == "related" || kind == "similar") && r.Issue.ID == to && r.RelatedIssue.ID == from)
+	return r.hasDirection(from, to) || ((kind == "related" || kind == "similar") && r.hasDirection(to, from))
 }
 
 func fetchAllIssueRelations(ctx context.Context, client *graphql.Client, issueID string) ([]passNode[relationRow], error) {
@@ -1144,9 +1115,7 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 		return err
 	}
 	for _, e := range edges {
-		eidFrom, eidTo := e.View.Issue.ID, e.View.RelatedIssue.ID
-		betweenPair := (eidFrom == src.Record.ID && eidTo == dst.Record.ID) || (eidFrom == dst.Record.ID && eidTo == src.Record.ID)
-		if !betweenPair {
+		if !e.View.hasDirection(fromID, toID) && !e.View.hasDirection(toID, fromID) {
 			continue
 		}
 		if e.View.matches(apiType, fromID, toID) {
@@ -1166,19 +1135,11 @@ func (c *RelationAddCmd) Run(rt *Runtime) error {
 	if err := mutate(rt, client, `mutation AddRelation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } } } }`, map[string]any{"input": map[string]any{"issueId": fromID, "relatedIssueId": toID, "type": apiType}}, "issueRelationCreate", "Relation creation", &rcpt); err != nil {
 		return err
 	}
-	if rel := rcpt.IssueRelation.View; rcpt.IssueRelation.Raw == nil ||
-		rel.ID == "" ||
-		!strings.EqualFold(rel.Issue.ID, fromID) ||
-		!strings.EqualFold(rel.RelatedIssue.ID, toID) {
-		return clierr.New(clierr.VerificationError, "Relation was created, but returned receipt did not match.", "").WithEffect(clierr.EffectApplied)
+	if rel := rcpt.IssueRelation.View; rel.ID == "" || !rel.matches(apiType, fromID, toID) {
+		return receiptMismatch("Relation creation")
 	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: rcpt.IssueRelation})
-	}
-	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Added relation: %s %s %s\n", src.Record.Identifier, c.Type, dst.Record.Identifier)
-	}
-	return nil
+	text := fmt.Sprintf("Added relation: %s %s %s", src.Record.Identifier, c.Type, dst.Record.Identifier)
+	return emitActionResult(rt, clierr.EffectApplied, rcpt.IssueRelation, text)
 }
 
 type RelationDeleteCmd struct {
@@ -1225,13 +1186,7 @@ func (c *RelationDeleteCmd) Run(rt *Runtime) error {
 	if err := mutate(rt, client, `mutation DeleteRelation($id: String!) { issueRelationDelete(id: $id) { success } }`, map[string]any{"id": id}, "issueRelationDelete", "Relation deletion", nil); err != nil {
 		return err
 	}
-	if rt.Root.JSON {
-		return emitReceipt(rt, writeReceipt{Effect: clierr.EffectApplied, Data: map[string]any{"id": id, "deleted": true}})
-	}
-	if !rt.Root.Quiet {
-		_, _ = fmt.Fprintf(rt.Stdout, "Deleted relation %s\n", id)
-	}
-	return nil
+	return emitActionResult(rt, clierr.EffectApplied, map[string]any{"id": id, "deleted": true}, "Deleted relation "+id)
 }
 
 func reportOAuthWriteHint(rt *Runtime) {

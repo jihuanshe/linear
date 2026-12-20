@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,9 +80,7 @@ func TestIssueBatchUpdateSharesOneOAuthToken(t *testing.T) {
 	})
 	t.Setenv("LINEAR_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_API_KEY")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	useTempConfig(t)
 	t.Setenv("LINEAR_CLIENT_ID", "cid")
 	t.Setenv("LINEAR_CLIENT_SECRET", "csec")
 	t.Setenv("LINEAR_CLIENT_SCOPE", "read,write")
@@ -146,6 +146,50 @@ func TestIssueBatchUpdateWritesEachReceiptBeforeNextMutation(t *testing.T) {
 	}
 	if linesAtSecond != 1 {
 		t.Fatalf("receipts written before the second mutation = %d, want 1; stdout=%s", linesAtSecond, out.String())
+	}
+}
+
+func TestIssueBatchStopsWhenReceiptCannotBeDelivered(t *testing.T) {
+	const applied = `{"data":{"issueUpdate":{"success":true,"issue":{"id":"` + testIssueUUID + `","identifier":"ENG-1","priority":1}}}}`
+	for _, tc := range []struct {
+		name, first, reply string
+		buffered           bool
+		wantExit           int
+		wantWrites         int32
+	}{
+		{"failed row", "ENG-404", applied, false, 3, 0},
+		{"flush after write", "ENG-1", applied, true, 8, 1},
+		{"unconfirmed write", "ENG-1", `{"data":{"issueUpdate":{"success":false}}}`, false, 7, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes, next atomic.Int32
+			serveLinear(t, func(w http.ResponseWriter, _ *http.Request, req gqlRequest) {
+				switch {
+				case req.Variables["id"] == "ENG-404":
+					_, _ = io.WriteString(w, `{"data":{"issue":null}}`)
+				case req.Variables["id"] == "ENG-2":
+					next.Add(1)
+					_, _ = io.WriteString(w, issueSnapJSON("20000000-0000-4000-8000-000000000002", "ENG-2", "d", 0))
+				case strings.Contains(req.Query, "mutation "):
+					writes.Add(1)
+					_, _ = io.WriteString(w, tc.reply)
+				default:
+					_, _ = io.WriteString(w, issueSnapJSON(testIssueUUID, "ENG-1", "d", int(writes.Load())))
+				}
+			})
+			r, w := io.Pipe()
+			_ = r.Close()
+			defer w.Close()
+			var out io.Writer = w
+			if tc.buffered {
+				out = bufio.NewWriter(w)
+			}
+			var stderr bytes.Buffer
+			rc := Run([]string{"issue", "update", tc.first, "ENG-2", "--priority", "1", "--jsonl"}, BuildInfo{}, strings.NewReader(""), out, &stderr, false)
+			if rc != tc.wantExit || writes.Load() != tc.wantWrites || next.Load() != 0 || !strings.Contains(stderr.String(), tc.first) {
+				t.Fatalf("exit=%d writes=%d next=%d stderr=%q", rc, writes.Load(), next.Load(), stderr.String())
+			}
+		})
 	}
 }
 
@@ -571,9 +615,7 @@ func TestInvalidUTF8BodyFileAndEmptyFlagsRejectedOffline(t *testing.T) {
 	// Also verify ENG-0 fails with exit 2 even when no credentials are configured.
 	t.Setenv("LINEAR_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_API_KEY")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	useTempConfig(t)
 	var out, errBuf bytes.Buffer
 	if rc := Run([]string{"issue", "list", "--id", "ENG-0", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
 		t.Fatalf("unauthenticated ENG-0: expected rc=2, got %d stdout=%s", rc, out.String())
@@ -616,9 +658,7 @@ func TestIssueListExternalAttachmentURLAndPreAuthURLNumberValidation(t *testing.
 	// 1. Pre-auth validation for --url and --url-file - with ENG-0 returns exit 2 without credentials.
 	t.Setenv("LINEAR_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_API_KEY")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	useTempConfig(t)
 	var out, errBuf bytes.Buffer
 	if rc := Run([]string{"issue", "list", "--url", "https://linear.app/kadoraba/issue/ENG-0", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
 		t.Fatalf("unauthenticated --url ENG-0: expected rc=2, got %d stdout=%s", rc, out.String())

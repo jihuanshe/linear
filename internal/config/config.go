@@ -48,7 +48,7 @@ func Load(cwd string, env EnvLookup) (*Config, map[string]string, error) {
 		return "", false
 	}
 
-	userMap, err := readConfigFile(userConfigPath(runtime.GOOS, lookup))
+	userMap, err := readConfigFile(userConfigPath(runtime.GOOS, env))
 	if err != nil {
 		return nil, nil, err
 	}

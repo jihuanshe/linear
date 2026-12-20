@@ -10,10 +10,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jihuanshe/linear/internal/clierr"
 )
 
-func TestIssueAttachUnconfirmedReturnsUnknownWithAssetURL(t *testing.T) {
+func TestIssueAttachKeepsAssetURLOnReceiptFailure(t *testing.T) {
 	var srvURL string
+	var confirmed atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
 			w.WriteHeader(http.StatusOK)
@@ -28,7 +31,7 @@ func TestIssueAttachUnconfirmedReturnsUnknownWithAssetURL(t *testing.T) {
 		case strings.Contains(body.Query, "fileUpload"):
 			_, _ = w.Write([]byte(`{"data":{"fileUpload":{"success":true,"uploadFile":{"assetUrl":"https://uploads.linear.app/org/a/f.txt","uploadUrl":"` + srvURL + `/put","contentType":"text/plain","filename":"f.txt","size":3,"headers":[]}}}}`))
 		case strings.Contains(body.Query, "attachmentCreate"):
-			_, _ = w.Write([]byte(`{"data":{"attachmentCreate":{"success":false,"attachment":null}}}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"attachmentCreate": map[string]any{"success": confirmed.Load(), "attachment": nil}}})
 		default:
 			_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org1","name":"K","urlKey":"kadoraba"},"issue":{"id":"iss-1","identifier":"ENG-1","title":"T","priority":0,"url":"https://linear.app/kadoraba/issue/ENG-1","team":{"id":"team-1","key":"ENG","name":"Eng"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
 		}
@@ -43,19 +46,18 @@ func TestIssueAttachUnconfirmedReturnsUnknownWithAssetURL(t *testing.T) {
 	t.Setenv("LINEAR_API_KEY", "test-key")
 	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", srv.URL+"/graphql")
 
-	var out, errBuf bytes.Buffer
-	rc := Run([]string{"issue", "attach", "ENG-1", fp, "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false)
-	if rc != 7 {
-		t.Fatalf("expected exit 7 (unknown), got rc=%d stdout=%s stderr=%s", rc, out.String(), errBuf.String())
-	}
-	var env struct {
-		Effect string `json:"effect"`
-		Error  struct {
-			Details map[string]any `json:"details"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &env); err != nil || env.Effect != "unknown" || env.Error.Details["assetUrl"] != "https://uploads.linear.app/org/a/f.txt" {
-		t.Fatalf("expected effect=unknown with assetUrl, got %s", out.String())
+	for _, tc := range []struct {
+		confirmed bool
+		exit      int
+		effect    clierr.Effect
+	}{{false, 7, "unknown"}, {true, 8, "applied"}} {
+		confirmed.Store(tc.confirmed)
+		rc, out, stderr := runCLI("", "issue", "attach", "ENG-1", fp, "--json")
+		var env clierr.Envelope
+		if err := json.Unmarshal([]byte(out), &env); err != nil || rc != tc.exit || env.Effect != tc.effect ||
+			env.Error.Details["assetUrl"] != "https://uploads.linear.app/org/a/f.txt" || tc.confirmed && env.Error.Details["verification"] != "different" {
+			t.Fatalf("confirmed=%t rc=%d stdout=%s stderr=%s", tc.confirmed, rc, out, stderr)
+		}
 	}
 }
 
@@ -684,5 +686,13 @@ func TestIssueRelationAddReceiptShapeConsistent(t *testing.T) {
 	}
 	if _, hasDir := r2.Data["direction"]; hasDir {
 		t.Fatalf("effect=none data must not include direction: %#v", r2.Data)
+	}
+
+	// A returned blocks edge between the correct issues is not a duplicate edge.
+	created = false
+	rc, out, stderr := runCLI("", "issue", "relation", "add", "ENG-1", "duplicate", "ENG-2", "--json")
+	var env clierr.Envelope
+	if err := json.Unmarshal([]byte(out), &env); err != nil || rc != 8 || env.Effect != "applied" || env.Error.Code != "VerificationError" || env.Error.Details["verification"] != "different" {
+		t.Fatalf("wrong relation type: rc=%d stdout=%s stderr=%s", rc, out, stderr)
 	}
 }

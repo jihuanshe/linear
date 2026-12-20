@@ -436,7 +436,8 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	cf, err := keyring.LoadCredentialsFile(rt.credentialsPath())
+	path := rt.credentialsPath()
+	cf, err := keyring.LoadCredentialsFile(path)
 	if err != nil {
 		return clierr.Auth(err.Error(), "Repair credentials.toml before logging in.")
 	}
@@ -510,48 +511,65 @@ func (c *AuthLoginCmd) Run(rt *Runtime) error {
 	if grant != nil {
 		secret = grant.Secret()
 	}
-	lock, err := keyring.LockCredentials(rt.InflightCtx, rt.credentialsPath())
+	lock, err := keyring.LockCredentials(rt.InflightCtx, path)
 	if err != nil {
 		return clierr.Auth(err.Error(), "")
 	}
 	defer lock.Unlock()
-	cf, err = keyring.LoadCredentialsFile(rt.credentialsPath())
+	cf, err = keyring.LoadCredentialsFile(path)
 	if err != nil || len(cf.Workspaces) > 0 && cf.Inline != useInline {
 		return clierr.Auth("Credential storage changed during login.", "Check `linear auth list` and retry.")
 	}
-	if slices.Contains(cf.Workspaces, ws) {
-		previous, _, previousErr := cf.ResolveSecret(rt.InflightCtx, backend, ws)
-		if previousErr != nil && !errors.Is(previousErr, keyring.ErrCredentialMissing) {
+	previous, found := cf.InlineKeys[ws]
+	if !useInline {
+		previous, found, err = backend.Get(rt.InflightCtx, ws)
+		if err != nil {
 			return clierr.Auth(
-				fmt.Sprintf("Could not inspect the existing credential for %q: %v", ws, previousErr),
+				fmt.Sprintf("Could not inspect the existing credential for %q: %v", ws, err),
 				"Repair or log out the existing workspace credential before retrying.",
 			)
 		}
-		if previousErr == nil && auth.IsUserOAuthCredential(previous) && auth.IsValidUserOAuthCredential(previous) {
-			return clierr.Conflict(
-				fmt.Sprintf("Workspace %q already has browser OAuth credentials.", ws),
-				fmt.Sprintf("Run `linear auth logout %s` first so the old access and refresh tokens can be revoked, then retry this login.", ws),
-			)
-		}
 	}
-	if !useInline {
-		if err := backend.Set(rt.InflightCtx, ws, secret); err != nil {
-			return clierr.Auth(
-				fmt.Sprintf("Failed to store credential in OS keyring for %q: %v", ws, err),
-				keyringStoreHint(rt, err),
-			)
-		}
-	} else {
+	if auth.IsValidUserOAuthCredential(previous) {
+		return clierr.Conflict(
+			fmt.Sprintf("Workspace %q already has browser OAuth credentials.", ws),
+			fmt.Sprintf("Run `linear auth logout %s` with the original configuration to revoke the old tokens first.", ws),
+		)
+	}
+	if useInline {
+		cf.Inline = true
 		cf.InlineKeys[ws] = secret
+	} else if err := backend.Set(rt.InflightCtx, ws, secret); err != nil {
+		return clierr.Auth(
+			fmt.Sprintf("Failed to store credential in OS keyring for %q: %v", ws, err),
+			keyringStoreHint(rt, err),
+		)
 	}
-	cf.Inline = useInline
-	if !slices.Contains(cf.Workspaces, ws) {
+	listed := slices.Contains(cf.Workspaces, ws)
+	saveInventory := useInline || !listed || cf.Default == ""
+	if !listed {
 		cf.Workspaces = append(cf.Workspaces, ws)
 	}
 	if cf.Default == "" {
 		cf.Default = ws
 	}
-	if err := cf.Save(); err != nil {
+	if saveInventory {
+		err = cf.Save()
+	}
+	if err != nil {
+		// The keyring and the inventory must still describe the same login.
+		var rollbackErr error
+		if !useInline {
+			if found {
+				rollbackErr = backend.Set(rt.InflightCtx, ws, previous)
+			} else {
+				rollbackErr = backend.Delete(rt.InflightCtx, ws)
+			}
+		}
+		if rollbackErr != nil {
+			return clierr.Wrap(clierr.InternalError, "Failed to save credentials and restore the OS keyring.",
+				"Check the workspace credential in the OS keyring before retrying.", errors.Join(err, rollbackErr))
+		}
 		return clierr.Wrap(clierr.InternalError, "Failed to save credentials file.", "", err)
 	}
 	grant = nil // The saved workspace now owns the authorization.

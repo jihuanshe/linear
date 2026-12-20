@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +51,7 @@ type Principal struct {
 // Options configure credential resolution for one invocation.
 type Options struct {
 	Env             config.EnvLookup
+	CredentialsPath string
 	CLIWorkspace    string
 	HasCLIWorkspace bool
 	ConfigWorkspace string
@@ -110,11 +110,7 @@ func Resolve(ctx context.Context, opts Options) (*Principal, error) {
 		return nil, clierr.Validation("--workspace must not be empty.", "Pass a configured workspace slug from `linear auth list`.")
 	}
 
-	credPath := keyring.CredentialsPath(runtime.GOOS, func(k string) string {
-		v, _ := opts.Env(k)
-		return v
-	})
-	cf, err := keyring.LoadCredentialsFile(credPath)
+	cf, err := keyring.LoadCredentialsFile(opts.CredentialsPath)
 	if err != nil {
 		return nil, clierr.Auth(
 			err.Error(),

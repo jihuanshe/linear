@@ -39,6 +39,15 @@ func runCLI(stdin string, args ...string) (int, string, string) {
 	return rc, out.String(), errBuf.String()
 }
 
+func useTempConfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("APPDATA", dir)
+	return dir
+}
+
 // useEditor configures an external editor that overwrites the edited file with text.
 func useEditor(t *testing.T, text string) {
 	t.Helper()

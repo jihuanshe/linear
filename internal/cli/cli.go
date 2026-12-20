@@ -191,6 +191,7 @@ func (rt *Runtime) resolvePrincipal(forDisplay bool) (*auth.Principal, error) {
 	}
 	p, err := auth.Resolve(rt.InflightCtx, auth.Options{
 		Env:             rt.mergedEnv,
+		CredentialsPath: rt.credentialsPath(),
 		CLIWorkspace:    rt.Root.Workspace,
 		HasCLIWorkspace: rt.flagSet("workspace"),
 		ConfigWorkspace: cfg.Workspace,
@@ -464,13 +465,22 @@ func Run(args []string, build BuildInfo, stdin io.Reader, stdout, stderr io.Writ
 		return runVersionFlag(kctx)
 	}
 
-	rt := newRuntime(kctx, root.JSON || root.JSONL || isRawAPICommand(kctx.Command()))
+	rawAPI := isRawAPICommand(kctx.Command())
+	rt := newRuntime(kctx, root.JSON || root.JSONL || rawAPI)
+	capability := leafCapability(kctx.Selected())
+	if capability.Writes && (!rawAPI || root.API.Unprotected) {
+		// Let a broken pipe return a write error so the exit code still reflects
+		// the mutation, even if the pipe closes while printing an error receipt.
+		pipe := make(chan os.Signal, 1)
+		signal.Notify(pipe, syscall.SIGPIPE)
+		defer signal.Stop(pipe)
+	}
 
 	if gErr := rt.validateGlobalFlags(); gErr != nil {
 		return emitError(stdout, stderr, clierr.As(gErr), rt.jsonMode, stdoutTTY, rt.debug)
 	}
 	// Reject output modes the selected command does not offer before any side effect.
-	modes := leafCapability(kctx.Selected()).OutputModes
+	modes := capability.OutputModes
 	if err := requireSupportedOutput(rt, slices.Contains(modes, "json"), slices.Contains(modes, "jsonl"), slices.Contains(modes, "quiet")); err != nil {
 		return emitError(stdout, stderr, clierr.As(err), rt.jsonMode, stdoutTTY, rt.debug)
 	}
