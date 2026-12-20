@@ -10,9 +10,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -185,29 +187,17 @@ func emitList[T any](
 	}
 	if rt.Root.JSONL {
 		var buf bytes.Buffer
+		w := rt.Stdout
+		toDisk := rt.Root.Output != "" || rt.Root.Spill != ""
+		if toDisk {
+			w = &buf
+		}
 		for _, node := range nodes {
-			var item any = node
-			if len(rt.Fields) > 0 {
-				proj, err := output.Project(item, rt.Fields)
-				if err != nil {
-					return err
-				}
-				item = proj
-			}
-			line, err := output.MarshalJSON(item, false)
-			if err != nil {
-				return clierr.Wrap(clierr.InternalError, "Failed to encode JSONL node.", "", err)
-			}
-			if rt.Root.Output != "" || rt.Root.Spill != "" {
-				buf.Write(line)
-			} else {
-				if _, err := rt.Stdout.Write(line); err != nil {
-					return err
-				}
-				flushWriter(rt.Stdout)
+			if err := emitJSONLine(w, node, rt.Fields); err != nil {
+				return err
 			}
 		}
-		if rt.Root.Output != "" || rt.Root.Spill != "" {
+		if toDisk {
 			opts := rt.outputOptions(false)
 			opts.SpillExt = ".jsonl"
 			return output.EmitBytes(rt.Stdout, buf.Bytes(), opts)
@@ -286,93 +276,74 @@ func runTargets(
 	textLine func(string, clierr.Effect) string,
 	quietLine func(string, any) string,
 ) error {
-	machine := rt.Root.JSONL
-	unattempted := func(rest []string) {
-		if machine {
-			for _, t := range rest {
-				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "unattempted", Effect: clierr.EffectNone})
-			}
-		}
-	}
-	var firstErr *clierr.Error
-	for i, t := range targets {
-		if rt.DispatchCtx.Err() != nil {
-			unattempted(targets[i:])
-			break
-		}
-		data, eff, err := doOne(t)
-		rt.recordEffect(eff)
-		if err == nil {
-			if machine {
-				if wErr := emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "completed", Effect: eff, Data: data}); wErr != nil {
-					return wErr
-				}
-			} else if rt.Root.Quiet {
-				if eff == clierr.EffectApplied {
-					_, _ = fmt.Fprintln(rt.Stdout, quietLine(t, data))
-				}
-			} else {
-				_, _ = fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textLine(t, eff)))
-			}
-			continue
-		}
-		ce := clierr.As(err)
-		ce.Effect = clierr.MergeEffect(ce.Effect, eff)
-		if firstErr == nil {
-			firstErr = ce
-		}
-		ep := ce.Envelope().Error
-		if ce.Effect == clierr.EffectUnknown {
-			if machine {
-				_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "unknown", Effect: clierr.EffectUnknown, Error: &ep})
-			} else {
-				_, _ = fmt.Fprintf(rt.Stderr, "%s: unknown (%s); stopping remaining %d item(s)\n", t, ce.Message, len(targets)-i-1)
-			}
-			unattempted(targets[i+1:])
-			return &rawExitError{code: 7}
-		}
-		_, stop := errors.AsType[stopBatch](err)
-		if machine {
-			_ = emitBatchLine(rt.Stdout, batchReceipt{ID: t, Status: "failed", Effect: ce.Effect, Error: &ep})
-		} else if stop {
-			_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s); stopping remaining %d item(s)\n", t, ce.Message, len(targets)-i-1)
-		} else {
-			_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, ce.Message)
-		}
-		if stop {
-			unattempted(targets[i+1:])
-			break
-		}
-	}
-	if firstErr == nil {
-		return nil
-	}
-	if rt.effect == clierr.EffectApplied {
-		return &rawExitError{code: 8}
-	}
-	return &rawExitError{code: firstErr.ExitCode()}
-}
+	// Let stdout report a broken pipe instead of exiting before we can
+	// account for writes already dispatched (SPEC §5).
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	defer signal.Stop(pipe)
 
-// emitBatchLine serializes one compact NDJSON receipt and immediately flushes
-// stdout BEFORE the caller may dispatch the next remote mutation.
-func emitBatchLine(w io.Writer, rec batchReceipt) error {
-	line, err := output.MarshalJSON(rec, false)
-	if err != nil {
-		return err
+	var firstExit int
+	var stop bool
+	for i, t := range targets {
+		rec := batchReceipt{ID: t, Status: "unattempted", Effect: clierr.EffectNone}
+		if !stop && rt.DispatchCtx.Err() == nil {
+			data, eff, err := doOne(t)
+			if err == nil {
+				rec.Status, rec.Effect, rec.Data = "completed", eff, data
+			} else {
+				ce := clierr.As(err)
+				if firstExit == 0 {
+					firstExit = ce.ExitCode()
+				}
+				ep := ce.Envelope().Error
+				rec.Status, rec.Effect, rec.Error = "failed", clierr.MergeEffect(ce.Effect, eff), &ep
+				_, stop = errors.AsType[stopBatch](err)
+				if rec.Effect == clierr.EffectUnknown {
+					rec.Status, stop = "unknown", true
+				}
+			}
+			rt.recordEffect(rec.Effect)
+		} else if !rt.Root.JSONL {
+			break
+		}
+
+		var writeErr error
+		switch {
+		case rt.Root.JSONL:
+			writeErr = emitJSONLine(rt.Stdout, rec, nil)
+		case rec.Error != nil:
+			if stop {
+				_, _ = fmt.Fprintf(rt.Stderr, "%s: %s (%s); stopping remaining %d item(s)\n", t, rec.Status, rec.Error.Message, len(targets)-i-1)
+			} else {
+				_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, rec.Error.Message)
+			}
+		case !rt.Root.Quiet:
+			_, writeErr = fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textLine(t, rec.Effect)))
+		case rec.Effect == clierr.EffectApplied:
+			_, writeErr = fmt.Fprintln(rt.Stdout, quietLine(t, rec.Data))
+		}
+		if writeErr != nil {
+			_, _ = fmt.Fprintf(rt.Stderr, "Cannot write receipt for %q (status=%s, effect=%s): %v; stopping batch.\n", t, rec.Status, rec.Effect, writeErr)
+			if firstExit == 0 {
+				firstExit = 1
+			}
+			break
+		}
 	}
-	if _, err := w.Write(line); err != nil {
-		return err
+	if firstExit != 0 {
+		return &rawExitError{code: firstExit}
 	}
-	flushWriter(w)
 	return nil
 }
 
-func flushWriter(w io.Writer) {
-	if f, ok := w.(interface{ Flush() error }); ok {
-		_ = f.Flush()
+func emitJSONLine(w io.Writer, v any, fields []string) error {
+	if err := output.EmitJSON(w, v, output.Options{Fields: fields}); err != nil {
+		return err
 	}
-	// Note: *os.File writes unbuffered directly via write(2) syscall in Go, so
-	// pipes immediately deliver each line to the reader without Sync().
+	if f, ok := w.(interface{ Flush() error }); ok {
+		return f.Flush()
+	}
+	return nil
 }
 
 // readLinesSpec reads newline-delimited non-empty entries from a file or `-`.

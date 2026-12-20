@@ -348,6 +348,7 @@
 - `status` 取值：`completed`、`failed`、`unknown`、`unattempted`。
 - 遇到 `status: "failed"`（且 `effect: "none"`）时继续处理后续 ID；若至少有一项实际写入生效（`effect == "applied"`）且存在失败，返回退出码 `8`；若所有条目效果均为 `none`，按第 5 节返回首个失败对应的退出码（如不存在返回 `3`）。
 - 遇到任一 `status: "unknown"` 时**立即停止**后续派发，将剩余所有 ID 逐行输出为 `{"id":"...","status":"unattempted","effect":"none"}` 并以退出码 `7` 退出。
+- 回执写入 stdout 或 `flush` 失败时，立即停止派发和输出，在 stderr 标明当前 ID、`status` 和 `effect`。退出码按第 5 节计入此前所有写入。
 - 收到 SIGINT / SIGTERM 时停止派发新 ID，等待当前在途请求结束（受共享截止时刻约束），将其余未派发 ID 输出为 `unattempted`。
 
 ### 4.7 CLI 失败信封与封闭错误码

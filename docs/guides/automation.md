@@ -76,6 +76,7 @@ linear issue update ENG-123 \
 
 - 单 ID 专用更新返回 `{ok, effect, data, changes, verification?}`，默认不回显多份长文本全文；创建、上传（`upload`）、关系与评论解决等单动作写入返回 `{ok, effect, data}`（无 `changes`，且 `issue create` 的 `data` 仅含最小字段，核对写入属性请再读回）。所有更新类命令在 `--quiet` 下仅当 `effect == "applied"` 时输出主标识，无变更时静默。
 - 多 ID 幂等批写（`issue update K1 K2 ...`、`favorite add K1 K2 ...`、`favorite remove K1 K2 ...`）在 `--jsonl` 下流式输出 NDJSON（拒绝 `--json`、`--output`、`--spill` 与 `--fields`），并在派发下一条 mutation 前立即 `flush` stdout；每行格式为 `{"id":"...","status":"completed|failed|unknown|unattempted","effect":"applied|none|unknown","data":...,"error":...}`（无 `ok`，按 `.status` 判断）。遇 `unknown` 立即停止后续派发，将剩余 ID 记为 `unattempted` 并以退出码 `7` 退出；至少有一项实际写入生效（`effect: "applied"`）且存在失败时返回退出码 `8`，全部效果为 `none` 时返回首个失败对应的退出码。
+- 回执输出中断时，CLI 停止处理后续 ID。缺少回执的那条写入可能已经生效，按 stderr 中的 ID 读回核对，不要整批重跑。
 - `--json` 永不自动落盘；需要写盘时显式传 `--output <path>`（stdout 留空）或 `--spill <dir>`（stdout 输出 `{path, bytes, sha256}`，文件权限 `0600`，不改动已有目录权限）。`auth key`、`upload`、多 ID 批写与失败回执禁止 `--output`/`--spill`。
 - 单次调用最多允许 1 个 stdin 消费者；正文参数的字面语义见 `linear guide markdown`。
 
