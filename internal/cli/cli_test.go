@@ -1035,6 +1035,64 @@ func (unavailableKeyring) Get(context.Context, string) (string, bool, error) {
 func (unavailableKeyring) Set(context.Context, string, string) error { return keyring.ErrUnsupported }
 func (unavailableKeyring) Delete(context.Context, string) error      { return keyring.ErrUnsupported }
 
+type loginKeyring struct {
+	secret string
+	onSet  func()
+}
+
+func (*loginKeyring) Available(context.Context) bool { return true }
+func (k *loginKeyring) Get(context.Context, string) (string, bool, error) {
+	return k.secret, k.secret != "", nil
+}
+func (k *loginKeyring) Set(_ context.Context, _ string, secret string) error {
+	k.secret = secret
+	if k.onSet != nil {
+		k.onSet()
+		k.onSet = nil
+	}
+	return nil
+}
+func (k *loginKeyring) Delete(context.Context, string) error {
+	k.secret = ""
+	return nil
+}
+
+func TestAuthLoginRestoresKeyringWhenInventorySaveFails(t *testing.T) {
+	serveLinear(t, func(w http.ResponseWriter, _ *http.Request, _ gqlRequest) {
+		_, _ = io.WriteString(w, `{"data":{"organization":{"urlKey":"demo"}}}`)
+	})
+	for _, tc := range []struct{ name, previous string }{{"new", ""}, {"existing without default", "old-key"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := useTempConfig(t)
+			path := filepath.Join(dir, "linear", "credentials.toml")
+			if tc.previous != "" {
+				cf := keyring.CredentialsFile{Path: path, Workspaces: []string{"demo"}}
+				if err := cf.Save(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Block the atomic rename only after the keyring write succeeds.
+			backend := &loginKeyring{secret: tc.previous, onSet: func() {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			rt := &Runtime{
+				Root: &Root{}, Cwd: dir, BaseEnv: os.LookupEnv, Backend: backend,
+				DispatchCtx: t.Context(), InflightCtx: t.Context(),
+				StdinGuard: output.NewStdinGuard(strings.NewReader("new-key\n")), Stdout: io.Discard, Stderr: io.Discard,
+			}
+			err := (&AuthLoginCmd{KeyStdin: true}).Run(rt)
+			if err == nil || clierr.As(err).Code != clierr.InternalError || backend.secret != tc.previous {
+				t.Fatalf("login err=%v, previous credential restored=%t", err, backend.secret == tc.previous)
+			}
+		})
+	}
+}
+
 func TestAuthLoginUnavailableKeyringHint(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
