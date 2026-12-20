@@ -119,7 +119,7 @@ CLI 按以下顺序选择凭据：
 
 首次登录默认使用系统密钥环（macOS Keychain、Linux Secret Service `secret-tool`、Windows Credential Manager `wincred`）。用 `linear auth list --json` 查看 `storage`。已有明文凭据时，个人 API key 沿用明文存储，浏览器登录必须显式加 `--plaintext` 才能继续。切换存储方式前，先确认能重新登录，再逐个退出所有已保存的工作区。
 
-工作区列表和默认值保存在以下文件中。使用 `--plaintext` 时，密钥也保存在这里。
+工作区列表和默认值保存在以下文件中。使用 `--plaintext` 时，密钥也保存在这里。CLI 只按进程环境定位用户配置和凭据，项目 `.env` 不能改它们的目录。
 
 | 系统                           | 文件                                       |
 | ------------------------------ | ------------------------------------------ |

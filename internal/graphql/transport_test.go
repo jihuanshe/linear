@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -187,23 +186,6 @@ func TestOAuthViewerProbeDistinguishesMissingUserFromStaleToken(t *testing.T) {
 }
 
 func TestUserOAuthDoesNotRefreshAfterDispatchCancellation(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	t.Setenv("HOME", dir)
-	clearEnv := func(key string) {
-		old, had := os.LookupEnv(key)
-		_ = os.Unsetenv(key)
-		t.Cleanup(func() {
-			if had {
-				_ = os.Setenv(key, old)
-			} else {
-				_ = os.Unsetenv(key)
-			}
-		})
-	}
-	for _, key := range []string{"LINEAR_API_KEY", "LINEAR_WORKSPACE", "LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET", "LINEAR_CLIENT_SCOPE"} {
-		clearEnv(key)
-	}
 	grant := auth.UserGrant{
 		ClientID: "client",
 		LoginID:  "login",
@@ -211,7 +193,7 @@ func TestUserOAuthDoesNotRefreshAfterDispatchCancellation(t *testing.T) {
 		Refresh:  "refresh-token",
 		Expires:  time.Now().Add(time.Hour).Unix(),
 	}
-	path := filepath.Join(dir, "linear", "credentials.toml")
+	path := filepath.Join(t.TempDir(), "credentials.toml")
 	cf := &keyring.CredentialsFile{
 		Path:       path,
 		Default:    "demo",
@@ -251,9 +233,10 @@ func TestUserOAuthDoesNotRefreshAfterDispatchCancellation(t *testing.T) {
 	})
 
 	principal, err := auth.Resolve(t.Context(), auth.Options{
-		Env:         os.LookupEnv,
-		Endpoint:    config.DefaultGraphQLEndpoint,
-		DispatchCtx: dispatchCtx,
+		Env:             func(string) (string, bool) { return "", false },
+		CredentialsPath: path,
+		Endpoint:        config.DefaultGraphQLEndpoint,
+		DispatchCtx:     dispatchCtx,
 	})
 	if err != nil {
 		t.Fatal(err)

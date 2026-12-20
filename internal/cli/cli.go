@@ -191,6 +191,7 @@ func (rt *Runtime) resolvePrincipal(forDisplay bool) (*auth.Principal, error) {
 	}
 	p, err := auth.Resolve(rt.InflightCtx, auth.Options{
 		Env:             rt.mergedEnv,
+		CredentialsPath: rt.credentialsPath(),
 		CLIWorkspace:    rt.Root.Workspace,
 		HasCLIWorkspace: rt.flagSet("workspace"),
 		ConfigWorkspace: cfg.Workspace,

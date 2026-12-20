@@ -26,10 +26,8 @@ type oauthTransport func(*http.Request) (*http.Response, error)
 func (f oauthTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestUserOAuthLifecycle(t *testing.T) {
-	home := t.TempDir()
+	home := useTempConfig(t)
 	t.Chdir(home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("APPDATA", home)
 	t.Setenv("LINEAR_OAUTH_CLIENT_ID", "testclient")
 	for _, key := range []string{"LINEAR_API_KEY", "LINEAR_WORKSPACE", "LINEAR_GRAPHQL_ENDPOINT"} {
 		t.Setenv(key, "")
@@ -127,7 +125,7 @@ func TestUserOAuthLifecycle(t *testing.T) {
 	os.Unsetenv("LINEAR_GRAPHQL_ENDPOINT")
 	var wg sync.WaitGroup
 	for range 4 {
-		p, err := auth.Resolve(t.Context(), auth.Options{Env: os.LookupEnv, Endpoint: config.DefaultGraphQLEndpoint})
+		p, err := auth.Resolve(t.Context(), auth.Options{Env: os.LookupEnv, CredentialsPath: file, Endpoint: config.DefaultGraphQLEndpoint})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -187,10 +185,7 @@ func TestUserOAuthRevokeRejectsOrdinaryUnauthorized(t *testing.T) {
 }
 
 func TestUserOAuthLoginDoesNotReplaceSavedGrant(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	t.Setenv("LINEAR_GRAPHQL_ENDPOINT", "")
-	_ = os.Unsetenv("LINEAR_API_KEY")
+	dir := useTempConfig(t)
 
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -234,10 +229,7 @@ func TestUserOAuthLoginDoesNotReplaceSavedGrant(t *testing.T) {
 }
 
 func TestUserOAuthLoginRepairsInvalidSavedGrant(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	t.Setenv("LINEAR_API_KEY", "")
-	_ = os.Unsetenv("LINEAR_API_KEY")
+	dir := useTempConfig(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "lin_api_new" {
@@ -273,9 +265,7 @@ func TestUserOAuthLoginRepairsInvalidSavedGrant(t *testing.T) {
 }
 
 func TestUserOAuthLogoutRemovesInvalidSavedGrant(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	_ = os.Unsetenv("LINEAR_API_KEY")
+	dir := useTempConfig(t)
 
 	path := filepath.Join(dir, "linear", "credentials.toml")
 	cf := &keyring.CredentialsFile{

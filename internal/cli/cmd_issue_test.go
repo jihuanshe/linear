@@ -78,9 +78,7 @@ func TestIssueBatchUpdateSharesOneOAuthToken(t *testing.T) {
 	})
 	t.Setenv("LINEAR_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_API_KEY")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	useTempConfig(t)
 	t.Setenv("LINEAR_CLIENT_ID", "cid")
 	t.Setenv("LINEAR_CLIENT_SECRET", "csec")
 	t.Setenv("LINEAR_CLIENT_SCOPE", "read,write")
@@ -571,9 +569,7 @@ func TestInvalidUTF8BodyFileAndEmptyFlagsRejectedOffline(t *testing.T) {
 	// Also verify ENG-0 fails with exit 2 even when no credentials are configured.
 	t.Setenv("LINEAR_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_API_KEY")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	useTempConfig(t)
 	var out, errBuf bytes.Buffer
 	if rc := Run([]string{"issue", "list", "--id", "ENG-0", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
 		t.Fatalf("unauthenticated ENG-0: expected rc=2, got %d stdout=%s", rc, out.String())
@@ -616,9 +612,7 @@ func TestIssueListExternalAttachmentURLAndPreAuthURLNumberValidation(t *testing.
 	// 1. Pre-auth validation for --url and --url-file - with ENG-0 returns exit 2 without credentials.
 	t.Setenv("LINEAR_API_KEY", "")
 	_ = os.Unsetenv("LINEAR_API_KEY")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("LINEAR_KEYRING_BACKEND", "disabled")
+	useTempConfig(t)
 	var out, errBuf bytes.Buffer
 	if rc := Run([]string{"issue", "list", "--url", "https://linear.app/kadoraba/issue/ENG-0", "--json"}, BuildInfo{Version: "0.0.1-g0000000"}, strings.NewReader(""), &out, &errBuf, false); rc != 2 {
 		t.Fatalf("unauthenticated --url ENG-0: expected rc=2, got %d stdout=%s", rc, out.String())
