@@ -10,11 +10,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -276,12 +274,6 @@ func runTargets(
 	textLine func(string, clierr.Effect) string,
 	quietLine func(string, any) string,
 ) error {
-	// Let stdout report a broken pipe instead of exiting before we can
-	// account for writes already dispatched (SPEC §5).
-	pipe := make(chan os.Signal, 1)
-	signal.Notify(pipe, syscall.SIGPIPE)
-	defer signal.Stop(pipe)
-
 	var firstExit int
 	var stop bool
 	for i, t := range targets {
@@ -313,9 +305,9 @@ func runTargets(
 			writeErr = emitJSONLine(rt.Stdout, rec, nil)
 		case rec.Error != nil:
 			if stop {
-				_, _ = fmt.Fprintf(rt.Stderr, "%s: %s (%s); stopping remaining %d item(s)\n", t, rec.Status, rec.Error.Message, len(targets)-i-1)
+				_, writeErr = fmt.Fprintf(rt.Stderr, "%s: %s (%s); stopping remaining %d item(s)\n", t, rec.Status, rec.Error.Message, len(targets)-i-1)
 			} else {
-				_, _ = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, rec.Error.Message)
+				_, writeErr = fmt.Fprintf(rt.Stderr, "%s: failed (%s)\n", t, rec.Error.Message)
 			}
 		case !rt.Root.Quiet:
 			_, writeErr = fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textLine(t, rec.Effect)))

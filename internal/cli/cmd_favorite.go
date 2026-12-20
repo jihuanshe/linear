@@ -447,12 +447,10 @@ func runFavoriteTargets(rt *Runtime, targets []string, verb string, doOne func(s
 	if rt.Root.JSON {
 		return emitReceipt(rt, writeReceipt{Effect: eff, Data: data})
 	}
-	if rt.Root.Quiet {
-		if eff == clierr.EffectApplied {
-			_, _ = fmt.Fprintln(rt.Stdout, favoriteQuietIdentifier(targets[0], data))
-		}
-		return nil
+	if !rt.Root.Quiet {
+		_, err = fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textLine(targets[0], eff)))
+	} else if eff == clierr.EffectApplied {
+		_, err = fmt.Fprintln(rt.Stdout, favoriteQuietIdentifier(targets[0], data))
 	}
-	_, _ = fmt.Fprintln(rt.Stdout, rt.sanitizeLine(textLine(targets[0], eff)))
-	return nil
+	return err
 }

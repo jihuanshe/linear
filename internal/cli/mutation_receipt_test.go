@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -64,6 +66,31 @@ func TestMutationInvalidReceiptKeepsDecoderErrorOutOfJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &env); err != nil || rc != 8 || env.Effect != "applied" || env.Error.Code != "VerificationError" ||
 		env.Error.Details["verification"] != "unavailable" || strings.Contains(out, "cannot unmarshal") || !strings.Contains(stderr, "cannot unmarshal") {
 		t.Fatalf("expected decoder failure in debug stderr only, rc=%d stdout=%s stderr=%s", rc, out, stderr)
+	}
+}
+
+func TestClosedStdoutKeepsAppliedEffect(t *testing.T) {
+	// Only a real stdout pipe exercises Go's default SIGPIPE exit.
+	if os.Getenv("LINEAR_TEST_CLOSED_STDOUT") == "1" {
+		serveLinear(t, func(w http.ResponseWriter, _ *http.Request, _ gqlRequest) {
+			_, _ = w.Write([]byte(`{"data":{"commentDelete":{"success":true,"entityId":"c1"}}}`))
+		})
+		os.Exit(Run([]string{"issue", "comment", "delete", "c1", "--yes"}, BuildInfo{}, os.Stdin, os.Stdout, os.Stderr, false))
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "LINEAR_TEST_CLOSED_STDOUT=1")
+	cmd.Stdout, cmd.Stderr = w, &stderr
+	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 8 || !strings.Contains(stderr.String(), "effect=applied") {
+		t.Fatalf("expected exit 8 after confirmed deletion: err=%v stderr=%q", err, stderr.String())
 	}
 }
 
