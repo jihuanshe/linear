@@ -684,7 +684,7 @@ input AgentSessionCreateOnComment {
 }
 
 """
-Starts your agent on an issue and creates a comment thread for the session. Supply the issue UUID or identifier, such as ENG-123. You can include labeled links to the agent’s work outside Linear.
+Starts your agent on an issue without creating a comment thread. Supply the issue UUID or identifier, such as ENG-123. You can include labeled links to the agent’s work outside Linear.
 """
 input AgentSessionCreateOnIssue {
   """
@@ -938,7 +938,7 @@ type AgentSkill implements Node {
   creator: User!
 
   """
-  Whether a skill without a team is shared across the workspace. When false and teamId is null, only the owner can use it.
+  Whether a skill without a team is shared across the workspace. When false and teamId is null, only the owner can use it. Has no effect on team skills, which everyone with access to the team can use.
   """
   shared: Boolean!
 
@@ -2364,6 +2364,11 @@ type Comment implements Node {
   botActor: ActorBot
 
   """
+  The integration, application, or automation the comment came through. Unlike botActor, this is also set when a Linear user is credited with the comment, such as a comment written through Linear MCP or synced from Slack. Null when a user wrote the comment directly in Linear.
+  """
+  sourceActor: ActorBot
+
+  """
   The user on whose behalf the comment was created, such as when an agent posts for a user. This attribution is separate from the comment's author. Null when no user is attributed or the attributed user is archived or inaccessible.
   """
   onBehalfOf: User
@@ -2527,7 +2532,7 @@ input CommentCreateInput {
   postId: String
 
   """
-  The UUID of the DocumentContent to discuss, such as a document’s content or an issue description. Supply this instead of another parent resource; it is a content ID, not the enclosing document’s UUID.
+  The UUID of the DocumentContent to discuss, such as a document’s content or an issue description. Supply this instead of another parent resource; it is a content ID, not the enclosing document’s UUID. A new thread on document content must highlight text, so API clients can only reply to existing threads here by also setting parentId.
   """
   documentContentId: String
 
@@ -4202,7 +4207,7 @@ Identifiers and account details for finding or creating a customer. Supply match
 """
 input CustomerUpsertInput {
   """
-  The customer UUID to match. If no customer matches the supplied identifiers, this becomes the new customer’s UUID; omit to generate one.
+  The customer UUID to match. If no customer matches the supplied identifiers, this becomes the new customer’s UUID and must be version 4; omit to generate one.
   """
   id: String
 
@@ -5758,6 +5763,11 @@ type Document implements Node {
   content: String
 
   """
+  The headings in the document's content, in document order, each with a link that opens the document at that heading. Use these links to link to a section of the document. A link keeps working when someone edits the heading in the editor, but changing a heading's text through a Markdown content update gives it a new link. Empty when the document has no headings.
+  """
+  headings: [DocumentHeading!]!
+
+  """
   The UUID of the document’s separate content record. Use this ID for document-content history or comments attached to the content, rather than the document’s own UUID. Null if no content record exists.
   """
   documentContentId: String
@@ -5784,6 +5794,11 @@ type Document implements Node {
   What people who can open a document in a public team, or in a project with a public team, but are not members of its teams can do with it: edit, comment, or view. Never above general access. Null means the same as general access, and is always null on a personal document.
   """
   workspaceAccess: DocumentShareRole
+
+  """
+  The users the document is shared with and their roles. Editors come first, then commenters, then viewers, each in the order they were added. Sharing with a user gives them access on top of the document's general access. The owner of a personal document is its `personalUser` and is not listed.
+  """
+  sharedWith: [DocumentSharedUser!]!
 
   """References to team homes where the document is pinned."""
   teamPinnedResources: [TeamPinnedResource!]!
@@ -6024,6 +6039,23 @@ type DocumentContentRevision implements Node {
   summaryContentHash: String
 }
 
+"""
+Filters document content events using the content's values in the event. All supplied conditions must match. IDs must be UUIDs. Exclusions with `neq` or `nin` do not match an unset relationship, such as content that does not belong to a document.
+"""
+input DocumentContentSubscriptionFilter {
+  """Filter by document content ID."""
+  id: IDComparator
+
+  """Filter by the ID of the document that the content belongs to."""
+  documentId: IDComparator
+
+  """Filter by the ID of the issue that the content belongs to."""
+  issueId: IDComparator
+
+  """Filter by the ID of the project that the content belongs to."""
+  projectId: IDComparator
+}
+
 """Document creation date sorting options."""
 input DocumentCreatedAtSort {
   """Whether nulls should be sorted first or last"""
@@ -6229,6 +6261,11 @@ input DocumentFilter {
   personalUser: NullableUserFilter
 
   """
+  Filters that the users the document is shared with must satisfy, at any role. The owner of a personal document is not one of them.
+  """
+  sharedWith: UserCollectionFilter
+
+  """
   Conditions on whether the document is at the workspace level. Use `eq: true` for workspace documents and `eq: false` to leave them out.
   """
   isWorkspaceLevel: BooleanComparator
@@ -6242,6 +6279,24 @@ input DocumentFilter {
   Alternative conditions; the document must match at least one. Other fields at this level must still match. An empty list adds no condition.
   """
   or: [DocumentFilter!]
+}
+
+"""
+A heading in a document, with a link that opens the document at that heading.
+"""
+type DocumentHeading {
+  """The heading's text."""
+  title: String!
+
+  """
+  The heading's level, from 1 for the largest heading to 6 for the smallest.
+  """
+  level: Int!
+
+  """
+  A link that opens the document at this heading. It is the same link that the heading's Copy link action gives.
+  """
+  url: String!
 }
 
 """
@@ -6578,6 +6633,11 @@ type DocumentSearchResult implements Node {
   content: String
 
   """
+  The headings in the document's content, in document order, each with a link that opens the document at that heading. Use these links to link to a section of the document. A link keeps working when someone edits the heading in the editor, but changing a heading's text through a Markdown content update gives it a new link. Empty when the document has no headings.
+  """
+  headings: [DocumentHeading!]!
+
+  """
   The UUID of the document’s separate content record. Use this ID for document-content history or comments attached to the content, rather than the document’s own UUID. Null if no content record exists.
   """
   documentContentId: String
@@ -6605,6 +6665,11 @@ type DocumentSearchResult implements Node {
   """
   workspaceAccess: DocumentShareRole
 
+  """
+  The users the document is shared with and their roles. Editors come first, then commenters, then viewers, each in the order they were added. Sharing with a user gives them access on top of the document's general access. The owner of a personal document is its `personalUser` and is not listed.
+  """
+  sharedWith: [DocumentSharedUser!]!
+
   """References to team homes where the document is pinned."""
   teamPinnedResources: [TeamPinnedResource!]!
 
@@ -6623,6 +6688,15 @@ type DocumentSearchResultEdge {
   An opaque cursor for this result. Pass it unchanged to `before` or `after`.
   """
   cursor: String!
+}
+
+"""A user a document is shared with, and their role on it."""
+type DocumentSharedUser {
+  """The user the document is shared with."""
+  user: User!
+
+  """What the user can do with the document."""
+  role: DocumentShareRole!
 }
 
 """What a user can do with a document: edit, comment, or view."""
@@ -6653,6 +6727,14 @@ input DocumentSortInput {
 
   """Sort by document last-updated date."""
   updatedAt: DocumentUpdatedAtSort
+}
+
+"""
+Filters document events using the document's values in the event. All supplied conditions must match. IDs must be UUIDs.
+"""
+input DocumentSubscriptionFilter {
+  """Filter by document ID."""
+  id: IDComparator
 }
 
 """Document title sorting options."""
@@ -8427,7 +8509,7 @@ input GitAutomationStateCreateInput {
   branchPattern: String @deprecated(reason: "Use targetBranchId instead.")
 
   """
-  The UUID of a target branch pattern. Omit or use null to create the team’s default rule for this event. A matching branch-specific rule overrides the default.
+  The UUID of a target branch pattern. The pattern must belong to the rule’s team; to cover the same branch for several teams, create a pattern in each team. Omit or use null to create the team’s default rule for this event. A matching branch-specific rule overrides the default.
   """
   targetBranchId: String
 
@@ -8484,7 +8566,7 @@ input GitAutomationStateUpdateInput {
   branchPattern: String @deprecated(reason: "Use targetBranchId instead.")
 
   """
-  The UUID of a target branch pattern. Null makes this the team’s default rule for the event; matching branch-specific rules override it. Omit to keep the current target.
+  The UUID of a target branch pattern, which must belong to the rule’s team. Null makes this the team’s default rule for the event; matching branch-specific rules override it. Omit to keep the current target.
   """
   targetBranchId: String
 
@@ -8680,7 +8762,7 @@ GitHub-specific details that some integration mutations may return alongside the
 """
 type GitHubIntegrationConnectDetails {
   """
-  Full names ('owner/repo') of repositories whose existing GitHub Issues sync mappings would become inaccessible if the new GitHub App installation replaces the existing one. When non-empty the connect was halted; the client should surface the impact and re-call the mutation with `confirmReplace: true` to commit, or do nothing to leave the integration unchanged. Capped at a small constant; longer lists are truncated.
+  Full names ('owner/repo') of repositories whose existing GitHub Issues sync mappings or linked pull requests would become inaccessible if the new GitHub App installation replaces the existing one. When non-empty the connect was halted; the client should surface the impact and re-call the mutation with `confirmReplace: true` to commit, or do nothing to leave the integration unchanged. Capped at a small constant; longer lists are truncated.
   """
   lostRepositoryNames: [String!]
 }
@@ -11194,7 +11276,7 @@ input InitiativeUpdatesFilter {
 }
 
 """
-Changes to an initiative update. Omitted fields remain unchanged. Only the author or a user with workspace entity management permission can edit it.
+Changes to an initiative update. Omitted fields remain unchanged. Only the author, the initiative owner, or a user with workspace entity management permission can edit it.
 """
 input InitiativeUpdateUpdateInput {
   """Replacement update body in Markdown. Pass an empty string to clear it."""
@@ -12726,6 +12808,11 @@ input IssueCollectionFilter {
   triagedAt: NullableDateComparator
 
   """
+  Conditions on the team whose triage the issue last left. It stays set when the issue later moves to another team. Use null: true for issues without a recorded team, including issues triaged before the team was recorded.
+  """
+  triagedFromTeam: NullableTeamFilter
+
+  """
   Conditions on the recorded completion time. Use null: false to require a completion time, or a date range to find issues completed during that period.
   """
   completedAt: NullableDateComparator
@@ -12744,6 +12831,11 @@ input IssueCollectionFilter {
   Conditions on when the issue was archived. Also set includeArchived on the query; a filter alone does not include records excluded by the query’s archive setting.
   """
   archivedAt: NullableDateComparator
+
+  """
+  Whether the issue is in the trash. Issues that are not trashed, including archived ones, match eq: false. Trashed issues are archived, so also set includeArchived on the query to find them.
+  """
+  trashed: BooleanComparator
 
   """
   Conditions on when the issue was automatically closed after inactivity. The value is cleared when its status changes.
@@ -13257,6 +13349,11 @@ input IssueFilter {
   triagedAt: NullableDateComparator
 
   """
+  Conditions on the team whose triage the issue last left. It stays set when the issue later moves to another team. Use null: true for issues without a recorded team, including issues triaged before the team was recorded.
+  """
+  triagedFromTeam: NullableTeamFilter
+
+  """
   Conditions on the recorded completion time. Use null: false to require a completion time, or a date range to find issues completed during that period.
   """
   completedAt: NullableDateComparator
@@ -13275,6 +13372,11 @@ input IssueFilter {
   Conditions on when the issue was archived. Also set includeArchived on the query; a filter alone does not include records excluded by the query’s archive setting.
   """
   archivedAt: NullableDateComparator
+
+  """
+  Whether the issue is in the trash. Issues that are not trashed, including archived ones, match eq: false. Trashed issues are archived, so also set includeArchived on the query to find them.
+  """
+  trashed: BooleanComparator
 
   """
   Conditions on when the issue was automatically closed after inactivity. The value is cleared when its status changes.
@@ -13867,6 +13969,11 @@ type IssueHistory implements Node {
 
   """The bot that performed the action."""
   botActor: ActorBot
+
+  """
+  The integration, application, or automation the change came through. Unlike botActor, this is also set when a Linear user is credited with the change, such as a status change that GitHub automation made for the user who opened a pull request, or a change made through Linear MCP. Null when a user made the change directly.
+  """
+  sourceActor: ActorBot
 
   """
   The label records added by this change. Deleted or inaccessible labels may be absent; addedLabelIds preserves the recorded identifiers.
@@ -15788,6 +15895,9 @@ type IssueStateSpanEdge {
 Filters issue creation and update events using the issue's values in the event. All supplied conditions must match. IDs must be UUIDs. Exclusions with `neq` or `nin` do not match an unset relationship, such as an unassigned issue.
 """
 input IssueSubscriptionFilter {
+  """Filter by issue ID."""
+  id: IDComparator
+
   """Filter by team ID."""
   teamId: IDComparator
 
@@ -16162,6 +16272,48 @@ input IssueUpdateInput {
   autoClosedByParentClosing: Boolean
 }
 
+"""The Linear status to use when a Jira status changes."""
+input JiraMigrationFromJiraInput {
+  """The exact Jira status name."""
+  jiraStatusName: String!
+
+  """
+  The Linear status ID. Omit or pass null to use the default status matching during import and sync.
+  """
+  linearStatusId: String
+}
+
+"""
+Choose how to match statuses and optionally override individual matches in either direction. Linear issue status IDs require an existing team. For new teams, use workspace project status IDs. Each direction accepts up to 250 distinct sources.
+"""
+input JiraMigrationStatusMappingInput {
+  """
+  Omit or pass null to use generated matches when enabled and available, otherwise legacy matching. Set false to force legacy matching for statuses without overrides. Set true to request generated matches explicitly. True requires generation to be available and cannot be combined with custom entries. With an import, matches are generated before statuses are assigned, and sync then uses the same matches. An import that creates a team creates its issue statuses instead of matching them. Without an import, matches are generated after linking.
+  """
+  useGenerated: Boolean
+
+  """
+  Overrides from Jira to Linear. These also set the initial status of imported issues or epics. A status without an override uses the Linear status with the same name, then its generated match, then the normal import rules.
+  """
+  jiraToLinear: [JiraMigrationFromJiraInput!]
+
+  """
+  Overrides from Linear to Jira. Omit for no overrides in this direction.
+  """
+  linearToJira: [JiraMigrationToJiraInput!]
+}
+
+"""The Jira status to use when a Linear status changes."""
+input JiraMigrationToJiraInput {
+  """The Linear status ID."""
+  linearStatusId: String!
+
+  """
+  The exact Jira status name. Omit or pass null to use the default status matching during sync.
+  """
+  jiraStatusName: String
+}
+
 """
 A Linear record of a project on a connected Jira site that has been imported, synced with a team, or both. id is the Linear UUID; externalId and key identify the project in Jira. team describes the active sync destination, while linearTeam can also identify the destination of the latest import. Projects never imported or synced are not listed.
 """
@@ -16437,6 +16589,16 @@ input JiraProjectMigrateSyncInput {
   Use bidirectional to create issues from either Linear or Jira, or jiraToLinear to create issues from Jira only. Both modes sync changes to already linked issues back to Jira. The legacyJiraToLinear mode is not accepted for a new migration.
   """
   syncDirection: JiraSyncDirection!
+
+  """
+  How to match Jira and Linear issue statuses. Omit to use generated matches for both the import and sync when enabled and available, otherwise legacy matching.
+  """
+  issueStatusMapping: JiraMigrationStatusMappingInput
+
+  """
+  How to match Jira epic statuses and Linear project statuses. Omit to use generated matches for both the import and sync when enabled and available, otherwise legacy matching.
+  """
+  projectStatusMapping: JiraMigrationStatusMappingInput
 }
 
 """Why one project of a Jira project migration failed its checks."""
@@ -16451,7 +16613,7 @@ type JiraProjectMigrationError {
 """Why one project of a Jira project migration failed its checks."""
 enum JiraProjectMigrationErrorCode {
   """
-  The project has no import and no sync, no team, a new team without an import, or not exactly one of an ID and a key.
+  The project has invalid status mappings, no import and no sync, no team, a new team without an import, or not exactly one of an ID and a key.
   """
   invalidOptions
 
@@ -17294,7 +17456,7 @@ type Mutation {
   ): AgentSessionPayload!
 
   """
-  Starts an active session for your authenticated agent app and creates its comment thread on the issue. The issue must be accessible and writable. Supply its UUID or identifier, then use the returned session ID to publish progress and results with agentActivityCreate.
+  Starts an active session for your authenticated agent app on the issue without creating a comment thread. The issue must be accessible and writable. Supply its UUID or identifier, then use the returned session ID to publish progress and results with agentActivityCreate.
   """
   agentSessionCreateOnIssue(
     """The agent session object to create."""
@@ -18344,7 +18506,7 @@ type Mutation {
   ): InitiativeUpdatePayload!
 
   """
-  Edits an update’s message or health. You must be the author or have permission to manage workspace entities. Editing the latest update while it is less than one hour old also refreshes its project snapshots.
+  Edits an update’s message or health. You must be the author, the initiative owner, or have permission to manage workspace entities. Editing the latest update while it is less than one hour old also refreshes its project snapshots.
   """
   initiativeUpdateUpdate(
     """The properties of the initiative update to update."""
@@ -18395,7 +18557,7 @@ type Mutation {
   integrationGithubCommitCreate: GitHubCommitIntegrationPayload!
 
   """
-  Connects a GitHub App installation to the workspace using its installation ID and OAuth grant. If replacing a connection would make repositories used by GitHub Issues sync inaccessible, the call stops and returns gitHub.lostRepositoryNames. Review that list, then repeat with confirmReplace set to true to accept the change. GitHub Enterprise Cloud connections require the corresponding workspace plan feature.
+  Connects a GitHub App installation to the workspace using its installation ID and OAuth grant. If replacing a connection would make repositories used by GitHub Issues sync or pull request linking inaccessible, the call stops and returns gitHub.lostRepositoryNames. Review that list, then repeat with confirmReplace set to true to accept the change. GitHub Enterprise Cloud connections require the corresponding workspace plan feature.
   """
   integrationGithubConnect(
     """
@@ -19878,7 +20040,7 @@ type Mutation {
   ): ProjectUpdatePayload!
 
   """
-  Edits an update’s message or health. You must be its author or have permission to manage workspace entities. Editing the latest update while it is less than one hour old also refreshes its progress snapshot.
+  Edits an update’s message or health. You must be its author, a member of the project, or have permission to manage workspace entities. Editing the latest update while it is less than one hour old also refreshes its progress snapshot.
   """
   projectUpdateUpdate(
     """The properties of the project update to update."""
@@ -20115,7 +20277,7 @@ type Mutation {
   ): AccessKeyReleasePayload!
 
   """
-  Creates a new release stage in a pipeline. Non-started stages must use default names and colors and are unique by type; creating a canonical duplicate returns the existing stage. Started stages can optionally be frozen, but at least one non-frozen started stage must remain.
+  Creates a new release stage in a pipeline. Continuous pipelines accept only the completed stage. Non-started stages must use default names and colors and are unique by type; creating a canonical duplicate returns the existing stage. Started stages can optionally be frozen, but at least one non-frozen started stage must remain.
   """
   releaseStageCreate(
     """The ReleaseStage object to create."""
@@ -20141,7 +20303,9 @@ type Mutation {
     id: String!
   ): ReleaseStageArchivePayload!
 
-  """Unarchives a release stage."""
+  """
+  Unarchives a release stage. Continuous pipelines accept only the completed stage.
+  """
   releaseStageUnarchive(
     """The identifier of the release stage to unarchive."""
     id: String!
@@ -21929,6 +22093,11 @@ input NullableDocumentFilter {
   personalUser: NullableUserFilter
 
   """
+  Filters that the users the document is shared with must satisfy, at any role. The owner of a personal document is not one of them.
+  """
+  sharedWith: UserCollectionFilter
+
+  """
   Conditions on whether the document is at the workspace level. Use `eq: true` for workspace documents and `eq: false` to leave them out.
   """
   isWorkspaceLevel: BooleanComparator
@@ -22196,6 +22365,11 @@ input NullableIssueFilter {
   triagedAt: NullableDateComparator
 
   """
+  Conditions on the team whose triage the issue last left. It stays set when the issue later moves to another team. Use null: true for issues without a recorded team, including issues triaged before the team was recorded.
+  """
+  triagedFromTeam: NullableTeamFilter
+
+  """
   Conditions on the recorded completion time. Use null: false to require a completion time, or a date range to find issues completed during that period.
   """
   completedAt: NullableDateComparator
@@ -22214,6 +22388,11 @@ input NullableIssueFilter {
   Conditions on when the issue was archived. Also set includeArchived on the query; a filter alone does not include records excluded by the query’s archive setting.
   """
   archivedAt: NullableDateComparator
+
+  """
+  Whether the issue is in the trash. Issues that are not trashed, including archived ones, match eq: false. Trashed issues are archived, so also set includeArchived on the query to find them.
+  """
+  trashed: BooleanComparator
 
   """
   Conditions on when the issue was automatically closed after inactivity. The value is cleared when its status changes.
@@ -29356,7 +29535,7 @@ input ProjectUpdatesFilter {
 }
 
 """
-Changes to a published project update. Omitted fields keep their current values. Only the author or a user with permission to manage workspace entities can edit the update.
+Changes to a published project update. Omitted fields keep their current values. Only the author, a project member, or a user with permission to manage workspace entities can edit the update.
 """
 input ProjectUpdateUpdateInput {
   """Replacement update body in Markdown. Pass an empty string to clear it."""
@@ -34575,7 +34754,7 @@ type ReleaseStageConnection {
 }
 
 """
-The stage name, display color, type, and position within a pipeline. Custom stages use the started type. Other types use the pipeline’s standard names and colors; only started stages can be frozen.
+The stage name, display color, type, and position within a pipeline. Custom stages use the started type. Other types use the pipeline’s standard names and colors; only started stages can be frozen. Continuous pipelines accept only the completed stage.
 """
 input ReleaseStageCreateInput {
   """
@@ -36056,15 +36235,6 @@ type Subscription {
   """Triggered when an user settings is updated"""
   userSettingsUpdated: UserSettings!
 
-  """Triggered when a favorite is created"""
-  favoriteCreated: Favorite!
-
-  """Triggered when a favorite is updated"""
-  favoriteUpdated: Favorite!
-
-  """Triggered when a favorite is deleted"""
-  favoriteDeleted: Favorite!
-
   """Triggered when a project update is created"""
   projectUpdateCreated: ProjectUpdate!
 
@@ -36076,6 +36246,15 @@ type Subscription {
 
   """Triggered when a project update is deleted"""
   projectUpdateDeleted: ProjectUpdate!
+
+  """Triggered when a draft is created"""
+  draftCreated: Draft!
+
+  """Triggered when a draft is updated"""
+  draftUpdated: Draft!
+
+  """Triggered when a draft is deleted"""
+  draftDeleted: Draft!
 
   """Triggered when a document content revision is created"""
   documentContentRevisionCreated: DocumentContentRevision!
@@ -36101,15 +36280,6 @@ type Subscription {
   """Triggered when a notification is deleted"""
   notificationDeleted: Notification!
 
-  """Triggered when a team membership is created"""
-  teamMembershipCreated: TeamMembership!
-
-  """Triggered when a team membership is updated"""
-  teamMembershipUpdated: TeamMembership!
-
-  """Triggered when a team membership is deleted"""
-  teamMembershipDeleted: TeamMembership!
-
   """Triggered when an issue label is created"""
   issueLabelCreated: IssueLabel!
 
@@ -36127,6 +36297,36 @@ type Subscription {
 
   """Triggered when a project label is deleted"""
   projectLabelDeleted: ProjectLabel!
+
+  """Triggered when a team membership is created"""
+  teamMembershipCreated: TeamMembership!
+
+  """Triggered when a team membership is updated"""
+  teamMembershipUpdated: TeamMembership!
+
+  """Triggered when a team membership is deleted"""
+  teamMembershipDeleted: TeamMembership!
+
+  """Triggered when a team is created"""
+  teamCreated: Team!
+
+  """Triggered when a team is updated"""
+  teamUpdated: Team!
+
+  """Triggered when a team is deleted"""
+  teamDeleted: Team!
+
+  """Triggered when a document content is created"""
+  documentContentCreated(
+    """Optional filter for document content subscription events."""
+    filter: DocumentContentSubscriptionFilter
+  ): DocumentContent!
+
+  """Triggered when a document content is updated"""
+  documentContentUpdated(
+    """Optional filter for document content subscription events."""
+    filter: DocumentContentSubscriptionFilter
+  ): DocumentContent!
 
   """Triggered when a roadmap is created"""
   roadmapCreated: Roadmap!
@@ -36156,40 +36356,49 @@ type Subscription {
   cycleArchived: Cycle!
 
   """Triggered when a document is created"""
-  documentCreated: Document!
+  documentCreated(
+    """Optional filter for document subscription events."""
+    filter: DocumentSubscriptionFilter
+  ): Document!
 
   """Triggered when a document is updated"""
-  documentUpdated: Document!
+  documentUpdated(
+    """Optional filter for document subscription events."""
+    filter: DocumentSubscriptionFilter
+  ): Document!
 
   """Triggered when a document is archived"""
-  documentArchived: Document!
+  documentArchived(
+    """Optional filter for document subscription events."""
+    filter: DocumentSubscriptionFilter
+  ): Document!
 
   """Triggered when a document is unarchived"""
-  documentUnarchived: Document!
+  documentUnarchived(
+    """Optional filter for document subscription events."""
+    filter: DocumentSubscriptionFilter
+  ): Document!
 
-  """Triggered when a document content is created"""
-  documentContentCreated: DocumentContent!
+  """Triggered when a favorite is created"""
+  favoriteCreated: Favorite!
 
-  """Triggered when a document content is updated"""
-  documentContentUpdated: DocumentContent!
+  """Triggered when a favorite is updated"""
+  favoriteUpdated: Favorite!
 
-  """Triggered when a team is created"""
-  teamCreated: Team!
+  """Triggered when a favorite is deleted"""
+  favoriteDeleted: Favorite!
 
-  """Triggered when a team is updated"""
-  teamUpdated: Team!
+  """Triggered when a project is created"""
+  projectCreated: Project!
 
-  """Triggered when a team is deleted"""
-  teamDeleted: Team!
+  """Triggered when a project is updated"""
+  projectUpdated: Project!
 
-  """Triggered when a draft is created"""
-  draftCreated: Draft!
+  """Triggered when a project is archived"""
+  projectArchived: Project!
 
-  """Triggered when a draft is updated"""
-  draftUpdated: Draft!
-
-  """Triggered when a draft is deleted"""
-  draftDeleted: Draft!
+  """Triggered when a project is unarchived"""
+  projectUnarchived: Project!
 
   """Triggered when a comment is created"""
   commentCreated: Comment!
@@ -36229,18 +36438,6 @@ type Subscription {
 
   """Triggered when an user is updated"""
   userUpdated: User!
-
-  """Triggered when a project is created"""
-  projectCreated: Project!
-
-  """Triggered when a project is updated"""
-  projectUpdated: Project!
-
-  """Triggered when a project is archived"""
-  projectArchived: Project!
-
-  """Triggered when a project is unarchived"""
-  projectUnarchived: Project!
 
   """Triggered when an agent session is created"""
   agentSessionCreated: AgentSession!
@@ -40219,6 +40416,9 @@ enum UserFlagType {
   pinnedDocumentsEmptyStateDismissed
   homeCardsEmptyStateDismissed
   privateDocumentMentionToastDismissed
+  addToChatShortcutUsed
+  workbenchConnectDeviceDismissed
+  activityDisplayOptionsToastSeen
   all
 }
 
@@ -40826,12 +41026,12 @@ type ViewPreferencesValues {
   viewOrderingDirection: String
 
   """
-  The issue grouping. Values: sla, focus, assignee, delegate, workflowState, workflowStateType, priority, project, projectMilestone, cycle, team, rootIssue, label, labelGroup, customer, release, releaseDay, activityDate, none.
+  The issue grouping. Values: sla, focus, assignee, delegate, workflowState, workflowStateType, priority, estimate, project, projectMilestone, cycle, team, rootIssue, label, labelGroup, customer, release, releaseDay, activityDate, none.
   """
   issueGrouping: String
 
   """
-  The issue sub-grouping. Values: sla, focus, assignee, delegate, workflowState, workflowStateType, priority, project, projectMilestone, cycle, team, rootIssue, label, labelGroup, customer, release, releaseDay, activityDate, none.
+  The issue sub-grouping. Values: sla, focus, assignee, delegate, workflowState, workflowStateType, priority, estimate, project, projectMilestone, cycle, team, rootIssue, label, labelGroup, customer, release, releaseDay, activityDate, none.
   """
   issueSubGrouping: String
 
