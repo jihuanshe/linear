@@ -9,9 +9,7 @@ concurrency:
   group: sync-graphql-schema
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 env:
   NO_COLOR: "1"
@@ -21,6 +19,15 @@ jobs:
     name: Check upstream schema
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: read
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      SYNC_BRANCH: automation/sync-graphql-schema
+      TRACKING_TITLE: "chore: sync Linear GraphQL schema"
+      TRACKING_MARKER: "<!-- sync-graphql-schema-tracker -->"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,13 +47,18 @@ jobs:
       - name: Fetch current Linear schema
         shell: bash
         run: |
-          npm ci
+          set -euo pipefail
+          npm ci --no-audit --no-fund
           node graphql/sync-schema.ts
 
       - id: drift
         name: Detect schema drift
         shell: bash
         run: |
+          set -euo pipefail
+          base_sha="$(git rev-parse HEAD)"
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+
           if git diff --quiet -- graphql/schema.graphql; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "The checked-in GraphQL schema matches Linear." >> "$GITHUB_STEP_SUMMARY"
@@ -67,59 +79,221 @@ jobs:
           go vet ./...
           go test -race ./...
 
-      - name: Commit schema update
+      - id: push
+        name: Commit and push schema update
         if: steps.drift.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          branch="automation/sync-graphql-schema"
-          remote_ref="refs/heads/$branch"
-          remote_sha="$(git ls-remote --heads origin "$remote_ref" | cut -f1)"
+          set -euo pipefail
+          base_sha="$(git rev-parse HEAD)"
+          bot_email="41898282+github-actions[bot]@users.noreply.github.com"
+          remote_ref="refs/heads/$SYNC_BRANCH"
+          remote_sha="$(
+            git -c credential.helper= \
+              -c 'credential.helper=!gh auth git-credential' \
+              ls-remote --heads origin "$remote_ref" \
+              | awk -v ref="$remote_ref" '$2 == ref { print $1; exit }'
+          )"
+
+          if [[ -n "$remote_sha" ]]; then
+            git -c credential.helper= \
+              -c 'credential.helper=!gh auth git-credential' \
+              fetch --depth=2 --no-tags origin "$remote_ref"
+            fetched_sha="$(git rev-parse FETCH_HEAD)"
+            remote_parents="$(git show -s --format=%P FETCH_HEAD)"
+            remote_author="$(git show -s --format=%ae FETCH_HEAD)"
+            remote_committer="$(git show -s --format=%ce FETCH_HEAD)"
+            if [[ "$fetched_sha" == "$remote_sha" &&
+              "$remote_parents" == "$base_sha" &&
+              "$remote_author" == "$bot_email" &&
+              "$remote_committer" == "$bot_email" ]] &&
+              git diff --quiet FETCH_HEAD; then
+              echo "branch_sha=$remote_sha" >> "$GITHUB_OUTPUT"
+              echo "updated=false" >> "$GITHUB_OUTPUT"
+              echo "Sync branch $SYNC_BRANCH is already up to date at $remote_sha."
+              exit 0
+            fi
+          fi
 
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
+          git config user.email "$bot_email"
+          git switch -C "$SYNC_BRANCH"
           git add graphql/schema.graphql
-          git commit -m "chore: sync Linear GraphQL schema"
+          git commit -m "$TRACKING_TITLE"
 
           git -c credential.helper= \
             -c 'credential.helper=!gh auth git-credential' \
             push origin "HEAD:$remote_ref" \
             --force-with-lease="$remote_ref:$remote_sha"
-        env:
-          GH_TOKEN: ${{ github.token }}
 
-      - name: Create or update pull request
+          branch_sha="$(git rev-parse HEAD)"
+          echo "branch_sha=$branch_sha" >> "$GITHUB_OUTPUT"
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+          echo "Pushed $SYNC_BRANCH at $branch_sha."
+
+      - name: Track schema update
         if: steps.drift.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.drift.outputs.base_sha }}
+          BRANCH_SHA: ${{ steps.push.outputs.branch_sha }}
+          BRANCH_UPDATED: ${{ steps.push.outputs.updated }}
         shell: bash
         run: |
-          branch="automation/sync-graphql-schema"
-          existing="$(
-            gh pr list \
-              --repo "$GITHUB_REPOSITORY" \
-              --head "$branch" \
-              --base "${{ github.event.repository.default_branch }}" \
-              --state open \
-              --json number,isCrossRepository \
-              --jq '[.[] | select(.isCrossRepository == false)] | length'
-          )"
+          set -euo pipefail
+          base_short="${BASE_SHA::7}"
+          branch_short="${BRANCH_SHA::7}"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          compare_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${SYNC_BRANCH}?expand=1"
+          diff_stat="$(git diff --stat "$BASE_SHA" "$BRANCH_SHA" -- graphql/schema.graphql)"
 
-          case "$existing" in
+          prs_json="$(
+            gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+              -f state=open \
+              -f "head=${GITHUB_REPOSITORY_OWNER}:${SYNC_BRANCH}" \
+              -f "base=${DEFAULT_BRANCH}" \
+              -F per_page=100 \
+              | jq -s --arg repo "$GITHUB_REPOSITORY" \
+                '[add[]? | select((.head.repo.full_name // "" | ascii_downcase) == ($repo | ascii_downcase))]'
+          )"
+          pr_count="$(jq 'length' <<< "$prs_json")"
+
+          case "$pr_count" in
             1)
-              echo "Updated the existing schema sync pull request." >> "$GITHUB_STEP_SUMMARY"
+              pr_number="$(jq -r '.[0].number' <<< "$prs_json")"
+              pr_url="$(jq -r '.[0].html_url' <<< "$prs_json")"
+              if [[ "$BRANCH_UPDATED" == "true" ]]; then
+                msg="Updated existing schema sync pull request: [#${pr_number}](${pr_url})"
+              else
+                msg="Existing schema sync pull request is already up to date: [#${pr_number}](${pr_url})"
+              fi
+              printf '%s\n' "$msg"
+              printf '\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
               ;;
             0)
-              url="$(gh pr create \
-                --repo "$GITHUB_REPOSITORY" \
-                --head "$branch" \
-                --base "${{ github.event.repository.default_branch }}" \
-                --title "chore: sync Linear GraphQL schema" \
-                --body $'Automated update from the current Linear GraphQL introspection schema.\n\nVerified with `go vet ./...` and `go test -race ./...` (including embedded GraphQL document validation against `graphql/schema.graphql`).')"
-              echo "Opened schema sync pull request: $url" >> "$GITHUB_STEP_SUMMARY"
               ;;
             *)
               echo "Found multiple open schema sync pull requests from this repository." >&2
               exit 1
               ;;
           esac
+
+          issues_json="$(
+            gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/issues" \
+              -f state=open \
+              -f "creator=github-actions[bot]" \
+              -F per_page=100 \
+              | jq -s --arg marker "$TRACKING_MARKER" \
+                '[add[]? | select(.pull_request == null and (.user.login == "github-actions[bot]") and ((.body // "") | contains($marker)))]'
+          )"
+          issue_count="$(jq 'length' <<< "$issues_json")"
+
+          body_file="$(mktemp)"
+          trap 'rm -f "$body_file"' EXIT
+          jq_filter="$(
+            cat <<'JQ'
+            [
+              $marker,
+              "Linear's public GraphQL introspection schema has drifted from `\($default_branch)`. The updated `graphql/schema.graphql` passed `go vet ./...` and `go test -race ./...` (including embedded GraphQL document validation) and was pushed to `\($sync_branch)`.",
+              "",
+              "GitHub Actions is not permitted to open pull requests in this repository. Open the pull request manually using the link below:",
+              "",
+              "- [Create pull request (`\($default_branch)...\($sync_branch)`)](\($compare_url))",
+              "",
+              "### Details",
+              "",
+              "- Base branch: `\($default_branch)` (`\($base_short)`)",
+              "- Sync branch: `\($sync_branch)` (`\($branch_short)`)",
+              "- Workflow run: \($run_url)",
+              "",
+              "### Schema diff summary",
+              "",
+              "```text",
+              $diff_stat,
+              "```",
+              "",
+              "This issue closes automatically once `\($default_branch)` matches Linear's upstream GraphQL schema."
+            ] | join("\n")
+          JQ
+          )"
+          jq -nr \
+            --arg marker "$TRACKING_MARKER" \
+            --arg default_branch "$DEFAULT_BRANCH" \
+            --arg sync_branch "$SYNC_BRANCH" \
+            --arg compare_url "$compare_url" \
+            --arg base_short "$base_short" \
+            --arg branch_short "$branch_short" \
+            --arg run_url "$run_url" \
+            --arg diff_stat "$diff_stat" \
+            "$jq_filter" > "$body_file"
+
+          case "$issue_count" in
+            0)
+              issue_url="$(
+                gh issue create \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --title "$TRACKING_TITLE" \
+                  --body-file "$body_file"
+              )"
+              printf 'Opened schema sync tracking issue: %s\n' "$issue_url"
+              {
+                printf '\nOpened schema sync tracking issue: %s\n\n' "$issue_url"
+                printf "[Create pull request (\`%s...%s\`)](%s)\n" "$DEFAULT_BRANCH" "$SYNC_BRANCH" "$compare_url"
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            1)
+              issue_number="$(jq -r '.[0].number' <<< "$issues_json")"
+              issue_url="$(jq -r '.[0].html_url' <<< "$issues_json")"
+              gh issue edit "$issue_number" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "$TRACKING_TITLE" \
+                --body-file "$body_file"
+              printf 'Updated schema sync tracking issue: %s\n' "$issue_url"
+              {
+                printf '\nUpdated schema sync tracking issue: %s\n\n' "$issue_url"
+                printf "[Create pull request (\`%s...%s\`)](%s)\n" "$DEFAULT_BRANCH" "$SYNC_BRANCH" "$compare_url"
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              issue_numbers="$(jq -r 'map("#" + (.number | tostring)) | join(", ")' <<< "$issues_json")"
+              printf 'Found multiple open schema sync tracking issues: %s\n' "$issue_numbers" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Close resolved tracking issue
+        if: steps.drift.outputs.changed == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.drift.outputs.base_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_short="${BASE_SHA::7}"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          issues_json="$(
+            gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/issues" \
+              -f state=open \
+              -f "creator=github-actions[bot]" \
+              -F per_page=100 \
+              | jq -s --arg marker "$TRACKING_MARKER" \
+                '[add[]? | select(.pull_request == null and (.user.login == "github-actions[bot]") and ((.body // "") | contains($marker)))]'
+          )"
+
+          comment="$(
+            printf "Closed automatically: \`%s\` (\`%s\`) now matches Linear's upstream GraphQL schema (verified by %s)." \
+              "$DEFAULT_BRANCH" "$base_short" "$run_url"
+          )"
+
+          while IFS=$'\t' read -r issue_number issue_url; do
+            [[ -n "$issue_number" ]] || continue
+            gh issue close "$issue_number" \
+              --repo "$GITHUB_REPOSITORY" \
+              --reason completed \
+              --comment "$comment" </dev/null
+            printf '\nClosed schema sync tracking issue: %s\n' "$issue_url" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.[] | [.number, .html_url] | @tsv' <<< "$issues_json")

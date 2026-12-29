@@ -72,7 +72,7 @@ mise run hooks:install
 1. 修改前读负责该行为的模块及其测试。
 2. 行为变化时改对应层级的测试：默认写 E2E，经 `cli.Run` 对 `httptest` 或经编译后二进制对 fake Linear 运行，断言 stdout、stderr、退出码、请求和写入状态。只有 E2E 无法覆盖的真实风险（如计时、并发）才写隔离测试；不为实现细节或帮助文本写测试。若需要隔离测试，先写下系统可能失败的方式，再写实现和测试。
 3. 开发中先跑最窄的 `go test -race -run ...` 或 `mise run conformance -- --binary ... --filter ...`；测试固定 `TZ=UTC`。fake Linear 只模拟在真实 API 上观察过的行为，缺失时用例报 `GAP`，补 fake 而不是放宽断言。
-4. 改 `graphql/schema.graphql` 或内嵌指南后跑 `go test -race ./...`。schema 由每周一 03:17 UTC 的 `sync-graphql-schema.yml` 从线上内省更新，强制推到分支 `automation/sync-graphql-schema` 开 PR；本地对应 `mise run sync-graphql-schema`。
+4. 改 `graphql/schema.graphql` 或内嵌指南后跑 `go test -race ./...`。schema 由每周一 03:17 UTC 的 `sync-graphql-schema.yml` 从线上内省更新，强制推到分支 `automation/sync-graphql-schema`；若尚无对应 PR 则维护追踪 Issue 并附一键开 PR 链接，追平后自动关闭该 Issue；本地对应 `mise run sync-graphql-schema`。
 5. 改 Markdown 时检查相对链接；改 Mermaid 时用目标渲染器实际渲染。
 6. 开 PR 前跑完整检查：
 
